@@ -48,9 +48,26 @@ unsafe fn sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T> {
     Ok(*symbol)
 }
 
-fn open_library(path_or_name: impl libloading::AsFilename) -> Result<Library> {
-    unsafe { Library::new(path_or_name) }
-        .map_err(|e| CudaError::Load(format!("Could not load CUDA dependency: {e}")))
+fn open_library(name: &str) -> Result<Library> {
+    unsafe { Library::new(name) }
+        .map_err(|e| CudaError::Load(format!("Could not load CUDA dependency {name}: {e}")))
+}
+
+fn open_library_path(path: &Path) -> Result<Library> {
+    #[cfg(windows)]
+    let loaded = {
+        const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+        unsafe {
+            libloading::os::windows::Library::load_with_flags(
+                path.as_os_str(),
+                LOAD_WITH_ALTERED_SEARCH_PATH,
+            )
+        }
+        .map(Library::from)
+    };
+    #[cfg(not(windows))]
+    let loaded = unsafe { Library::new(path) };
+    loaded.map_err(|e| CudaError::Load(format!("Could not load CUDA dependency {}: {e}", path.display())))
 }
 
 fn try_open_already_loaded(name: &str) -> Option<Library> {
@@ -167,7 +184,7 @@ pub fn load_cuda_libraries(directories: &[&Path], include_cufft: bool) -> Result
     let mut guard = PRELOADED.lock().map_err(|_| CudaError::Load("Loader lock poisoned".into()))?;
     let mut loaded_paths = Vec::with_capacity(to_load.len());
     for path in to_load {
-        let lib = open_library(&path)?;
+        let lib = open_library_path(&path)?;
         guard.push(lib);
         loaded_paths.push(path);
     }
@@ -221,17 +238,25 @@ impl CudaRuntime {
                 cu_get_error_string: sym(&lib, b"cuGetErrorString\0")?,
                 cu_device_get: sym(&lib, b"cuDeviceGet\0")?,
                 cu_device_get_attribute: sym(&lib, b"cuDeviceGetAttribute\0")?,
-                cu_device_get_uuid: sym(&lib, b"cuDeviceGetUuid\0")?,
+                cu_device_get_uuid: sym(&lib, b"cuDeviceGetUuid_v2\0")
+                    .or_else(|_| sym(&lib, b"cuDeviceGetUuid\0"))?,
                 cu_device_primary_ctx_retain: sym(&lib, b"cuDevicePrimaryCtxRetain\0")?,
-                cu_device_primary_ctx_release: sym(&lib, b"cuDevicePrimaryCtxRelease\0")?,
+                cu_device_primary_ctx_release: sym(&lib, b"cuDevicePrimaryCtxRelease_v2\0")
+                    .or_else(|_| sym(&lib, b"cuDevicePrimaryCtxRelease\0"))?,
                 cu_ctx_get_current: sym(&lib, b"cuCtxGetCurrent\0")?,
-                cu_ctx_push_current: sym(&lib, b"cuCtxPushCurrent\0")?,
-                cu_ctx_pop_current: sym(&lib, b"cuCtxPopCurrent\0")?,
+                cu_ctx_push_current: sym(&lib, b"cuCtxPushCurrent_v2\0")
+                    .or_else(|_| sym(&lib, b"cuCtxPushCurrent\0"))?,
+                cu_ctx_pop_current: sym(&lib, b"cuCtxPopCurrent_v2\0")
+                    .or_else(|_| sym(&lib, b"cuCtxPopCurrent\0"))?,
                 cu_ctx_get_device: sym(&lib, b"cuCtxGetDevice\0")?,
-                cu_mem_get_info: sym(&lib, b"cuMemGetInfo\0")?,
-                cu_mem_alloc: sym(&lib, b"cuMemAlloc\0")?,
-                cu_mem_free: sym(&lib, b"cuMemFree\0")?,
-                cu_mem_alloc_host: sym(&lib, b"cuMemAllocHost\0")?,
+                cu_mem_get_info: sym(&lib, b"cuMemGetInfo_v2\0")
+                    .or_else(|_| sym(&lib, b"cuMemGetInfo\0"))?,
+                cu_mem_alloc: sym(&lib, b"cuMemAlloc_v2\0")
+                    .or_else(|_| sym(&lib, b"cuMemAlloc\0"))?,
+                cu_mem_free: sym(&lib, b"cuMemFree_v2\0")
+                    .or_else(|_| sym(&lib, b"cuMemFree\0"))?,
+                cu_mem_alloc_host: sym(&lib, b"cuMemAllocHost_v2\0")
+                    .or_else(|_| sym(&lib, b"cuMemAllocHost\0"))?,
                 cu_mem_free_host: sym(&lib, b"cuMemFreeHost\0")?,
                 cu_memcpy_h_to_d: sym(&lib, b"cuMemcpyHtoD_v2\0")
                     .or_else(|_| sym(&lib, b"cuMemcpyHtoD\0"))?,
@@ -251,19 +276,22 @@ impl CudaRuntime {
                 cu_func_set_attribute: sym(&lib, b"cuFuncSetAttribute\0")?,
                 cu_launch_kernel: sym(&lib, b"cuLaunchKernel\0")?,
                 cu_stream_create: sym(&lib, b"cuStreamCreate\0")?,
-                cu_stream_destroy: sym(&lib, b"cuStreamDestroy\0")?,
+                cu_stream_destroy: sym(&lib, b"cuStreamDestroy_v2\0")
+                    .or_else(|_| sym(&lib, b"cuStreamDestroy\0"))?,
                 cu_stream_synchronize: sym(&lib, b"cuStreamSynchronize\0")?,
                 cu_stream_get_ctx: sym(&lib, b"cuStreamGetCtx\0")?,
                 cu_stream_wait_event: sym(&lib, b"cuStreamWaitEvent\0")?,
-                cu_stream_begin_capture: sym(&lib, b"cuStreamBeginCapture\0")?,
+                cu_stream_begin_capture: sym(&lib, b"cuStreamBeginCapture_v2\0")
+                    .or_else(|_| sym(&lib, b"cuStreamBeginCapture\0"))?,
                 cu_stream_end_capture: sym(&lib, b"cuStreamEndCapture\0")?,
                 cu_event_create: sym(&lib, b"cuEventCreate\0")?,
-                cu_event_destroy: sym(&lib, b"cuEventDestroy\0")?,
+                cu_event_destroy: sym(&lib, b"cuEventDestroy_v2\0")
+                    .or_else(|_| sym(&lib, b"cuEventDestroy\0"))?,
                 cu_event_record: sym(&lib, b"cuEventRecord\0")?,
                 cu_event_synchronize: sym(&lib, b"cuEventSynchronize\0")?,
-                cu_event_elapsed_time: sym(&lib, b"cuEventElapsedTime\0")?,
-                cu_graph_instantiate: sym(&lib, b"cuGraphInstantiate\0")
-                    .or_else(|_| sym(&lib, b"cuGraphInstantiateWithFlags\0"))?,
+                cu_event_elapsed_time: sym(&lib, b"cuEventElapsedTime_v2\0")
+                    .or_else(|_| sym(&lib, b"cuEventElapsedTime\0"))?,
+                cu_graph_instantiate: sym(&lib, b"cuGraphInstantiateWithFlags\0")?,
                 cu_graph_upload: sym(&lib, b"cuGraphUpload\0")?,
                 cu_graph_launch: sym(&lib, b"cuGraphLaunch\0")?,
                 cu_graph_exec_destroy: sym(&lib, b"cuGraphExecDestroy\0")?,
