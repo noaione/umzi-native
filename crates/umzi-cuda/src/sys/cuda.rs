@@ -26,6 +26,11 @@ macro_rules! opaque_handle {
                 Self::NULL
             }
         }
+
+        // SAFETY: a handle is an opaque driver-side id, not a pointer Rust ever
+        // dereferences. The CUDA driver accepts handles from any thread once the
+        // owning context is current, so moving one to another thread is sound.
+        unsafe impl Send for $name {}
     )*};
 }
 
@@ -38,6 +43,14 @@ opaque_handle!(
     CUgraph,
     CUgraphExec
 );
+
+// SAFETY: contexts, loaded modules and their functions are immutable once
+// created, and the driver synchronizes concurrent use of them internally.
+// Streams, events, graphs and library handles stay `!Sync`: CUDA requires
+// callers to serialize access to them.
+unsafe impl Sync for CUcontext {}
+unsafe impl Sync for CUmodule {}
+unsafe impl Sync for CUfunction {}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

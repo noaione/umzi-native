@@ -5,6 +5,7 @@ use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_common::Digest;
 use umzi_common::plan_cache::PLAN_FORMAT_VERSION;
 
+use crate::cudnn_graph::cudnn_version;
 use crate::error::{CudaError, Result};
 use crate::loader::CudaRuntime;
 use crate::sys::cuda::*;
@@ -218,25 +219,27 @@ pub struct CudaModule {
     module: CUmodule,
 }
 
-unsafe impl Send for CudaModule {}
-unsafe impl Sync for CudaModule {}
-
 impl CudaModule {
     pub const fn raw(&self) -> CUmodule {
         self.module
     }
 
     pub fn function(&self, name: &str) -> Result<CUfunction> {
-        let api = CudaRuntime::driver()?;
-        let cname = CString::new(name)
-            .map_err(|_| CudaError::Unsupported(format!("Invalid kernel name: {name}")))?;
-        let mut func: CUfunction = CUfunction::NULL;
-        check_cuda(
-            unsafe { (api.cu_module_get_function)(&mut func, self.module, cname.as_ptr()) },
-            "cuModuleGetFunction",
-        )?;
-        Ok(func)
+        module_function(self.module, name)
     }
+}
+
+/// Looks up kernel `name` in a loaded module.
+pub fn module_function(module: CUmodule, name: &str) -> Result<CUfunction> {
+    let api = CudaRuntime::driver()?;
+    let cname = CString::new(name)
+        .map_err(|_| CudaError::Unsupported(format!("Invalid kernel name: {name}")))?;
+    let mut func: CUfunction = CUfunction::NULL;
+    check_cuda(
+        unsafe { (api.cu_module_get_function)(&mut func, module, cname.as_ptr()) },
+        "cuModuleGetFunction",
+    )?;
+    Ok(func)
 }
 
 impl Drop for CudaModule {
@@ -256,8 +259,6 @@ pub struct CudaStream {
     context: CUcontext,
     stream: CUstream,
 }
-
-unsafe impl Send for CudaStream {}
 
 impl CudaStream {
     pub fn new_non_blocking(context: CUcontext) -> Result<Self> {
@@ -310,8 +311,6 @@ pub struct CudaEvent {
     event: CUevent,
 }
 
-unsafe impl Send for CudaEvent {}
-
 impl CudaEvent {
     pub fn new(context: CUcontext, disable_timing: bool) -> Result<Self> {
         let _scope = ContextScope::push(context)?;
@@ -349,6 +348,15 @@ impl CudaEvent {
         )
     }
 
+    /// Makes work submitted to `stream` after this call wait for this event.
+    pub fn wait_in(&self, stream: CUstream) -> Result<()> {
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe { (api.cu_stream_wait_event)(stream, self.event, 0) },
+            "cuStreamWaitEvent",
+        )
+    }
+
     pub fn elapsed_ms_since(&self, start: &CudaEvent) -> Result<f32> {
         let api = CudaRuntime::driver()?;
         let mut elapsed = 0.0f32;
@@ -377,8 +385,6 @@ pub struct CudaGraphExec {
     context: CUcontext,
     executable: CUgraphExec,
 }
-
-unsafe impl Send for CudaGraphExec {}
 
 impl CudaGraphExec {
     pub fn capture<F>(context: CUcontext, stream: CUstream, forward: F) -> Result<Self>
@@ -637,8 +643,8 @@ pub fn hash_plan_environment(
     image: &KernelImage,
     device: CUdevice,
 ) -> Result<Digest> {
-    let api = CudaRuntime::driver()?;
-    let cudnn = CudaRuntime::cudnn()?;
+    let _api = CudaRuntime::driver()?;
+    let _cudnn = CudaRuntime::cudnn()?;
     let mut hasher = Sha256::new();
     hasher.update(PLAN_FORMAT_VERSION.to_le_bytes());
     hasher.update(family.to_le_bytes());
@@ -646,16 +652,21 @@ pub fn hash_plan_environment(
     hasher.update(std::mem::size_of::<usize>().to_le_bytes());
     hasher.update(model_digest);
     hasher.update(image.data);
+    hasher.update(device_uuid(device)?.bytes);
+    hash_driver_version(&mut hasher)?;
+    hasher.update(cudnn_version()?.to_le_bytes());
+    Ok(hasher.finalize().into())
+}
+
+/// The device's UUID, stable across driver reloads and device renumbering.
+pub fn device_uuid(device: CUdevice) -> Result<CUuuid> {
+    let api = CudaRuntime::driver()?;
     let mut uuid = CUuuid::default();
     check_cuda(
         unsafe { (api.cu_device_get_uuid)(&mut uuid, device) },
         "cuDeviceGetUuid",
     )?;
-    hasher.update(uuid.bytes);
-    hash_driver_version(&mut hasher)?;
-    let cudnn_ver = unsafe { (cudnn.get_version)() };
-    hasher.update(cudnn_ver.to_le_bytes());
-    Ok(hasher.finalize().into())
+    Ok(uuid)
 }
 
 /// Incremental `.umplan` cache key: [`hash_plan_environment`] followed by

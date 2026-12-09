@@ -28,8 +28,6 @@ pub struct CublasLtHandleGuard {
     handle: CublasLtHandle,
 }
 
-unsafe impl Send for CublasLtHandleGuard {}
-
 impl CublasLtHandleGuard {
     pub fn create() -> Result<Self> {
         let api = CudaRuntime::cublaslt()?;
@@ -59,6 +57,8 @@ pub struct CublasLtPreferenceGuard {
     handle: CublasLtMatmulPreference,
 }
 
+// SAFETY: the preference object is owned by this value; cuBLASLt allows any thread
+// to use it while access is not concurrent.
 unsafe impl Send for CublasLtPreferenceGuard {}
 
 impl CublasLtPreferenceGuard {
@@ -142,6 +142,8 @@ pub struct CublasLtGemmPlan {
     pub half_compute: bool,
 }
 
+// SAFETY: the matmul and layout descriptors are owned by this value; cuBLASLt allows
+// any thread to use them while access is not concurrent.
 unsafe impl Send for CublasLtGemmPlan {}
 
 impl CublasLtGemmPlan {

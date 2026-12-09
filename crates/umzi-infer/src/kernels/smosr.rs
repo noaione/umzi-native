@@ -17,11 +17,11 @@ use umzi_cuda::sys::cudnn::{
     CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC,
 };
 use umzi_cuda::{
-    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaRuntime,
-    CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor, CudnnHandleGuard,
-    DeviceBuffer, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes,
-    device_vram_info, finalize_cudnn_plan_json, float_to_half, hash_plan_environment,
-    launch_kernel, memcpy_d_to_d_async, memset_d8_async, memset_d16_async, require_device_memory,
+    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaStream,
+    CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor, CudnnHandleGuard,
+    DeviceBuffer, PrimaryContext, bind_conv_variant, device_used_bytes, device_vram_info,
+    finalize_cudnn_plan_json, float_to_half, hash_plan_environment, launch_kernel,
+    memcpy_d_to_d_async, memset_d8_async, memset_d16_async, require_device_memory,
     run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
 
@@ -29,6 +29,7 @@ use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::{drain_on_failure, ensure_staging};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
+use umzi_cuda::{cudnn_backend_execute, cudnn_set_stream};
 
 const SCALE: i32 = 2;
 const CONTEXT_PIXELS: i32 = 2;
@@ -317,7 +318,9 @@ struct SharedResources {
     functions: [CUfunction; 13],
 }
 
-unsafe impl Send for SharedResources {}
+// SAFETY: only the cuDNN/cuBLASLt handles here are `!Sync`. They are used solely by
+// the session that created these resources; clones open their own handles, so no
+// two threads ever use a shared handle at once. Everything else here is `Sync`.
 unsafe impl Sync for SharedResources {}
 
 pub struct SmosrSession {
@@ -354,8 +357,6 @@ pub struct SmosrSession {
     plans: BTreeMap<[i32; 4], CudnnBackendPlan>,
     variants: HashMap<[CUdeviceptr; 3], CudnnDescriptor>,
 }
-
-unsafe impl Send for SmosrSession {}
 
 impl SmosrSession {
     pub fn open(package: &ModelPackage, options: &SessionOptions) -> Result<Self> {
@@ -962,15 +963,14 @@ impl SmosrSession {
     ) -> Result<bool> {
         let fused_key = [filter.cin, filter.cout, filter.k, 1];
         let unfused_key = [filter.cin, filter.cout, filter.k, 0];
-        let (activated, plan_raw) = if bias != 0
-            && let Some(p) = self.plans.get(&fused_key)
-        {
-            (true, p.plan.raw())
+        let (activated, plan_key) = if bias != 0 && self.plans.contains_key(&fused_key) {
+            (true, fused_key)
+        } else if self.plans.contains_key(&unfused_key) {
+            (false, unfused_key)
         } else {
-            let p = self.plans.get(&unfused_key).ok_or_else(|| {
-                InferError::InvalidArgument("Missing prepared SMoSR convolution plan".into())
-            })?;
-            (false, p.plan.raw())
+            return Err(InferError::InvalidArgument(
+                "Missing prepared SMoSR convolution plan".into(),
+            ));
         };
         let weight_ptr = self.shared.weights.as_ptr() + filter.weight as u64;
         let key = [input, weight_ptr, out];
@@ -984,11 +984,10 @@ impl SmosrSession {
             )?;
             self.variants.insert(key, desc);
         }
-        let variant_raw = self.variants[&key].raw();
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.backend_execute)(self.cudnn_raw(), plan_raw, variant_raw) },
-            "cudnnBackendExecute",
+        cudnn_backend_execute(
+            self.cudnn_raw(),
+            &self.plans[&plan_key].plan,
+            &self.variants[&key],
         )?;
         Ok(activated)
     }
@@ -1286,11 +1285,7 @@ impl SmosrSession {
         let t1 = Instant::now();
         let available = device_vram_info(dev)?.free_bytes;
         let limit = (available / 2).min(256usize << 20);
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(self.cudnn_raw(), self.stream.raw()) },
-            "cudnnSetStream",
-        )?;
+        cudnn_set_stream(self.cudnn_raw(), self.stream.raw())?;
         if self.cache_dir.is_some() && self.cache_status != CacheStatus::Unavailable {
             self.cache_status = CacheStatus::Hit;
             self.cache_diagnostic.clear();
@@ -1340,9 +1335,8 @@ impl SmosrSession {
             let t3 = Instant::now();
             // Capture graph into `executable`.
             let stream_raw = self.stream.raw();
-            let this_ptr = self as *mut Self;
             let exec = CudaGraphExec::capture(ctx, stream_raw, || {
-                unsafe { (*this_ptr).forward(st_in, st_out, stream_raw) }
+                self.forward(st_in, st_out, stream_raw)
                     .map_err(|e| CudaError::Unsupported(e.to_string()))
             })?;
             self.executable = Some(exec);
@@ -1395,11 +1389,7 @@ impl SmosrSession {
             }
             return Ok(());
         }
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
-            "cudnnSetStream",
-        )?;
+        cudnn_set_stream(self.cudnn_raw(), target)?;
         self.forward(input, output, target)
     }
 
@@ -1417,6 +1407,30 @@ impl Drop for SmosrSession {
             let _ = self.stream.synchronize();
             self.release_shape();
         }
+    }
+}
+
+impl SmosrSession {
+    /// Uploads `input`, runs the prepared shape on the session stream, and
+    /// downloads into `output`, returning once the copy back has finished.
+    fn round_trip(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+        let stream = self.stream.raw();
+        self.stage_in.upload_async(input, stream)?;
+        self.execute(self.stage_in.as_ptr(), self.stage_out.as_ptr(), stream)?;
+        self.stage_out.download_async(output, stream)?;
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// Orders `stream` after this session's previous batch, then enqueues the next one.
+    fn enqueue_after_pending(&mut self, input: u64, output: u64, stream: CUstream) -> Result<()> {
+        if self.pending {
+            self.complete.wait_in(stream)?;
+        }
+        self.execute(input, output, stream)?;
+        self.pending = true;
+        self.complete.record(stream)?;
+        Ok(())
     }
 }
 
@@ -1523,22 +1537,10 @@ impl KernelSession for SmosrSession {
         self.ensure_staging()?;
         let bytes = self.rgb_bytes(self.shape);
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let run = (|| -> Result<()> {
-            self.stage_in
-                .upload_async(&input[..bytes], self.stream.raw())?;
-            let st_in = self.stage_in.as_ptr();
-            let st_out = self.stage_out.as_ptr();
-            let stream_raw = self.stream.raw();
-            self.execute(st_in, st_out, stream_raw)?;
-            self.stage_out
-                .download_async(&mut output[..out_bytes], self.stream.raw())?;
-            self.stream.synchronize()?;
-            Ok(())
-        })();
-        if run.is_err() {
-            let _ = self.stream.synchronize();
-        }
-        run
+        self.round_trip(&input[..bytes], &mut output[..out_bytes])
+            .inspect_err(|_| {
+                let _ = self.stream.synchronize();
+            })
     }
 
     fn enqueue_device(
@@ -1551,19 +1553,7 @@ impl KernelSession for SmosrSession {
         let _scope = self.shared.primary.scope()?;
         let shape = checked_shape(request)?;
         self.prepare_with_fallback(shape)?;
-        let api = CudaRuntime::driver()?;
-        let res = (|| -> Result<()> {
-            if self.pending {
-                umzi_cuda::check_cuda(
-                    unsafe { (api.cu_stream_wait_event)(stream, self.complete.raw(), 0) },
-                    "cuStreamWaitEvent",
-                )?;
-            }
-            self.execute(input, output, stream)?;
-            self.pending = true;
-            self.complete.record(stream)?;
-            Ok(())
-        })();
+        let res = self.enqueue_after_pending(input, output, stream);
         drain_on_failure(res, stream, &mut self.pending, &mut self.warnings)
     }
 

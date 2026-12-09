@@ -20,7 +20,7 @@ use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
     CudnnHandleGuard, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanKeyBuilder,
-    PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
+    PlanShape, PrimaryContext, bind_conv_variant, device_used_bytes, device_vram_info,
     estimate_many_2d, finalize_cudnn_plan_json, float_to_half, launch_kernel, memcpy_d_to_d_async,
     memset_d8_async, require_device_memory, run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
@@ -29,6 +29,7 @@ use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::{drain_on_failure, ensure_staging};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
+use umzi_cuda::{cudnn_backend_execute, cudnn_set_stream};
 
 const SCALE: i32 = 2;
 const BORDER: i32 = 4;
@@ -396,7 +397,9 @@ struct SharedResources {
     functions: [CUfunction; 23],
 }
 
-unsafe impl Send for SharedResources {}
+// SAFETY: only the cuDNN/cuBLASLt handles here are `!Sync`. They are used solely by
+// the session that created these resources; clones open their own handles, so no
+// two threads ever use a shared handle at once. Everything else here is `Sync`.
 unsafe impl Sync for SharedResources {}
 
 pub struct FigsrSession {
@@ -441,8 +444,6 @@ pub struct FigsrSession {
     plans: BTreeMap<[i32; 7], CudnnBackendPlan>,
     variants: HashMap<[CUdeviceptr; 3], CudnnDescriptor>,
 }
-
-unsafe impl Send for FigsrSession {}
 
 impl FigsrSession {
     pub fn open(package: &ModelPackage, options: &SessionOptions) -> Result<Self> {
@@ -910,12 +911,10 @@ impl FigsrSession {
                 bind_conv_variant(input, weight_ptr, out, self.conv_workspace.as_ptr(), 0)?;
             self.variants.insert(binding, variant);
         }
-        let plan_raw = self.plans[&Self::plan_key(grid, filter)].plan.raw();
-        let variant_raw = self.variants[&binding].raw();
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.backend_execute)(self.cudnn_raw(), plan_raw, variant_raw) },
-            "cudnnBackendExecute",
+        cudnn_backend_execute(
+            self.cudnn_raw(),
+            &self.plans[&Self::plan_key(grid, filter)].plan,
+            &self.variants[&binding],
         )?;
         Ok(())
     }
@@ -1073,11 +1072,7 @@ impl FigsrSession {
     }
 
     fn bind_stream(&self, target: CUstream) -> Result<()> {
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
-            "cudnnSetStream",
-        )?;
+        cudnn_set_stream(self.cudnn_raw(), target)?;
         if let Some(plans) = &self.fft_plans {
             for p in plans {
                 p.set_stream(target)?;
@@ -1829,9 +1824,8 @@ impl FigsrSession {
             self.setup_ms[2] = t2.elapsed().as_secs_f64() * 1000.0;
 
             let t3 = Instant::now();
-            let this_ptr = self as *mut Self;
             let exec = CudaGraphExec::capture(ctx, stream_raw, || {
-                unsafe { (*this_ptr).forward(st_in, st_out, stream_raw) }
+                self.forward(st_in, st_out, stream_raw)
                     .map_err(|e| CudaError::Unsupported(e.to_string()))
             })?;
             self.executable = Some(exec);
@@ -1899,6 +1893,30 @@ impl Drop for FigsrSession {
             let _ = self.stream.synchronize();
             self.release_shape();
         }
+    }
+}
+
+impl FigsrSession {
+    /// Uploads `input`, runs the prepared shape on the session stream, and
+    /// downloads into `output`, returning once the copy back has finished.
+    fn round_trip(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+        let stream = self.stream.raw();
+        self.stage_in.upload_async(input, stream)?;
+        self.execute(self.stage_in.as_ptr(), self.stage_out.as_ptr(), stream)?;
+        self.stage_out.download_async(output, stream)?;
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// Orders `stream` after this session's previous batch, then enqueues the next one.
+    fn enqueue_after_pending(&mut self, input: u64, output: u64, stream: CUstream) -> Result<()> {
+        if self.pending {
+            self.complete.wait_in(stream)?;
+        }
+        self.execute(input, output, stream)?;
+        self.pending = true;
+        self.complete.record(stream)?;
+        Ok(())
     }
 }
 
@@ -2005,22 +2023,10 @@ impl KernelSession for FigsrSession {
         self.ensure_staging()?;
         let bytes = self.rgb_bytes(self.shape);
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let run = (|| -> Result<()> {
-            self.stage_in
-                .upload_async(&input[..bytes], self.stream.raw())?;
-            let st_in = self.stage_in.as_ptr();
-            let st_out = self.stage_out.as_ptr();
-            let stream_raw = self.stream.raw();
-            self.execute(st_in, st_out, stream_raw)?;
-            self.stage_out
-                .download_async(&mut output[..out_bytes], self.stream.raw())?;
-            self.stream.synchronize()?;
-            Ok(())
-        })();
-        if run.is_err() {
-            let _ = self.stream.synchronize();
-        }
-        run
+        self.round_trip(&input[..bytes], &mut output[..out_bytes])
+            .inspect_err(|_| {
+                let _ = self.stream.synchronize();
+            })
     }
 
     fn enqueue_device(
@@ -2033,19 +2039,7 @@ impl KernelSession for FigsrSession {
         let _scope = self.shared.primary.scope()?;
         let shape = checked_shape(request)?;
         self.prepare_with_fallback(shape)?;
-        let api = CudaRuntime::driver()?;
-        let res = (|| -> Result<()> {
-            if self.pending {
-                umzi_cuda::check_cuda(
-                    unsafe { (api.cu_stream_wait_event)(stream, self.complete.raw(), 0) },
-                    "cuStreamWaitEvent",
-                )?;
-            }
-            self.execute(input, output, stream)?;
-            self.pending = true;
-            self.complete.record(stream)?;
-            Ok(())
-        })();
+        let res = self.enqueue_after_pending(input, output, stream);
         drain_on_failure(res, stream, &mut self.pending, &mut self.warnings)
     }
 

@@ -76,8 +76,6 @@ pub struct DeviceBuffer {
     bytes: usize,
 }
 
-unsafe impl Send for DeviceBuffer {}
-
 impl DeviceBuffer {
     pub const fn empty(context: CUcontext) -> Self {
         Self {
@@ -148,29 +146,11 @@ impl DeviceBuffer {
     }
 
     pub fn upload_async(&self, data: &[u8], stream: CUstream) -> Result<()> {
-        if data.is_empty() {
-            return Ok(());
-        }
-        let api = CudaRuntime::driver()?;
-        check_cuda(
-            unsafe {
-                (api.cu_memcpy_h_to_d_async)(self.ptr, data.as_ptr().cast(), data.len(), stream)
-            },
-            "cuMemcpyHtoDAsync",
-        )
+        memcpy_h_to_d_async(self.ptr, data, stream)
     }
 
     pub fn download_async(&self, dst: &mut [u8], stream: CUstream) -> Result<()> {
-        if dst.is_empty() {
-            return Ok(());
-        }
-        let api = CudaRuntime::driver()?;
-        check_cuda(
-            unsafe {
-                (api.cu_memcpy_d_to_h_async)(dst.as_mut_ptr().cast(), self.ptr, dst.len(), stream)
-            },
-            "cuMemcpyDtoHAsync",
-        )
+        memcpy_d_to_h_async(dst, self.ptr, stream)
     }
 
     pub fn ensure_scratch(&mut self, stream: CUstream, required: usize) -> Result<bool> {
@@ -239,6 +219,36 @@ impl Drop for DeviceBuffer {
     }
 }
 
+/// Enqueues a copy of `src` to device address `dst` on `stream`.
+///
+/// The copy may still read `src` after this returns: synchronize `stream`
+/// before `src` is dropped or written.
+pub fn memcpy_h_to_d_async(dst: CUdeviceptr, src: &[u8], stream: CUstream) -> Result<()> {
+    if src.is_empty() {
+        return Ok(());
+    }
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe { (api.cu_memcpy_h_to_d_async)(dst, src.as_ptr().cast(), src.len(), stream) },
+        "cuMemcpyHtoDAsync",
+    )
+}
+
+/// Enqueues a copy of `dst.len()` bytes from device address `src` into `dst`.
+///
+/// The copy may still write `dst` after this returns: synchronize `stream`
+/// before `dst` is read, dropped or reused.
+pub fn memcpy_d_to_h_async(dst: &mut [u8], src: CUdeviceptr, stream: CUstream) -> Result<()> {
+    if dst.is_empty() {
+        return Ok(());
+    }
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe { (api.cu_memcpy_d_to_h_async)(dst.as_mut_ptr().cast(), src, dst.len(), stream) },
+        "cuMemcpyDtoHAsync",
+    )
+}
+
 pub fn memcpy_d_to_d_async(
     dst: CUdeviceptr,
     src: CUdeviceptr,
@@ -304,6 +314,8 @@ pub struct PinnedBuffer {
     bytes: usize,
 }
 
+// SAFETY: the pinned host allocation is owned exclusively by this value and is only
+// reached through `&self`/`&mut self`, so moving the owner between threads is sound.
 unsafe impl Send for PinnedBuffer {}
 
 impl PinnedBuffer {

@@ -67,8 +67,6 @@ pub struct PageTiler {
     edges: Vec<EdgeEntry>,
 }
 
-unsafe impl Send for PageTiler {}
-
 impl PageTiler {
     pub fn new(device_id: i32) -> Result<Self> {
         let primary = PrimaryContext::retain(device_id)?;

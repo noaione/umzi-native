@@ -20,18 +20,19 @@ use umzi_cuda::sys::cudnn::{
 use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
-    CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
-    CudnnHandleGuard, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus,
-    PlanKeyBuilder, PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, cufft_version,
-    device_used_bytes, device_vram_info, estimate_many_2d, float_to_half, launch_kernel,
-    memcpy_d_to_d_async, memset_d8_async, require_device_memory, restore_cudnn_plan_json,
-    select_fastest_cudnn_plan, set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
+    CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor, CudnnHandleGuard,
+    CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanKeyBuilder,
+    PlanShape, PrimaryContext, bind_conv_variant, cufft_version, device_used_bytes,
+    device_vram_info, estimate_many_2d, float_to_half, launch_kernel, memcpy_d_to_d_async,
+    memset_d8_async, require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
+    set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::{ConvDims, drain_on_failure, ensure_staging, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
+use umzi_cuda::{cudnn_backend_execute, cudnn_set_stream};
 
 const CHANNELS: usize = 48;
 const BLOCKS: usize = 24;
@@ -796,9 +797,6 @@ struct SharedWeightBuffer {
     _buf: DeviceBuffer,
 }
 
-unsafe impl Send for SharedWeightBuffer {}
-unsafe impl Sync for SharedWeightBuffer {}
-
 struct SharedResources {
     primary: PrimaryContext,
     _module: CudaModule,
@@ -807,7 +805,9 @@ struct SharedResources {
     cudnn_shared: Option<CudnnHandleGuard>,
 }
 
-unsafe impl Send for SharedResources {}
+// SAFETY: only the cuDNN/cuBLASLt handles here are `!Sync`. They are used solely by
+// the session that created these resources; clones open their own handles, so no
+// two threads ever use a shared handle at once. Everything else here is `Sync`.
 unsafe impl Sync for SharedResources {}
 
 struct FftPair {
@@ -1136,11 +1136,7 @@ impl Gfisrv2Session {
     }
 
     fn bind_stream(&self, target: CUstream) -> Result<()> {
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
-            "cudnnSetStream",
-        )?;
+        cudnn_set_stream(self.cudnn_raw(), target)?;
         if let Some(fft) = &self.fft {
             fft.r2c_plan.set_stream(target)?;
             fft.c2r_plan.set_stream(target)?;
@@ -1645,9 +1641,8 @@ impl Gfisrv2Session {
             self.setup_ms[2] = t2.elapsed().as_secs_f64() * 1000.0;
 
             let t3 = Instant::now();
-            let this_ptr = self as *mut Self;
             let exec = CudaGraphExec::capture(ctx, stream_raw, || {
-                unsafe { (*this_ptr).forward(st_in, st_out, stream_raw) }
+                self.forward(st_in, st_out, stream_raw)
                     .map_err(|e| CudaError::Unsupported(e.to_string()))
             })?;
             self.executable = Some(exec);
@@ -2266,19 +2261,14 @@ impl Gfisrv2Session {
         let weight_ptr = self.dev_ptr(filter.weight);
         let scratch_ptr = self.cudnn_scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
-        let variant_raw = match self.variants.entry(binding) {
+        let cudnn = self.cudnn_raw();
+        let variant = match self.variants.entry(binding) {
             Entry::Occupied(slot) => slot.into_mut(),
             Entry::Vacant(slot) => {
                 slot.insert(bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?)
             }
-        }
-        .raw();
-        let plan_raw = self.backend_plans[&key].plan.raw();
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.backend_execute)(self.cudnn_raw(), plan_raw, variant_raw) },
-            "cudnnBackendExecute",
-        )?;
+        };
+        cudnn_backend_execute(cudnn, &self.backend_plans[&key].plan, variant)?;
         Ok(())
     }
 
@@ -2968,6 +2958,30 @@ impl Drop for Gfisrv2Session {
     }
 }
 
+impl Gfisrv2Session {
+    /// Uploads `input`, runs the prepared shape on the session stream, and
+    /// downloads into `output`, returning once the copy back has finished.
+    fn round_trip(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+        let stream = self.stream.raw();
+        self.stage_in.upload_async(input, stream)?;
+        self.execute(self.stage_in.as_ptr(), self.stage_out.as_ptr(), stream)?;
+        self.stage_out.download_async(output, stream)?;
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// Orders `stream` after this session's previous batch, then enqueues the next one.
+    fn enqueue_after_pending(&mut self, input: u64, output: u64, stream: CUstream) -> Result<()> {
+        if self.pending {
+            self.complete.wait_in(stream)?;
+        }
+        self.execute(input, output, stream)?;
+        self.pending = true;
+        self.complete.record(stream)?;
+        Ok(())
+    }
+}
+
 impl KernelSession for Gfisrv2Session {
     fn model_info(&self) -> ModelInfo {
         ModelInfo {
@@ -3074,36 +3088,10 @@ impl KernelSession for Gfisrv2Session {
         self.ensure_staging()?;
         let bytes = concrete.rgb_bytes(Self::element_bytes(self.half_io())) as usize;
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let api = CudaRuntime::driver()?;
-        let stream = self.stream.raw();
-        let st_in = self.stage_in.as_ptr();
-        let st_out = self.stage_out.as_ptr();
-        let res = (|| -> Result<()> {
-            umzi_cuda::check_cuda(
-                unsafe {
-                    (api.cu_memcpy_h_to_d_async)(st_in, input.as_ptr().cast(), bytes, stream)
-                },
-                "cuMemcpyHtoDAsync",
-            )?;
-            self.execute(st_in, st_out, stream)?;
-            umzi_cuda::check_cuda(
-                unsafe {
-                    (api.cu_memcpy_d_to_h_async)(
-                        output.as_mut_ptr().cast(),
-                        st_out,
-                        out_bytes,
-                        stream,
-                    )
-                },
-                "cuMemcpyDtoHAsync",
-            )?;
-            self.stream.synchronize()?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = self.stream.synchronize();
-        }
-        res
+        self.round_trip(&input[..bytes], &mut output[..out_bytes])
+            .inspect_err(|_| {
+                let _ = self.stream.synchronize();
+            })
     }
 
     fn enqueue_device(
@@ -3116,21 +3104,8 @@ impl KernelSession for Gfisrv2Session {
         let concrete = checked_shape(request)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare_with_fallback(concrete)?;
-        let target = stream;
-        let api = CudaRuntime::driver()?;
-        let res = (|| -> Result<()> {
-            if self.pending {
-                umzi_cuda::check_cuda(
-                    unsafe { (api.cu_stream_wait_event)(target, self.complete.raw(), 0) },
-                    "cuStreamWaitEvent",
-                )?;
-            }
-            self.execute(input, output, target)?;
-            self.pending = true;
-            self.complete.record(target)?;
-            Ok(())
-        })();
-        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
+        let res = self.enqueue_after_pending(input, output, stream);
+        drain_on_failure(res, stream, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

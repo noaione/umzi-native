@@ -41,8 +41,6 @@ pub struct CudnnHandleGuard {
     handle: CudnnHandle,
 }
 
-unsafe impl Send for CudnnHandleGuard {}
-
 impl CudnnHandleGuard {
     pub fn create() -> Result<Self> {
         let api = CudaRuntime::cudnn()?;
@@ -56,11 +54,7 @@ impl CudnnHandleGuard {
     }
 
     pub fn set_stream(&self, stream: CUstream) -> Result<()> {
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(self.handle, stream) },
-            "cudnnSetStream",
-        )
+        cudnn_set_stream(self.handle, stream)
     }
 }
 
@@ -76,10 +70,40 @@ impl Drop for CudnnHandleGuard {
     }
 }
 
+/// Sets the stream that `handle` enqueues work on.
+pub fn cudnn_set_stream(handle: CudnnHandle, stream: CUstream) -> Result<()> {
+    let api = CudaRuntime::cudnn()?;
+    check_cudnn(
+        unsafe { (api.set_stream)(handle, stream) },
+        "cudnnSetStream",
+    )
+}
+
+/// Runs finalized backend `plan` on the tensors bound in `variant`.
+pub fn cudnn_backend_execute(
+    handle: CudnnHandle,
+    plan: &CudnnDescriptor,
+    variant: &CudnnDescriptor,
+) -> Result<()> {
+    let api = CudaRuntime::cudnn()?;
+    check_cudnn(
+        unsafe { (api.backend_execute)(handle, plan.raw(), variant.raw()) },
+        "cudnnBackendExecute",
+    )
+}
+
+/// Version number of the loaded cuDNN library.
+pub fn cudnn_version() -> Result<usize> {
+    let api = CudaRuntime::cudnn()?;
+    Ok(unsafe { (api.get_version)() })
+}
+
 pub struct CudnnDescriptor {
     handle: CudnnBackendDescriptor,
 }
 
+// SAFETY: cuDNN descriptors are plain heap objects owned by this value; cuDNN allows
+// using them from any thread as long as no two threads use one at the same time.
 unsafe impl Send for CudnnDescriptor {}
 
 impl CudnnDescriptor {
@@ -1073,6 +1097,8 @@ pub struct CudnnLegacyConv {
     pub workspace: usize,
 }
 
+// SAFETY: the tensor, filter and convolution descriptors are owned by this value;
+// cuDNN allows any thread to use them while access is not concurrent.
 unsafe impl Send for CudnnLegacyConv {}
 
 impl CudnnLegacyConv {
@@ -1409,8 +1435,6 @@ pub struct CudnnSiluPlan {
     plan: CudnnDescriptor,
     pub workspace: usize,
 }
-
-unsafe impl Send for CudnnSiluPlan {}
 
 impl CudnnSiluPlan {
     pub fn initialize(

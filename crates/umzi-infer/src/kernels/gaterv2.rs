@@ -19,17 +19,18 @@ use umzi_cuda::sys::cudnn::{
 };
 use umzi_cuda::{
     ConvChoice, ConvShape, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent,
-    CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnHandleGuard,
-    CudnnLegacyConv, DeviceBuffer, GemmChoice, GemmDesc, GemmIo, KernelImage, MatrixShape,
-    PlanCacheStatus, PlanKeyBuilder, PlanShape, PrimaryContext, check_cudnn, cublaslt_version,
-    device_used_bytes, device_vram_info, float_to_half, launch_kernel, memcpy_d_to_d_async,
-    memset_d8_async, require_device_memory,
+    CudaGraphExec, CudaModule, CudaPlanCache, CudaStream, CudnnHandleGuard, CudnnLegacyConv,
+    DeviceBuffer, GemmChoice, GemmDesc, GemmIo, KernelImage, MatrixShape, PlanCacheStatus,
+    PlanKeyBuilder, PlanShape, PrimaryContext, cublaslt_version, device_used_bytes,
+    device_vram_info, float_to_half, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    require_device_memory,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::{ConvDims, drain_on_failure, ensure_staging, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
+use umzi_cuda::cudnn_set_stream;
 
 const THREADS: i32 = 256;
 const DEFAULT_WORKSPACE_MIB: u64 = 64;
@@ -371,7 +372,9 @@ struct SharedResources {
     blas_shared: Option<CublasLtHandleGuard>,
 }
 
-unsafe impl Send for SharedResources {}
+// SAFETY: only the cuDNN/cuBLASLt handles here are `!Sync`. They are used solely by
+// the session that created these resources; clones open their own handles, so no
+// two threads ever use a shared handle at once. Everything else here is `Sync`.
 unsafe impl Sync for SharedResources {}
 
 pub struct Gaterv2Session {
@@ -1161,11 +1164,7 @@ impl Gaterv2Session {
     }
 
     fn bind_stream(&self, target: CUstream) -> Result<()> {
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
-            "cudnnSetStream",
-        )?;
+        cudnn_set_stream(self.cudnn_raw(), target)?;
         Ok(())
     }
 
@@ -1250,9 +1249,8 @@ impl Gaterv2Session {
 
         let t3 = Instant::now();
         if self.use_graph {
-            let this_ptr = self as *mut Self;
             let exec = CudaGraphExec::capture(ctx, stream_raw, || {
-                unsafe { (*this_ptr).forward(stream_raw) }
+                self.forward(stream_raw)
                     .map_err(|e| CudaError::Unsupported(e.to_string()))
             })?;
             self.executable = Some(exec);
@@ -1278,9 +1276,8 @@ impl Gaterv2Session {
             self.output_rgb = self.stage_out.as_ptr();
             let stream_raw = self.stream.raw();
             self.bind_stream(stream_raw)?;
-            let this_ptr = self as *mut Self;
             let exec = CudaGraphExec::capture(self.shared.primary.context, stream_raw, || {
-                unsafe { (*this_ptr).forward(stream_raw) }
+                self.forward(stream_raw)
                     .map_err(|e| CudaError::Unsupported(e.to_string()))
             })?;
             self.executable = Some(exec);
@@ -2462,6 +2459,41 @@ impl Drop for Gaterv2Session {
     }
 }
 
+impl Gaterv2Session {
+    /// Uploads `input`, runs the prepared shape on the session stream, and
+    /// downloads into `output`, returning once the copy back has finished.
+    fn round_trip(&mut self, input: &[u8], output: &mut [u8], concrete: GaterShape) -> Result<()> {
+        let stream = self.stream.raw();
+        self.stage_in.upload_async(input, stream)?;
+        self.enqueue_shape(
+            concrete,
+            self.stage_in.as_ptr(),
+            self.stage_out.as_ptr(),
+            stream,
+        )?;
+        self.stage_out.download_async(output, stream)?;
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// Orders `stream` after this session's previous batch, then enqueues the next one.
+    fn enqueue_after_pending(
+        &mut self,
+        input: u64,
+        output: u64,
+        stream: CUstream,
+        concrete: GaterShape,
+    ) -> Result<()> {
+        if self.pending {
+            self.completed.wait_in(stream)?;
+        }
+        self.enqueue_shape(concrete, input, output, stream)?;
+        self.pending = true;
+        self.completed.record(stream)?;
+        Ok(())
+    }
+}
+
 impl KernelSession for Gaterv2Session {
     fn model_info(&self) -> ModelInfo {
         ModelInfo {
@@ -2558,31 +2590,10 @@ impl KernelSession for Gaterv2Session {
         self.wait()?;
         self.ensure_staging()?;
         let bytes = self.io_bytes_for(concrete) as usize;
-        let api = CudaRuntime::driver()?;
-        let stream = self.stream.raw();
-        let st_in = self.stage_in.as_ptr();
-        let st_out = self.stage_out.as_ptr();
-        let res = (|| -> Result<()> {
-            umzi_cuda::check_cuda(
-                unsafe {
-                    (api.cu_memcpy_h_to_d_async)(st_in, input.as_ptr().cast(), bytes, stream)
-                },
-                "cuMemcpyHtoDAsync",
-            )?;
-            self.enqueue_shape(concrete, st_in, st_out, stream)?;
-            umzi_cuda::check_cuda(
-                unsafe {
-                    (api.cu_memcpy_d_to_h_async)(output.as_mut_ptr().cast(), st_out, bytes, stream)
-                },
-                "cuMemcpyDtoHAsync",
-            )?;
-            self.stream.synchronize()?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = self.stream.synchronize();
-        }
-        res
+        self.round_trip(&input[..bytes], &mut output[..bytes], concrete)
+            .inspect_err(|_| {
+                let _ = self.stream.synchronize();
+            })
     }
 
     fn enqueue_device(
@@ -2595,21 +2606,8 @@ impl KernelSession for Gaterv2Session {
         let concrete = self.checked(shape)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare_exact(concrete)?;
-        let target = stream;
-        let api = CudaRuntime::driver()?;
-        let res = (|| -> Result<()> {
-            if self.pending {
-                umzi_cuda::check_cuda(
-                    unsafe { (api.cu_stream_wait_event)(target, self.completed.raw(), 0) },
-                    "cuStreamWaitEvent",
-                )?;
-            }
-            self.enqueue_shape(concrete, input, output, target)?;
-            self.pending = true;
-            self.completed.record(target)?;
-            Ok(())
-        })();
-        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
+        let res = self.enqueue_after_pending(input, output, stream, concrete);
+        drain_on_failure(res, stream, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

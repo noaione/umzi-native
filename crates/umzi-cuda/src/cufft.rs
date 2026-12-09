@@ -54,8 +54,6 @@ pub struct CufftPlan {
     handle: CufftHandle,
 }
 
-unsafe impl Send for CufftPlan {}
-
 impl CufftPlan {
     pub fn make_2d(dims: [i32; 2], fft_type: i32, batch: i32) -> Result<(Self, usize)> {
         let api = CudaRuntime::cufft()?;

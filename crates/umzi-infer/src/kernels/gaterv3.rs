@@ -20,17 +20,19 @@ use umzi_cuda::sys::cudnn::{
 };
 use umzi_cuda::{
     ConvChoice, ConvShape, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent,
-    CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnDescriptor,
-    CudnnHandleGuard, CudnnLegacyConv, CudnnSiluPlan, DeviceBuffer, GemmChoice, GemmDesc, GemmIo,
-    MatrixShape, PinnedBuffer, PlanCacheStatus, PlanShape, PrimaryContext, check_cublas,
-    check_cudnn, cublaslt_version, device_used_bytes, device_vram_info, func_num_regs,
-    hash_driver_version, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    CudaGraphExec, CudaModule, CudaPlanCache, CudaStream, CudnnDescriptor, CudnnHandleGuard,
+    CudnnLegacyConv, CudnnSiluPlan, DeviceBuffer, GemmChoice, GemmDesc, GemmIo, MatrixShape,
+    PinnedBuffer, PlanCacheStatus, PlanShape, PrimaryContext, check_cublas, cublaslt_version,
+    device_used_bytes, device_vram_info, func_num_regs, hash_driver_version, launch_kernel,
+    memcpy_d_to_d_async, memset_d8_async,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::drain_on_failure;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
+use umzi_cuda::{cudnn_set_stream, cudnn_version, device_uuid};
+use umzi_cuda::{memcpy_d_to_h_async, memcpy_h_to_d_async, module_function};
 
 const TILE: i32 = 128;
 const DEFAULT_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
@@ -934,8 +936,6 @@ struct ActiveRunner {
     fusion_diagnostic: String,
 }
 
-unsafe impl Send for ActiveRunner {}
-
 impl ActiveRunner {
     fn initialize_shape(
         shared: &SharedResources,
@@ -965,11 +965,7 @@ impl ActiveRunner {
             CudaEvent::new(context, false)?,
             CudaEvent::new(context, false)?,
         ];
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.set_stream)(cudnn, stream.raw()) },
-            "cudnnSetStream",
-        )?;
+        cudnn_set_stream(cudnn, stream.raw())?;
 
         let mut plan_cache = CudaPlanCache::new(ModelFamily::GateRV3.id(), PLAN_SCHEMA, false);
         let mut plan_key = [0u8; 32];
@@ -1081,13 +1077,7 @@ impl ActiveRunner {
         let content_digest = &shared.model.content_digest;
         let scratch_limit_bytes = shared.workspace_limit;
 
-        let driver = CudaRuntime::driver()?;
-        let cudnn_api = CudaRuntime::cudnn()?;
-        let mut uuid = umzi_cuda::sys::cuda::CUuuid::default();
-        umzi_cuda::check_cuda(
-            unsafe { (driver.cu_device_get_uuid)(&mut uuid, device) },
-            "cuDeviceGetUuid",
-        )?;
+        let uuid = device_uuid(device)?;
         let algo_size = std::mem::size_of::<umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo>() as u32;
         let opt_flags =
             u32::from(fp16) | (u32::from(tune_projections) << 1) | (u32::from(fp16_qkv) << 2);
@@ -1106,7 +1096,7 @@ impl ActiveRunner {
         hasher.update(opt_flags.to_le_bytes());
         hasher.update(uuid.bytes);
         hash_driver_version(&mut hasher)?;
-        hasher.update(unsafe { (cudnn_api.get_version)() }.to_le_bytes());
+        hasher.update(cudnn_version()?.to_le_bytes());
         hasher.update(cublaslt_version()?.to_le_bytes());
         Ok(hasher.finalize().into())
     }
@@ -1171,9 +1161,8 @@ impl ActiveRunner {
 
     fn capture_graph(&mut self) -> Result<()> {
         let stream_raw = self.stream.raw();
-        let this_ptr = self as *mut Self;
         let exec = CudaGraphExec::capture(self.context, stream_raw, || {
-            unsafe { (*this_ptr).forward(stream_raw) }
+            self.forward(stream_raw)
                 .map_err(|e| CudaError::Unsupported(e.to_string()))
         })?;
         self.executable = Some(exec);
@@ -1184,31 +1173,18 @@ impl ActiveRunner {
         if let Some(&func) = self.kernels.get(name) {
             return Ok(func);
         }
-        let api = CudaRuntime::driver()?;
-        let cname = std::ffi::CString::new(name)
-            .map_err(|_| InferError::InvalidArgument(format!("Invalid kernel name: {name}")))?;
-        let mut func: CUfunction = CUfunction::NULL;
-        umzi_cuda::check_cuda(
-            unsafe { (api.cu_module_get_function)(&mut func, self.module, cname.as_ptr()) },
-            "cuModuleGetFunction",
-        )?;
+        let func = module_function(self.module, name)?;
         self.kernels.insert(name.to_string(), func);
         Ok(func)
     }
 
     fn ensure_tuning_workspace(&mut self) -> Result<()> {
         if !self.tuning_arena_cleared {
-            let api = CudaRuntime::driver()?;
-            umzi_cuda::check_cuda(
-                unsafe {
-                    (api.cu_memset_d8_async)(
-                        self.arena.as_ptr(),
-                        0x28,
-                        self.arena_bytes,
-                        self.stream.raw(),
-                    )
-                },
-                "cuMemsetD8Async",
+            memset_d8_async(
+                self.arena.as_ptr(),
+                0x28,
+                self.arena_bytes,
+                self.stream.raw(),
             )?;
             self.tuning_arena_cleared = true;
         }
@@ -2002,31 +1978,32 @@ impl ActiveRunner {
         if self.silu_plan.is_none() {
             return;
         }
-        let result = (|| -> Result<()> {
-            self.silu_bindings.clear();
-            self.silu_bindings.resize_with(self.ops.len(), || None);
-            for &i in &self.silu_sites {
-                let conv = self.ops[i];
-                let desc = CudnnSiluPlan::bind(
-                    self.tensor_ptr(conv.input[0]),
-                    self.weight_ptr(conv.weight[0]),
-                    self.tensor_ptr(self.ops[i + 1].out),
-                    self.scratch.as_ptr(),
-                )?;
-                self.silu_bindings[i] = Some(desc);
-            }
-            let first_site = self.silu_sites[0];
-            self.silu_plan
-                .as_ref()
-                .unwrap()
-                .run(self.cudnn, self.silu_bindings[first_site].as_ref().unwrap())?;
-            self.stream.synchronize()?;
-            self.fused_silu_count = self.silu_sites.len() as i32;
-            Ok(())
-        })();
-        if let Err(e) = result {
+        if let Err(e) = self.try_bind_silu() {
             self.disable_fusion(e.to_string());
         }
+    }
+
+    fn try_bind_silu(&mut self) -> Result<()> {
+        self.silu_bindings.clear();
+        self.silu_bindings.resize_with(self.ops.len(), || None);
+        for &i in &self.silu_sites {
+            let conv = self.ops[i];
+            let desc = CudnnSiluPlan::bind(
+                self.tensor_ptr(conv.input[0]),
+                self.weight_ptr(conv.weight[0]),
+                self.tensor_ptr(self.ops[i + 1].out),
+                self.scratch.as_ptr(),
+            )?;
+            self.silu_bindings[i] = Some(desc);
+        }
+        let first_site = self.silu_sites[0];
+        self.silu_plan
+            .as_ref()
+            .unwrap()
+            .run(self.cudnn, self.silu_bindings[first_site].as_ref().unwrap())?;
+        self.stream.synchronize()?;
+        self.fused_silu_count = self.silu_sites.len() as i32;
+        Ok(())
     }
 
     fn forward(&self, target: CUstream) -> Result<()> {
@@ -2854,11 +2831,7 @@ impl ActiveRunner {
         if let Some(exec) = &self.executable {
             exec.launch(target)?;
         } else {
-            let api = CudaRuntime::cudnn()?;
-            check_cudnn(
-                unsafe { (api.set_stream)(self.cudnn, target) },
-                "cudnnSetStream",
-            )?;
+            cudnn_set_stream(self.cudnn, target)?;
             self.forward(target)?;
         }
         Ok(())
@@ -2880,31 +2853,14 @@ impl ActiveRunner {
             self.pad_host(shape, pixels);
         }
         let stream_raw = self.stream.raw();
-        let api = CudaRuntime::driver()?;
         let dev_in = *self.addresses.first().unwrap();
         let dev_out = *self.addresses.last().unwrap();
-        umzi_cuda::check_cuda(
-            unsafe {
-                (api.cu_memcpy_h_to_d_async)(
-                    dev_in,
-                    self.host_input.as_slice().as_ptr().cast(),
-                    total,
-                    stream_raw,
-                )
-            },
-            "cuMemcpyHtoDAsync",
-        )?;
+        memcpy_h_to_d_async(dev_in, &self.host_input.as_slice()[..total], stream_raw)?;
         self.enqueue(stream_raw)?;
-        umzi_cuda::check_cuda(
-            unsafe {
-                (api.cu_memcpy_d_to_h_async)(
-                    self.host_output.as_mut_slice().as_mut_ptr().cast(),
-                    dev_out,
-                    total,
-                    stream_raw,
-                )
-            },
-            "cuMemcpyDtoHAsync",
+        memcpy_d_to_h_async(
+            &mut self.host_output.as_mut_slice()[..total],
+            dev_out,
+            stream_raw,
         )?;
         self.stream.synchronize()?;
 
@@ -3051,7 +3007,9 @@ struct SharedResources {
     build: Digest,
 }
 
-unsafe impl Send for SharedResources {}
+// SAFETY: only the cuDNN/cuBLASLt handles here are `!Sync`. They are used solely by
+// the session that created these resources; clones open their own handles, so no
+// two threads ever use a shared handle at once. Everything else here is `Sync`.
 unsafe impl Sync for SharedResources {}
 
 pub struct Gaterv3Session {
@@ -3237,6 +3195,29 @@ impl Drop for Gaterv3Session {
     }
 }
 
+impl Gaterv3Session {
+    /// Orders `stream` after this session's previous batch, then enqueues the next one.
+    fn enqueue_after_pending(
+        &mut self,
+        shape: GateShape,
+        input: u64,
+        output: u64,
+        stream: CUstream,
+    ) -> Result<()> {
+        if self.pending {
+            self.completed.wait_in(stream)?;
+        }
+        let dev = self.shared.primary.device;
+        self.active
+            .as_mut()
+            .expect("prepare() activates a runner")
+            .run_device(dev, shape, input, output, stream)?;
+        self.pending = true;
+        self.completed.record(stream)?;
+        Ok(())
+    }
+}
+
 impl KernelSession for Gaterv3Session {
     fn model_info(&self) -> ModelInfo {
         ModelInfo {
@@ -3357,25 +3338,8 @@ impl KernelSession for Gaterv3Session {
         let concrete = Self::checked_shape(shape)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare(concrete)?;
-        let target = stream;
-        let dev = self.shared.primary.device;
-        let api = CudaRuntime::driver()?;
-        let res = (|| -> Result<()> {
-            if self.pending {
-                umzi_cuda::check_cuda(
-                    unsafe { (api.cu_stream_wait_event)(target, self.completed.raw(), 0) },
-                    "cuStreamWaitEvent",
-                )?;
-            }
-            self.active
-                .as_mut()
-                .unwrap()
-                .run_device(dev, concrete, input, output, target)?;
-            self.pending = true;
-            self.completed.record(target)?;
-            Ok(())
-        })();
-        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
+        let res = self.enqueue_after_pending(concrete, input, output, stream);
+        drain_on_failure(res, stream, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {
