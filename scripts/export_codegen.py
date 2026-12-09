@@ -29,8 +29,11 @@ GENERATED = ROOT / "crates" / "umzi-export" / "src" / "generated"
 
 
 def encode(value):
+    import torch
     from torch import fx
 
+    if isinstance(value, torch.dtype):
+        return str(value)
     if isinstance(value, fx.Node):
         return {"node": value.name}
     if value is None or isinstance(value, bool | int | float | str):
@@ -100,11 +103,22 @@ def snapshot(family: str, name: str, checkpoint: Path) -> None:
         for _, cls in inspect.getmembers(arch, inspect.isclass)
         if issubclass(cls, nn.Module) and cls.__module__ == arch.__name__
     }
+    # Helpers the architecture imports from outside torch, such as Resselt's DySample.
+    classes |= {type(m) for m in model.modules() if not type(m).__module__.startswith("torch.")}
     instances = []
+    untraced: dict[str, str] = {}
     with torch.inference_mode():
         model.eval()
         for path, module in model.named_modules():
             own = type(module) in classes
+            graph = None
+            if own:
+                # A forward torch.fx cannot trace, such as one assigning into a slice,
+                # must be lowered by hand.
+                try:
+                    graph = trace(module)
+                except Exception as error:
+                    untraced.setdefault(type(module).__name__, f"{type(error).__name__}: {error}")
             instances.append({
                 "path": path,
                 "class": type(module).__name__,
@@ -116,7 +130,7 @@ def snapshot(family: str, name: str, checkpoint: Path) -> None:
                     if value is not None
                 ],
                 "children": [[key, type(child).__name__] for key, child in module.named_children()],
-                "graph": trace(module) if own else None,
+                "graph": graph,
             })
     model_keys = set(model.state_dict())
     data = {
@@ -126,6 +140,7 @@ def snapshot(family: str, name: str, checkpoint: Path) -> None:
         "arch_module": arch.__name__,
         "classes": sorted(cls.__name__ for cls in classes),
         "extra_tensors": sorted(key for key in state if key not in model_keys),
+        "untraced": untraced,
         "instances": instances,
     }
     SNAPSHOTS.mkdir(parents=True, exist_ok=True)
@@ -149,7 +164,17 @@ LOWERED = {
     },
 }
 # torch.nn leaf modules with a hand-written Rust counterpart in `nn.rs`.
-BUILTINS = {"AdaptiveAvgPool2d", "Conv2d", "Identity", "Mish", "PixelShuffle", "PixelUnshuffle", "SiLU"}
+BUILTINS = {
+    "AdaptiveAvgPool2d",
+    "Conv2d",
+    "GELU",
+    "Identity",
+    "LeakyReLU",
+    "Mish",
+    "PixelShuffle",
+    "PixelUnshuffle",
+    "SiLU",
+}
 
 
 RUST_KEYWORDS = {
@@ -245,7 +270,9 @@ class Generator:
         self.lowered = LOWERED.get(family, set())
         self.instances: list[dict] = []
         self.roots: list[dict] = []
+        self.untraced: dict[str, str] = {}
         for snap in snapshots:
+            self.untraced.update(snap.get("untraced", {}))
             by_path = {i["path"]: dict(i) for i in snap["instances"]}
             for inst in reversed(list(by_path.values())):
                 prefix = f"{inst['path']}." if inst["path"] else ""
@@ -283,7 +310,7 @@ class Generator:
             names = [f"{cls}V{i}" for i in range(len(variants))]
             for name, insts in zip(names, variants, strict=True):
                 self.struct(name, insts)
-            self.types[cls]["variants"] = [(name, name) for name in names]
+            self.types[cls]["variants"] = [(name, name, None) for name in names]
         return cls
 
     def field(self, owner: str, name: str, kids: list[dict]) -> dict:
@@ -295,10 +322,20 @@ class Generator:
                 ty = self.class_type(classes[0])
             else:
                 ty = owner + camel(name)
-                self.add_type(ty, {"kind": "enum", "variants": [(c, self.class_type(c)) for c in classes]})
+                self.add_type(ty, {"kind": "enum", "variants": [(c, self.class_type(c), None) for c in classes]})
             return self.loaded(ty, attrs)
         if len(classes) != 1:
-            raise ValueError(f"{owner}.{name} mixes module classes {classes}")
+            if not all(k["arch"] or k["class"] in BUILTINS for k in kids):
+                raise ValueError(f"{owner}.{name} mixes module classes {classes}")
+            # Each class loads with the settings its own instances share.
+            ty = owner + camel(name)
+            variants = []
+            for c in classes:
+                group = [k for k in kids if k["class"] == c]
+                cty = self.class_type(c) if group[0]["arch"] else f"nn::{c}"
+                variants.append((c, cty, rust_attrs(common_attrs(group))))
+            self.add_type(ty, {"kind": "enum", "variants": variants})
+            return self.loaded(ty, attrs)
         cls = classes[0]
         if cls in BUILTINS:
             return self.loaded(f"nn::{cls}", attrs)
@@ -321,11 +358,48 @@ class Generator:
                 "list": True,
             }
         if len({len(items) for items in lists}) != 1:
-            raise ValueError(f"{owner}.{name}: Sequential with differing children and lengths")
+            return self.stretch(owner, name, lists, attrs)
         ty = owner + camel(name)
         items = [self.field(ty, f"_{i}", [items[i] for items in lists]) for i in range(len(lists[0]))]
         with_tensors = [str(i) for i in range(len(items)) if any(items_[i]["tensors"] for items_ in lists)]
         self.add_type(ty, {"kind": "tuple", "items": items, "names": with_tensors})
+        return self.loaded(ty, attrs)
+
+    def stretch(self, owner: str, name: str, lists: list[list[dict]], attrs: str) -> dict:
+        """A Sequential whose length varies: fixed head and tail modules around
+        a body that repeats the one class whose count varies."""
+        classes = {e["class"] for items in lists for e in items}
+        varying = [c for c in classes if len({sum(e["class"] == c for e in items) for items in lists}) > 1]
+        if len(varying) != 1:
+            raise ValueError(f"{owner}.{name}: Sequential lengths vary in classes {sorted(varying)}")
+        body_class = varying[0]
+        spans = {
+            (
+                next(i for i, e in enumerate(items) if e["class"] == body_class),
+                next(i for i, e in enumerate(reversed(items)) if e["class"] == body_class),
+            )
+            for items in lists
+        }
+        if len(spans) != 1:
+            raise ValueError(f"{owner}.{name}: the {body_class} run starts or ends at different places")
+        head, tail = spans.pop()
+        bodies = [items[head : len(items) - tail] for items in lists]
+        body = [e for items in bodies for e in items]
+        if any(e["class"] != body_class for e in body) or not all(e["tensors"] for e in body):
+            raise ValueError(f"{owner}.{name}: the {body_class} run is interrupted or has no tensors")
+        ty = owner + camel(name)
+        heads = [self.field(ty, f"_{i}", [items[i] for items in lists]) for i in range(head)]
+        tails = [self.field(ty, f"_t{j}", [items[len(items) - tail + j] for items in lists]) for j in range(tail)]
+        item = self.field(ty, "Item", body)
+        info = {
+            "kind": "stretch",
+            "head": heads,
+            "head_tensors": [any(items[i]["tensors"] for items in lists) for i in range(head)],
+            "body": item,
+            "tail": tails,
+            "tail_tensors": [any(items[len(items) - tail + j]["tensors"] for items in lists) for j in range(tail)],
+        }
+        self.add_type(ty, info)
         return self.loaded(ty, attrs)
 
     @staticmethod
@@ -344,6 +418,11 @@ class Generator:
             info["tensors"] = any(k["tensors"] for k in kids)
             fields.append(info)
         glue = first["class"] not in self.lowered
+        if glue and first["arch"] and first["graph"] is None:
+            raise ValueError(
+                f"torch.fx cannot trace {first['class']}.forward ({self.untraced.get(first['class'])}); "
+                f"add it to LOWERED[{self.family!r}] and lower it by hand"
+            )
         self.types[name].update({
             "fields": fields,
             "params": [p for p, _ in first["params"]],
@@ -402,21 +481,63 @@ class Generator:
             "        })\n    }\n}\n"
         )
 
+    def stretch_code(self, name: str, info: dict) -> str:
+        head, tail = len(info["head"]), len(info["tail"])
+        trailing = 0
+        for has in reversed(info["tail_tensors"]):
+            if has:
+                break
+            trailing += 1
+        fields = "".join(f"    pub _{i}: {f['ty']},\n" for i, f in enumerate(info["head"]))
+        fields += f"    pub body: Vec<{info['body']['ty']}>,\n"
+        fields += "".join(f"    pub _t{j}: {f['ty']},\n" for j, f in enumerate(info["tail"]))
+        names = [f"{i}" for i, has in enumerate(info["head_tensors"]) if has]
+        loads = "".join(
+            f"            _{i}: {self.call(f, f'&join(p, {json.dumps(str(i))})')},\n"
+            for i, f in enumerate(info["head"])
+        )
+        body = info["body"]["result"].format(p="&join(p, &i.to_string())")
+        loads += f"            body: ({head}..n - {tail}).map(|i| {body}).collect::<Result<Vec<_>>>()?,\n"
+        loads += "".join(
+            f"            _t{j}: {self.call(f, f'&join(p, &(n - {tail - j}).to_string())')},\n"
+            for j, f in enumerate(info["tail"])
+        )
+        tail_names = "".join(
+            f"        names.push((n - {tail - j}).to_string());\n" for j, has in enumerate(info["tail_tensors"]) if has
+        )
+        return (
+            f"#[derive(Debug)]\npub struct {name} {{\n    pub path: String,\n    pub attrs: Attrs,\n{fields}}}\n\n"
+            f"impl {name} {{\n    pub fn load(l: &mut Loader, p: &str, attrs: Attrs) -> Result<Self> {{\n"
+            f"        // Trailing modules without tensors do not show in the checkpoint.\n"
+            f"        let n = l.count(p) + {trailing};\n"
+            f"        if n <= {head + tail} {{\n"
+            "            return Err(unsupported(format!(\n"
+            f'                "{{p}} has {{n}} modules, expected more than {head + tail}"\n'
+            "            )));\n"
+            "        }\n"
+            f"        let mut names: Vec<String> = vec![{', '.join(f'{json.dumps(n)}.to_string()' for n in names)}];\n"
+            f"        names.extend(({head}..n - {tail}).map(|i| i.to_string()));\n{tail_names}"
+            "        l.expect_names(p, &names.iter().map(String::as_str).collect::<Vec<_>>())?;\n"
+            f"        Ok(Self {{\n            path: p.to_string(),\n            attrs,\n{loads}"
+            "        })\n    }\n}\n"
+        )
+
     def enum_code(self, name: str, info: dict) -> str:
-        variants = "".join(f"    {v}({ty}),\n" for v, ty in info["variants"])
+        variants = "".join(f"    {v}({ty}),\n" for v, ty, _ in info["variants"])
         tries = "".join(
-            f"                &|l| Ok(Self::{v}({ty}::load(l, p, attrs)?)),\n" for v, ty in info["variants"]
+            f"                &|l| Ok(Self::{v}({ty}::load(l, p, {own or 'attrs'})?)),\n"
+            for v, ty, own in info["variants"]
         )
         code = (
             f"#[derive(Debug)]\npub enum {name} {{\n{variants}}}\n\n"
             f"impl {name} {{\n    pub fn load(l: &mut Loader, p: &str, attrs: Attrs) -> Result<Self> {{\n"
             f"        l.one_of(\n            p,\n            &[\n{tries}            ],\n        )\n    }}\n"
         )
-        structs = [self.types[ty] for _, ty in info["variants"]]
+        structs = [self.types[ty] for _, ty, _ in info["variants"] if ty in self.types]
         settings = ""
-        if all(s["kind"] == "struct" for s in structs):
-            attr_arms = "".join(f"            Self::{v}(m) => m.attr(key),\n" for v, _ in info["variants"])
-            path_arms = "".join(f"            Self::{v}(m) => m.path(),\n" for v, _ in info["variants"])
+        if len(structs) == len(info["variants"]) and all(s["kind"] == "struct" for s in structs):
+            attr_arms = "".join(f"            Self::{v}(m) => m.attr(key),\n" for v, _, _ in info["variants"])
+            path_arms = "".join(f"            Self::{v}(m) => m.path(),\n" for v, _, _ in info["variants"])
             settings = (
                 f"\nimpl Settings for {name} {{\n    fn path(&self) -> &str {{\n        match self {{\n{path_arms}"
                 "        }\n    }\n\n    fn attr(&self, key: &str) -> Option<Attr> {\n"
@@ -429,7 +550,7 @@ class Generator:
                 if all(any(g["name"] == f["name"] and g["ty"] == f["ty"] for g in s["fields"]) for s in structs)
             ]
             for f in shared:
-                arms = "".join(f"            Self::{v}(m) => &m.{ident(f['name'])},\n" for v, _ in info["variants"])
+                arms = "".join(f"            Self::{v}(m) => &m.{ident(f['name'])},\n" for v, _, _ in info["variants"])
                 code += (
                     f"\n    pub fn {ident(f['name'])}(&self) -> &{f['ty']} {{\n"
                     f"        match self {{\n{arms}        }}\n    }}\n"
@@ -492,9 +613,11 @@ class Generator:
             seen.add(name)
             info = self.types[name]
             if info["kind"] == "enum":
-                stack += [ty for _, ty in info["variants"]]
+                stack += [ty for _, ty, _ in info["variants"]]
             elif info["kind"] == "tuple":
                 stack += [n for item in info["items"] for n in item["needs"]]
+            elif info["kind"] == "stretch":
+                stack += [n for item in [*info["head"], info["body"], *info["tail"]] for n in item["needs"]]
         return seen
 
     def render(self, root: str, sources: list[str]) -> str:
@@ -528,10 +651,26 @@ class Generator:
                         "        let x = nn::single(args)?;\n"
                         f"{chain}        Ok(x)\n    }}\n}}\n"
                     )
+            elif info["kind"] == "stretch":
+                out.append(self.stretch_code(name, info))
+                if name in reach:
+                    chain = "".join(
+                        f"        let x = self._{i}.forward(b, vec![x])?;\n" for i in range(len(info["head"]))
+                    )
+                    chain += "        let x = self.body.iter().try_fold(x, |x, m| m.forward(b, vec![x]))?;\n"
+                    chain += "".join(
+                        f"        let x = self._t{j}.forward(b, vec![x])?;\n" for j in range(len(info["tail"]))
+                    )
+                    out.append(
+                        f"impl Forward<Lowering> for {name} {{\n"
+                        "    fn forward(&self, b: &mut Lowering, args: Vec<Value>) -> Result<Value> {\n"
+                        "        let x = nn::single(args)?;\n"
+                        f"{chain}        Ok(x)\n    }}\n}}\n"
+                    )
             else:
                 out.append(self.enum_code(name, info))
                 if name in reach:
-                    arms = "".join(f"            Self::{v}(m) => m.forward(b, args),\n" for v, _ in info["variants"])
+                    arms = "".join(f"            Self::{v}(m) => m.forward(b, args),\n" for v, _, _ in info["variants"])
                     out.append(
                         f"impl Forward<Lowering> for {name} {{\n"
                         "    fn forward(&self, b: &mut Lowering, args: Vec<Value>) -> Result<Value> {\n"

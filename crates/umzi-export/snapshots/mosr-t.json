@@ -1,0 +1,4747 @@
+{
+ "family": "mosr",
+ "name": "t",
+ "checkpoint": "2x_umzi_digital_art_mosr_t.pth",
+ "arch_module": "resselt.archs.mosr.arch",
+ "classes": [
+  "ConvBlock",
+  "DySample",
+  "GPS",
+  "GatedCNNBlock",
+  "LayerNorm",
+  "mosr"
+ ],
+ "extra_tensors": [],
+ "untraced": {},
+ "instances": [
+  {
+   "path": "",
+   "class": "mosr",
+   "arch": true,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "gblocks",
+     "Sequential"
+    ],
+    [
+     "shortcut",
+     "ConvBlock"
+    ],
+    [
+     "upsampler",
+     "DySample"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "gblocks",
+     "op": "call_module",
+     "target": "gblocks",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "shortcut",
+     "op": "call_module",
+     "target": "shortcut",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "shortcut"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "gblocks"
+      },
+      {
+       "node": "sub"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "upsampler",
+     "op": "call_module",
+     "target": "upsampler",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "upsampler"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "Conv2d"
+    ],
+    [
+     "1",
+     "GatedCNNBlock"
+    ],
+    [
+     "2",
+     "GatedCNNBlock"
+    ],
+    [
+     "3",
+     "GatedCNNBlock"
+    ],
+    [
+     "4",
+     "GatedCNNBlock"
+    ],
+    [
+     "5",
+     "GatedCNNBlock"
+    ],
+    [
+     "6",
+     "Conv2d"
+    ],
+    [
+     "7",
+     "Mish"
+    ],
+    [
+     "8",
+     "Conv2d"
+    ],
+    [
+     "9",
+     "Mish"
+    ],
+    [
+     "10",
+     "Conv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "gblocks.0",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      3,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.1",
+   "class": "GatedCNNBlock",
+   "arch": true,
+   "attrs": {
+    "split_indices": [
+     72,
+     24,
+     48
+    ]
+   },
+   "params": [],
+   "children": [
+    [
+     "norm",
+     "LayerNorm"
+    ],
+    [
+     "fc1",
+     "Conv2d"
+    ],
+    [
+     "act",
+     "Mish"
+    ],
+    [
+     "conv",
+     "Conv2d"
+    ],
+    [
+     "fc2",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "norm",
+     "op": "call_module",
+     "target": "norm",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc1",
+     "op": "call_module",
+     "target": "fc1",
+     "args": [
+      {
+       "node": "norm"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "split",
+     "op": "call_function",
+     "target": "torch.functional.split",
+     "args": [
+      {
+       "node": "fc1"
+      },
+      {
+       "list": [
+        72,
+        24,
+        48
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "conv",
+     "op": "call_module",
+     "target": "conv",
+     "args": [
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "getitem"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "cat",
+     "op": "call_function",
+     "target": "torch.cat",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "getitem_1"
+        },
+        {
+         "node": "conv"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "act"
+      },
+      {
+       "node": "cat"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc2",
+     "op": "call_module",
+     "target": "fc2",
+     "args": [
+      {
+       "node": "mul"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act_1",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "fc2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "act_1"
+      },
+      {
+       "node": "sub"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.1.norm",
+   "class": "LayerNorm",
+   "arch": true,
+   "attrs": {
+    "eps": 1e-06
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "mean",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "x"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "pow_1",
+     "op": "call_method",
+     "target": "pow",
+     "args": [
+      {
+       "node": "sub"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mean_1",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "pow_1"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub_1",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mean_1"
+      },
+      1e-06
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sqrt",
+     "op": "call_function",
+     "target": "torch.sqrt",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "truediv",
+     "op": "call_function",
+     "target": "operator.truediv",
+     "args": [
+      {
+       "node": "sub_1"
+      },
+      {
+       "node": "sqrt"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "weight",
+     "op": "get_attr",
+     "target": "weight",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "weight"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "truediv"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "bias",
+     "op": "get_attr",
+     "target": "bias",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "bias"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_1",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mul"
+      },
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add_1"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.1.fc1",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 144,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      144,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      144
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.1.act",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.1.conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     7,
+     7
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     3,
+     3
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 48,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      1,
+      7,
+      7
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.1.fc2",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 72,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      72,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.2",
+   "class": "GatedCNNBlock",
+   "arch": true,
+   "attrs": {
+    "split_indices": [
+     72,
+     24,
+     48
+    ]
+   },
+   "params": [],
+   "children": [
+    [
+     "norm",
+     "LayerNorm"
+    ],
+    [
+     "fc1",
+     "Conv2d"
+    ],
+    [
+     "act",
+     "Mish"
+    ],
+    [
+     "conv",
+     "Conv2d"
+    ],
+    [
+     "fc2",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "norm",
+     "op": "call_module",
+     "target": "norm",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc1",
+     "op": "call_module",
+     "target": "fc1",
+     "args": [
+      {
+       "node": "norm"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "split",
+     "op": "call_function",
+     "target": "torch.functional.split",
+     "args": [
+      {
+       "node": "fc1"
+      },
+      {
+       "list": [
+        72,
+        24,
+        48
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "conv",
+     "op": "call_module",
+     "target": "conv",
+     "args": [
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "getitem"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "cat",
+     "op": "call_function",
+     "target": "torch.cat",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "getitem_1"
+        },
+        {
+         "node": "conv"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "act"
+      },
+      {
+       "node": "cat"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc2",
+     "op": "call_module",
+     "target": "fc2",
+     "args": [
+      {
+       "node": "mul"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act_1",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "fc2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "act_1"
+      },
+      {
+       "node": "sub"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.2.norm",
+   "class": "LayerNorm",
+   "arch": true,
+   "attrs": {
+    "eps": 1e-06
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "mean",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "x"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "pow_1",
+     "op": "call_method",
+     "target": "pow",
+     "args": [
+      {
+       "node": "sub"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mean_1",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "pow_1"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub_1",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mean_1"
+      },
+      1e-06
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sqrt",
+     "op": "call_function",
+     "target": "torch.sqrt",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "truediv",
+     "op": "call_function",
+     "target": "operator.truediv",
+     "args": [
+      {
+       "node": "sub_1"
+      },
+      {
+       "node": "sqrt"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "weight",
+     "op": "get_attr",
+     "target": "weight",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "weight"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "truediv"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "bias",
+     "op": "get_attr",
+     "target": "bias",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "bias"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_1",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mul"
+      },
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add_1"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.2.fc1",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 144,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      144,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      144
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.2.act",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.2.conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     7,
+     7
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     3,
+     3
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 48,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      1,
+      7,
+      7
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.2.fc2",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 72,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      72,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.3",
+   "class": "GatedCNNBlock",
+   "arch": true,
+   "attrs": {
+    "split_indices": [
+     72,
+     24,
+     48
+    ]
+   },
+   "params": [],
+   "children": [
+    [
+     "norm",
+     "LayerNorm"
+    ],
+    [
+     "fc1",
+     "Conv2d"
+    ],
+    [
+     "act",
+     "Mish"
+    ],
+    [
+     "conv",
+     "Conv2d"
+    ],
+    [
+     "fc2",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "norm",
+     "op": "call_module",
+     "target": "norm",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc1",
+     "op": "call_module",
+     "target": "fc1",
+     "args": [
+      {
+       "node": "norm"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "split",
+     "op": "call_function",
+     "target": "torch.functional.split",
+     "args": [
+      {
+       "node": "fc1"
+      },
+      {
+       "list": [
+        72,
+        24,
+        48
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "conv",
+     "op": "call_module",
+     "target": "conv",
+     "args": [
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "getitem"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "cat",
+     "op": "call_function",
+     "target": "torch.cat",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "getitem_1"
+        },
+        {
+         "node": "conv"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "act"
+      },
+      {
+       "node": "cat"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc2",
+     "op": "call_module",
+     "target": "fc2",
+     "args": [
+      {
+       "node": "mul"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act_1",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "fc2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "act_1"
+      },
+      {
+       "node": "sub"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.3.norm",
+   "class": "LayerNorm",
+   "arch": true,
+   "attrs": {
+    "eps": 1e-06
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "mean",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "x"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "pow_1",
+     "op": "call_method",
+     "target": "pow",
+     "args": [
+      {
+       "node": "sub"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mean_1",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "pow_1"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub_1",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mean_1"
+      },
+      1e-06
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sqrt",
+     "op": "call_function",
+     "target": "torch.sqrt",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "truediv",
+     "op": "call_function",
+     "target": "operator.truediv",
+     "args": [
+      {
+       "node": "sub_1"
+      },
+      {
+       "node": "sqrt"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "weight",
+     "op": "get_attr",
+     "target": "weight",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "weight"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "truediv"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "bias",
+     "op": "get_attr",
+     "target": "bias",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "bias"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_1",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mul"
+      },
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add_1"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.3.fc1",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 144,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      144,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      144
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.3.act",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.3.conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     7,
+     7
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     3,
+     3
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 48,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      1,
+      7,
+      7
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.3.fc2",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 72,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      72,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.4",
+   "class": "GatedCNNBlock",
+   "arch": true,
+   "attrs": {
+    "split_indices": [
+     72,
+     24,
+     48
+    ]
+   },
+   "params": [],
+   "children": [
+    [
+     "norm",
+     "LayerNorm"
+    ],
+    [
+     "fc1",
+     "Conv2d"
+    ],
+    [
+     "act",
+     "Mish"
+    ],
+    [
+     "conv",
+     "Conv2d"
+    ],
+    [
+     "fc2",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "norm",
+     "op": "call_module",
+     "target": "norm",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc1",
+     "op": "call_module",
+     "target": "fc1",
+     "args": [
+      {
+       "node": "norm"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "split",
+     "op": "call_function",
+     "target": "torch.functional.split",
+     "args": [
+      {
+       "node": "fc1"
+      },
+      {
+       "list": [
+        72,
+        24,
+        48
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "conv",
+     "op": "call_module",
+     "target": "conv",
+     "args": [
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "getitem"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "cat",
+     "op": "call_function",
+     "target": "torch.cat",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "getitem_1"
+        },
+        {
+         "node": "conv"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "act"
+      },
+      {
+       "node": "cat"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc2",
+     "op": "call_module",
+     "target": "fc2",
+     "args": [
+      {
+       "node": "mul"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act_1",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "fc2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "act_1"
+      },
+      {
+       "node": "sub"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.4.norm",
+   "class": "LayerNorm",
+   "arch": true,
+   "attrs": {
+    "eps": 1e-06
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "mean",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "x"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "pow_1",
+     "op": "call_method",
+     "target": "pow",
+     "args": [
+      {
+       "node": "sub"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mean_1",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "pow_1"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub_1",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mean_1"
+      },
+      1e-06
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sqrt",
+     "op": "call_function",
+     "target": "torch.sqrt",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "truediv",
+     "op": "call_function",
+     "target": "operator.truediv",
+     "args": [
+      {
+       "node": "sub_1"
+      },
+      {
+       "node": "sqrt"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "weight",
+     "op": "get_attr",
+     "target": "weight",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "weight"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "truediv"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "bias",
+     "op": "get_attr",
+     "target": "bias",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "bias"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_1",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mul"
+      },
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add_1"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.4.fc1",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 144,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      144,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      144
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.4.act",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.4.conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     7,
+     7
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     3,
+     3
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 48,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      1,
+      7,
+      7
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.4.fc2",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 72,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      72,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.5",
+   "class": "GatedCNNBlock",
+   "arch": true,
+   "attrs": {
+    "split_indices": [
+     72,
+     24,
+     48
+    ]
+   },
+   "params": [],
+   "children": [
+    [
+     "norm",
+     "LayerNorm"
+    ],
+    [
+     "fc1",
+     "Conv2d"
+    ],
+    [
+     "act",
+     "Mish"
+    ],
+    [
+     "conv",
+     "Conv2d"
+    ],
+    [
+     "fc2",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "norm",
+     "op": "call_module",
+     "target": "norm",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc1",
+     "op": "call_module",
+     "target": "fc1",
+     "args": [
+      {
+       "node": "norm"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "split",
+     "op": "call_function",
+     "target": "torch.functional.split",
+     "args": [
+      {
+       "node": "fc1"
+      },
+      {
+       "list": [
+        72,
+        24,
+        48
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "split"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "conv",
+     "op": "call_module",
+     "target": "conv",
+     "args": [
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "getitem"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "cat",
+     "op": "call_function",
+     "target": "torch.cat",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "getitem_1"
+        },
+        {
+         "node": "conv"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "dim": 1
+     }
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "act"
+      },
+      {
+       "node": "cat"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "fc2",
+     "op": "call_module",
+     "target": "fc2",
+     "args": [
+      {
+       "node": "mul"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "act_1",
+     "op": "call_module",
+     "target": "act",
+     "args": [
+      {
+       "node": "fc2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "act_1"
+      },
+      {
+       "node": "sub"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.5.norm",
+   "class": "LayerNorm",
+   "arch": true,
+   "attrs": {
+    "eps": 1e-06
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "mean",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "x"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "pow_1",
+     "op": "call_method",
+     "target": "pow",
+     "args": [
+      {
+       "node": "sub"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mean_1",
+     "op": "call_method",
+     "target": "mean",
+     "args": [
+      {
+       "node": "pow_1"
+      },
+      1
+     ],
+     "kwargs": {
+      "keepdim": true
+     }
+    },
+    {
+     "name": "sub_1",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mean"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mean_1"
+      },
+      1e-06
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sqrt",
+     "op": "call_function",
+     "target": "torch.sqrt",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "truediv",
+     "op": "call_function",
+     "target": "operator.truediv",
+     "args": [
+      {
+       "node": "sub_1"
+      },
+      {
+       "node": "sqrt"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "weight",
+     "op": "get_attr",
+     "target": "weight",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "weight"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "truediv"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "bias",
+     "op": "get_attr",
+     "target": "bias",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "bias"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        null,
+        null
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_1",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mul"
+      },
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add_1"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "gblocks.5.fc1",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 144,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      144,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      144
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.5.act",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.5.conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     7,
+     7
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     3,
+     3
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 48,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      1,
+      7,
+      7
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.5.fc2",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 72,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      72,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.6",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.7",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.8",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 96,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      96,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.9",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "gblocks.10",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      1,
+      1
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "shortcut",
+   "class": "ConvBlock",
+   "arch": true,
+   "attrs": {
+    "strides": 1,
+    "in_channel": 3,
+    "out_channel": 48
+   },
+   "params": [],
+   "children": [
+    [
+     "block",
+     "Sequential"
+    ],
+    [
+     "conv11",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "block",
+     "op": "call_module",
+     "target": "block",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "conv11",
+     "op": "call_module",
+     "target": "conv11",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "block"
+      },
+      {
+       "node": "conv11"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "add"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "shortcut.block",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "Conv2d"
+    ],
+    [
+     "1",
+     "Mish"
+    ],
+    [
+     "2",
+     "Conv2d"
+    ],
+    [
+     "3",
+     "Mish"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "shortcut.block.0",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      3,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "shortcut.block.1",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "shortcut.block.2",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "shortcut.block.3",
+   "class": "Mish",
+   "arch": false,
+   "attrs": {
+    "inplace": false
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "shortcut.conv11",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 48,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      3,
+      1,
+      1
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "upsampler",
+   "class": "DySample",
+   "arch": true,
+   "attrs": {
+    "scale": 2,
+    "groups": 4,
+    "end_convolution": true
+   },
+   "params": [
+    [
+     "init_pos",
+     [
+      1,
+      32,
+      1,
+      1
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "end_conv",
+     "Conv2d"
+    ],
+    [
+     "offset",
+     "Conv2d"
+    ],
+    [
+     "scope",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "offset",
+     "op": "call_module",
+     "target": "offset",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "scope",
+     "op": "call_module",
+     "target": "scope",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sigmoid",
+     "op": "call_method",
+     "target": "sigmoid",
+     "args": [
+      {
+       "node": "scope"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "offset"
+      },
+      {
+       "node": "sigmoid"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_1",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "mul"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "init_pos",
+     "op": "get_attr",
+     "target": "init_pos",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "mul_1"
+      },
+      {
+       "node": "init_pos"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getattr_1",
+     "op": "call_function",
+     "target": "builtins.getattr",
+     "args": [
+      {
+       "node": "add"
+      },
+      "shape"
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_3",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      3
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "view",
+     "op": "call_method",
+     "target": "view",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "getitem"
+      },
+      2,
+      -1,
+      {
+       "node": "getitem_2"
+      },
+      {
+       "node": "getitem_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "arange",
+     "op": "call_function",
+     "target": "torch.arange",
+     "args": [
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_1",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "arange"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "arange_1",
+     "op": "call_function",
+     "target": "torch.arange",
+     "args": [
+      {
+       "node": "getitem_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_2",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "arange_1"
+      },
+      0.5
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "meshgrid",
+     "op": "call_function",
+     "target": "torch.meshgrid",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "add_2"
+        },
+        {
+         "node": "add_1"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "indexing": "ij"
+     }
+    },
+    {
+     "name": "stack",
+     "op": "call_function",
+     "target": "torch.stack",
+     "args": [
+      {
+       "node": "meshgrid"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "transpose",
+     "op": "call_method",
+     "target": "transpose",
+     "args": [
+      {
+       "node": "stack"
+      },
+      1,
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "unsqueeze",
+     "op": "call_method",
+     "target": "unsqueeze",
+     "args": [
+      {
+       "node": "transpose"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "unsqueeze_1",
+     "op": "call_method",
+     "target": "unsqueeze",
+     "args": [
+      {
+       "node": "unsqueeze"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getattr_2",
+     "op": "call_function",
+     "target": "builtins.getattr",
+     "args": [
+      {
+       "node": "x"
+      },
+      "dtype"
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "type_1",
+     "op": "call_method",
+     "target": "type",
+     "args": [
+      {
+       "node": "unsqueeze_1"
+      },
+      {
+       "node": "getattr_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getattr_3",
+     "op": "call_function",
+     "target": "builtins.getattr",
+     "args": [
+      {
+       "node": "x"
+      },
+      "device"
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "to",
+     "op": "call_method",
+     "target": "to",
+     "args": [
+      {
+       "node": "type_1"
+      },
+      {
+       "node": "getattr_3"
+      }
+     ],
+     "kwargs": {
+      "non_blocking": true
+     }
+    },
+    {
+     "name": "getattr_4",
+     "op": "call_function",
+     "target": "builtins.getattr",
+     "args": [
+      {
+       "node": "x"
+      },
+      "dtype"
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getattr_5",
+     "op": "call_function",
+     "target": "builtins.getattr",
+     "args": [
+      {
+       "node": "x"
+      },
+      "device"
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tensor",
+     "op": "call_function",
+     "target": "torch.tensor",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "getitem_3"
+        },
+        {
+         "node": "getitem_2"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "dtype": {
+       "node": "getattr_4"
+      },
+      "device": {
+       "node": "getattr_5"
+      },
+      "pin_memory": true
+     }
+    },
+    {
+     "name": "view_1",
+     "op": "call_method",
+     "target": "view",
+     "args": [
+      {
+       "node": "tensor"
+      },
+      1,
+      2,
+      1,
+      1,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_3",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "to"
+      },
+      {
+       "node": "view"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_2",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      2,
+      {
+       "node": "add_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "truediv",
+     "op": "call_function",
+     "target": "operator.truediv",
+     "args": [
+      {
+       "node": "mul_2"
+      },
+      {
+       "node": "view_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "truediv"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "reshape",
+     "op": "call_method",
+     "target": "reshape",
+     "args": [
+      {
+       "node": "sub"
+      },
+      {
+       "node": "getitem"
+      },
+      -1,
+      {
+       "node": "getitem_2"
+      },
+      {
+       "node": "getitem_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "pixel_shuffle",
+     "op": "call_function",
+     "target": "torch.pixel_shuffle",
+     "args": [
+      {
+       "node": "reshape"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_3",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      2,
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_4",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      2,
+      {
+       "node": "getitem_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "view_2",
+     "op": "call_method",
+     "target": "view",
+     "args": [
+      {
+       "node": "pixel_shuffle"
+      },
+      {
+       "node": "getitem"
+      },
+      2,
+      -1,
+      {
+       "node": "mul_3"
+      },
+      {
+       "node": "mul_4"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "permute",
+     "op": "call_method",
+     "target": "permute",
+     "args": [
+      {
+       "node": "view_2"
+      },
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "contiguous",
+     "op": "call_method",
+     "target": "contiguous",
+     "args": [
+      {
+       "node": "permute"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "flatten",
+     "op": "call_method",
+     "target": "flatten",
+     "args": [
+      {
+       "node": "contiguous"
+      },
+      0,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_5",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      4
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "reshape_1",
+     "op": "call_method",
+     "target": "reshape",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "node": "mul_5"
+      },
+      -1,
+      {
+       "node": "getitem_2"
+      },
+      {
+       "node": "getitem_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "grid_sample",
+     "op": "call_function",
+     "target": "torch.nn.functional.grid_sample",
+     "args": [
+      {
+       "node": "reshape_1"
+      },
+      {
+       "node": "flatten"
+      }
+     ],
+     "kwargs": {
+      "mode": "bilinear",
+      "padding_mode": "border",
+      "align_corners": false
+     }
+    },
+    {
+     "name": "mul_6",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      2,
+      {
+       "node": "getitem_2"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_7",
+     "op": "call_function",
+     "target": "operator.mul",
+     "args": [
+      2,
+      {
+       "node": "getitem_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "view_3",
+     "op": "call_method",
+     "target": "view",
+     "args": [
+      {
+       "node": "grid_sample"
+      },
+      {
+       "node": "getitem"
+      },
+      -1,
+      {
+       "node": "mul_6"
+      },
+      {
+       "node": "mul_7"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "end_conv",
+     "op": "call_module",
+     "target": "end_conv",
+     "args": [
+      {
+       "node": "view_3"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "end_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "upsampler.end_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 3,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      3,
+      48,
+      1,
+      1
+     ]
+    ],
+    [
+     "bias",
+     [
+      3
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "upsampler.offset",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 32,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      32,
+      48,
+      1,
+      1
+     ]
+    ],
+    [
+     "bias",
+     [
+      32
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "upsampler.scope",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 32,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      32,
+      48,
+      1,
+      1
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  }
+ ]
+}

@@ -155,6 +155,15 @@ impl<'a> Loader<'a> {
         )))
     }
 
+    /// One past the highest numbered entry under `prefix`, or 0 for none.
+    pub fn count(&self, prefix: &str) -> usize {
+        self.names(prefix)
+            .iter()
+            .filter_map(|name| name.parse::<usize>().ok())
+            .max()
+            .map_or(0, |last| last + 1)
+    }
+
     /// Load `prefix.0`, `prefix.1`, ... for as many entries as the checkpoint has.
     pub fn list<T>(
         &mut self,
@@ -321,7 +330,8 @@ macro_rules! stateless {
         }
 
         impl $name {
-            pub fn load(_: &mut Loader, p: &str, attrs: Attrs) -> Result<Self> {
+            pub fn load(l: &mut Loader, p: &str, attrs: Attrs) -> Result<Self> {
+                l.expect_names(p, &[])?;
                 Ok(Self { path: p.to_string(), attrs })
             }
         }
@@ -340,7 +350,9 @@ macro_rules! stateless {
 
 stateless!(
     AdaptiveAvgPool2d,
+    GELU,
     Identity,
+    LeakyReLU,
     Mish,
     PixelShuffle,
     PixelUnshuffle,
@@ -374,6 +386,8 @@ mod tests {
         let conv = Conv2d::load(&mut l, "a", &[]).unwrap();
         assert!(conv.bias.is_some());
         assert!(l.finish().is_err(), "b.* is not used yet");
+        assert_eq!(l.count("b"), 2);
+        assert!(Identity::load(&mut l, "b", &[]).is_err());
         let list = l.list("b", |l, p| l.tensor(p, "x")).unwrap();
         assert_eq!(list.len(), 2);
         l.finish().unwrap();

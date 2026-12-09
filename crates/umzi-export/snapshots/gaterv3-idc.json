@@ -23,6 +23,7 @@
   "Upsample"
  ],
  "extra_tensors": [],
+ "untraced": {},
  "instances": [
   {
    "path": "",
