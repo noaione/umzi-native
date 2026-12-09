@@ -254,10 +254,11 @@ fn submit_range<F>(
     mut weights: CUdeviceptr,
     mut destination: CUdeviceptr,
     mut on_batch: F,
-    committed_y: Option<i32>,
+    committed_y: &mut i32,
+    check_strip: bool,
 ) -> Result<()>
 where
-    F: FnMut(i32) -> Result<()>,
+    F: FnMut(i32, &mut i32) -> Result<()>,
 {
     let out_width = grid.width * grid.scale;
     let out_height = grid.height * grid.scale;
@@ -347,14 +348,14 @@ where
         let bottom_start = row_start(last_row);
         let mut region_width = right_start - left + output_w.min(out_width - right_start);
         let mut region_height = bottom_start - top + output_h.min(out_height - bottom_start);
-        if let Some(cy) = committed_y
+        if check_strip
             && grid.strip_height > 0
-            && top + region_height - cy > grid.strip_height
+            && top + region_height - *committed_y > grid.strip_height
         {
             return Err(InferError::InvalidArgument(format!(
                 "GPU tiling strip of {} rows is smaller than the {} rows still being blended",
                 grid.strip_height,
-                top + region_height - cy
+                top + region_height - *committed_y
             )));
         }
 
@@ -388,7 +389,7 @@ where
         } else {
             -1
         };
-        on_batch(next_row)?;
+        on_batch(next_row, committed_y)?;
         first += grid.batch as u64;
     }
     Ok(())
@@ -771,8 +772,9 @@ where
                         sums,
                         weights,
                         destination,
-                        |_| Ok(()),
-                        None,
+                        |_, _| Ok(()),
+                        &mut committed_y,
+                        false,
                     )?;
                 } else {
                     let oe = open_edge.as_mut().unwrap();
@@ -793,8 +795,9 @@ where
                         sums,
                         weights,
                         destination,
-                        |_| Ok(()),
-                        None,
+                        |_, _| Ok(()),
+                        &mut committed_y,
+                        false,
                     )?;
                 }
             }
@@ -834,8 +837,7 @@ where
                 };
                 let next_group_first = plan.groups.get(i + 1).map(|g| g.first);
                 let cols = grid.columns;
-                let cy_snapshot = committed_y;
-                let mut on_batch = |next_row: i32| -> Result<()> {
+                let mut on_batch = |next_row: i32, cy: &mut i32| -> Result<()> {
                     let ready = if next_row >= 0 {
                         row_start_fn(next_row)
                     } else if let Some(nf) = next_group_first {
@@ -849,7 +851,7 @@ where
                         out_height,
                         out_width,
                         ready,
-                        &mut committed_y,
+                        cy,
                         grid,
                         sums,
                         weights,
@@ -874,7 +876,8 @@ where
                         weights,
                         destination,
                         &mut on_batch,
-                        Some(cy_snapshot),
+                        &mut committed_y,
+                        true,
                     )?;
                 } else {
                     let oe = open_edge.as_mut().unwrap();
@@ -896,7 +899,8 @@ where
                         weights,
                         destination,
                         &mut on_batch,
-                        Some(cy_snapshot),
+                        &mut committed_y,
+                        true,
                     )?;
                 }
             }
@@ -922,8 +926,7 @@ where
                     } else {
                         (grid.columns as u64) * (grid.rows as u64)
                     };
-                    let cy_snapshot = committed_y;
-                    let mut on_batch = |next_row: i32| -> Result<()> {
+                    let mut on_batch = |next_row: i32, cy: &mut i32| -> Result<()> {
                         let target_y = if next_row >= 0 {
                             (band_row + next_row) * output_step
                         } else {
@@ -935,7 +938,7 @@ where
                             out_height,
                             out_width,
                             target_y,
-                            &mut committed_y,
+                            cy,
                             grid,
                             sums,
                             weights,
@@ -960,7 +963,8 @@ where
                             weights,
                             destination,
                             &mut on_batch,
-                            Some(cy_snapshot),
+                            &mut committed_y,
+                            true,
                         )?;
                     } else {
                         let oe = open_edge.as_mut().unwrap();
@@ -982,7 +986,8 @@ where
                             weights,
                             destination,
                             &mut on_batch,
-                            Some(cy_snapshot),
+                            &mut committed_y,
+                            true,
                         )?;
                     }
                 } else {
@@ -1023,8 +1028,9 @@ where
                                     sums,
                                     weights,
                                     destination,
-                                    |_| Ok(()),
-                                    Some(committed_y),
+                                    |_, _| Ok(()),
+                                    &mut committed_y,
+                                    true,
                                 )?;
                             } else {
                                 let oe = open_edge.as_mut().unwrap();
@@ -1045,8 +1051,9 @@ where
                                     sums,
                                     weights,
                                     destination,
-                                    |_| Ok(()),
-                                    Some(committed_y),
+                                    |_, _| Ok(()),
+                                    &mut committed_y,
+                                    true,
                                 )?;
                             }
                         }
