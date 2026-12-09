@@ -52,38 +52,21 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
 
 ## Verification Status
 
-### Verified in this session
-- **`cargo test -p umzi-common --target-dir target/cli`** (with `TEMP`/`TMP` set to writable `target\tmp`): **3/3 passed** (`roundtrip_valid_package`, `rejects_checksum_mismatch`, `write_and_read_plan_cache`).
-- **`UMZI_SKIP_NVRTC=1 cargo check -p umzi-common -p umzi-cuda -p umzi-infer -p umzi-cli --target-dir target/cli`**: **passed** with zero warnings after upgrading dependencies (`windows-sys 0.101.0`, `thiserror 2.0.21`, `clap 4.6.10`, `pyo3 0.30.1`, `numpy 0.30.0`, `half 2.7.1`, `libloading 0.9.1`, `sha2 0.11.3`, `tempfile 3.27.0`, `libc 0.2.191`).
-- **`umzi_native.exe read`** (earlier check against 6 real `.ummodel` files in `output/`): `figsr`, `gfisrv2`, `gaterv2`, `gaterv3`, `moesr`, `smosr` all parsed and passed SHA-256 verification.
+### Verified
+- **`cargo test -p umzi-common --target-dir target/cli`** (with `TEMP`/`TMP` set to writable `target\tmp`): **5/5 passed** (`roundtrip_valid_package`, `rejects_checksum_mismatch`, `write_and_read_plan_cache`, `inspect_matches_written_moesr_package`, `inspect_reports_unknown_family_as_problem`).
+- **`UMZI_SKIP_NVRTC=1 cargo check -p umzi-common -p umzi-cuda -p umzi-infer -p umzi-cli --target-dir target/cli`**: **passed** with zero warnings after fixing CUDA driver `_v2` / `cuGraphInstantiateWithFlags` symbol lookups, Windows `LOAD_WITH_ALTERED_SEARCH_PATH`, GateRV2 `inspect` size (`64` bytes), `tiler.rs` ring-strip `committed_y` borrowing, and `time_cudnn_backend_plan` warmup + median-of-3 bursts.
+- **`ruff format scripts src`**, **`ruff check scripts src`**, and **`pyrefly check`**: **0 errors** across 53 Python/stub files.
+- **Built `umzi_native_rs` wheel (`cp312-abi3-win_amd64`) tested in scratch on RTX 3050 Laptop GPU:**
+  - `load_cuda_libraries`: loaded 18 CUDA/cuDNN/cuFFT DLLs cleanly.
+  - `peek_model`: matched C++ `umzi_native` across all 7 families (`figsr`, `gfisrv2`, `gaterv2`, `gaterv3`, `moesr`, `smosr`, `mosr`).
+  - **Direct `run()` & `run_tiled()` parity/speed across all 7 families** (`fp32`, `mixed`, `fp16`): `0.97x–1.65x` vs C++ (tiled `0.97x–1.08x`), equal/higher PSNR vs Torch FP32, and `inf` dB / `0–1` FP16 ULP parity in uncached runs; cold `.umplan` tuning (`5abf2c0`) confirmed `1.00x` (`14.70 ms`) on `mosr mixed` and `inf` dB on `moesr fp16` / `figsr fp16`.
 
-### Not verified inside the agent sandbox (run in normal terminal)
-1. **NVRTC in `build.rs`:** Inside this agent's Windows sandbox, newly compiled binaries fail `USER32.dll` initialization (`0xC0000142`), causing `LoadLibraryExW` on `nvrtc64_130_0.dll` to return `1114` / `1359` (while `C:\Python314\python.exe` loads `nvrtc64_130_0.dll` `13.0` cleanly). Run without `UMZI_SKIP_NVRTC` in a normal shell.
-2. **`umzi-py` compilation:** `libc` and `num-traits` build scripts cannot spawn `rustc` inside the agent sandbox.
-3. **Live GPU execution of `smosr`:** Not yet run on GPU.
+### Not runnable inside the agent sandbox (run in normal CUDA shell)
+1. **NVRTC in `build.rs` & `umzi-py` compilation:** Inside this agent's Windows sandbox, newly spawned build scripts / executables fail `USER32.dll` initialization (`0xC0000142`), so `maturin build --release` is run in the normal user terminal.
 
 ---
 
 ## Pick Up Next
 
-1. **Verify full workspace + live `smosr` GPU inference in a normal PowerShell terminal:**
-   ```powershell
-   $env:UMZI_CUDA_ROOT = "C:\Python314\Lib\site-packages\nvidia\cu13"
-   $env:PYO3_PYTHON = "C:\Python314\python.exe"
-   $env:UMZI_CUDA_ARCHES = "sm_86"
-   $env:PATH = "C:\Python314\Lib\site-packages\nvidia\cu13\bin\x86_64;C:\Python314\Lib\site-packages\nvidia\cudnn\bin;$env:PATH"
-
-   cargo check --workspace
-   cargo test --workspace
-   ```
-   Then run `smosr` on `output\vram-check\models\smosr.ummodel` (via `umzi_native.exe run` or a Rust test) and compare output vs. the existing C++ `umzi_native.dll` / FP32 reference.
-
-2. **Build the `umzi_native_rs` wheel / editable install via Maturin (side-by-side with C++ `umzi_native`):**
-   ```powershell
-   $env:UMZI_CUDA_ROOT = "C:\Python314\Lib\site-packages\nvidia\cu13"
-   $env:PYO3_PYTHON = "C:\Python314\python.exe"
-   $env:UMZI_CUDA_ARCHES = "sm_86"
-   maturin develop --release
-   C:\Python314\python.exe -c "import umzi_native, umzi_native_rs; print(umzi_native_rs.peek_model('output/native/gaterv3.ummodel'))"
-   ```
-   Then run `smosr`, `gaterv3`, etc. against their `.ummodel` packages and compare outputs vs. FP32/C++ baselines.
+1. **Idiomatic Rust cleanup & Clippy zero-warnings pass:** See [rust-cleanup-plan.md](rust-cleanup-plan.md) for the 3-phase plan (`umzi-cuda` handle newtypes, internal `#[allow(...)]` & lint cleanup, and shared kernel/tiler helpers).
+2. **Switch temporary `umzi_native_rs` package name back to `umzi_native`** (`crates/umzi-py`, `src/umzi_native/__init__.py`, `pyproject.toml`, `.github/workflows/build.yml`) when ready to retire the C++ build.
