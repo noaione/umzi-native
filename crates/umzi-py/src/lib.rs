@@ -10,7 +10,7 @@ use model_info::{
 };
 use numpy::npyffi::PY_ARRAY_API;
 use numpy::{
-    IntoPyArray, PyArray3, PyArray4, PyArrayDescr, PyArrayDescrMethods, PyArrayMethods,
+    Element, IntoPyArray, PyArray3, PyArray4, PyArrayDescr, PyArrayDescrMethods, PyArrayMethods,
     PyUntypedArray, PyUntypedArrayMethods, dtype, ndarray,
 };
 use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
@@ -78,6 +78,30 @@ fn array_dims(shape: &[usize]) -> PyResult<Vec<u32>> {
             u32::try_from(d).map_err(|_| PyValueError::new_err("input dimension is out of range"))
         })
         .collect()
+}
+
+/// Runs one forward pass straight into a new NumPy array of the output shape.
+/// `zeros` uses NumPy's calloc, so the buffer is not filled twice.
+fn run_into<T: Element>(
+    py: Python<'_>,
+    sess: &mut RustSession,
+    shape: Shape,
+    input: &[u8],
+    dims: [u32; 4],
+) -> PyResult<Py<PyAny>> {
+    let out = PyArray4::<T>::zeros(py, dims.map(|d| d as usize), false);
+    {
+        let mut view = out.readwrite();
+        let slice = view
+            .as_slice_mut()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        // SAFETY: plain-old-data elements viewed as bytes, same length and lifetime.
+        let bytes: &mut [u8] = unsafe {
+            std::slice::from_raw_parts_mut(slice.as_mut_ptr().cast(), std::mem::size_of_val(slice))
+        };
+        sess.run(shape, input, bytes).map_err(to_py_err)?;
+    }
+    Ok(out.into_any().unbind())
 }
 
 fn to_py_err(err: InferError) -> PyErr {
@@ -461,25 +485,7 @@ impl InferenceSession {
                     )
                 };
                 let od = io.output.shape.dimensions;
-                let mut out_vec = vec![0f32; (od[0] * od[1] * od[2] * od[3]) as usize];
-                let out_bytes: &mut [u8] = unsafe {
-                    std::slice::from_raw_parts_mut(out_vec.as_mut_ptr().cast(), out_vec.len() * 4)
-                };
-                sess.run(shape, in_bytes, out_bytes).map_err(to_py_err)?;
-                let out_arr = ndarray::Array4::from_shape_vec(
-                    (
-                        od[0] as usize,
-                        od[1] as usize,
-                        od[2] as usize,
-                        od[3] as usize,
-                    ),
-                    out_vec,
-                )
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-                .into_pyarray(py)
-                .into_any()
-                .unbind();
-                Ok(vec![out_arr])
+                Ok(vec![run_into::<f32>(py, sess, shape, in_bytes, od)?])
             }
             Dtype::Float16 => {
                 let arr = sample.cast::<PyArray4<half::f16>>().map_err(|_| {
@@ -502,25 +508,7 @@ impl InferenceSession {
                     )
                 };
                 let od = io.output.shape.dimensions;
-                let mut out_vec = vec![half::f16::ZERO; (od[0] * od[1] * od[2] * od[3]) as usize];
-                let out_bytes: &mut [u8] = unsafe {
-                    std::slice::from_raw_parts_mut(out_vec.as_mut_ptr().cast(), out_vec.len() * 2)
-                };
-                sess.run(shape, in_bytes, out_bytes).map_err(to_py_err)?;
-                let out_arr = ndarray::Array4::from_shape_vec(
-                    (
-                        od[0] as usize,
-                        od[1] as usize,
-                        od[2] as usize,
-                        od[3] as usize,
-                    ),
-                    out_vec,
-                )
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-                .into_pyarray(py)
-                .into_any()
-                .unbind();
-                Ok(vec![out_arr])
+                Ok(vec![run_into::<half::f16>(py, sess, shape, in_bytes, od)?])
             }
         }
     }
