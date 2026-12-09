@@ -1,7 +1,10 @@
 //! FP32 forward pass using cuDNN legacy convolutions and cuFFT.
 
 use super::network::{Filter, Fourier, Norm};
-use super::{BAND, BLOCKS, CHANNELS, FOURIER, Gfisrv2Session, HIDDEN, KernelFn, SCALE};
+use super::{
+    BAND, BAND_I32, BLOCKS, CHANNELS, CHANNELS_I32, FOURIER, FOURIER_I32, Gfisrv2Session, HIDDEN,
+    HIDDEN_I32, KernelFn, SCALE, conv_channels,
+};
 use crate::error::Result;
 use crate::kernels::ConvDims;
 use umzi_cuda::memcpy_d_to_d_async;
@@ -10,9 +13,9 @@ use umzi_cuda::sys::cuda::{CUdeviceptr, CUstream};
 /// Channel count, pixel count and output channel stride of one RMS norm launch.
 #[derive(Clone, Copy)]
 struct RmsLayout {
-    channels: usize,
+    channels: i32,
     pixels: i32,
-    out_stride: usize,
+    out_stride: i32,
 }
 
 impl Gfisrv2Session {
@@ -26,12 +29,13 @@ impl Gfisrv2Session {
         out: CUdeviceptr,
         input: CUdeviceptr,
         dims: ConvDims,
-        k: usize,
+        k: i32,
         filter: Filter,
     ) -> Result<()> {
-        let ConvDims { h, w, cin, cout } = dims;
+        let ConvDims { h, w, .. } = dims;
+        let (cin, cout) = conv_channels(dims)?;
 
-        let plan = &self.legacy_plans[&[h, w, cin as i32, cout as i32, k as i32]];
+        let plan = &self.legacy_plans[&[h, w, cin, cout, k]];
         plan.forward(
             self.cudnn_raw(),
             input,
@@ -42,12 +46,12 @@ impl Gfisrv2Session {
         )?;
         let mut out_ptr = out;
         let mut bias_ptr = self.weights + (filter.bias as u64);
-        let mut c_arg = cout as i32;
+        let mut c_arg = cout;
         let mut hw_arg = h * w;
         self.launch(
             stream,
             KernelFn::Bias,
-            self.shape.n * h * w * (cout as i32),
+            self.shape.n * h * w * cout,
             &mut [
                 (&mut out_ptr as *mut u64).cast(),
                 (&mut bias_ptr as *mut u64).cast(),
@@ -74,11 +78,11 @@ impl Gfisrv2Session {
 
         let mut s_ptr = self.weights + (params.scale as u64);
         let mut o_ptr = self.weights + (params.offset as u64);
-        let mut c1 = c as i32;
-        let mut c2 = c as i32;
-        let mut os = out_stride as i32;
+        let mut c1 = c;
+        let mut c2 = c;
+        let mut os = out_stride;
         let mut px = pixels;
-        let mut factor = (1.0f64 / (c as f64).sqrt()) as f32;
+        let mut factor = (1.0f64 / f64::from(c).sqrt()) as f32;
         self.launch(
             stream,
             KernelFn::Rms,
@@ -105,17 +109,17 @@ impl Gfisrv2Session {
         input: CUdeviceptr,
         output: CUdeviceptr,
     ) -> Result<()> {
-        let pixels = self.shape.pixels() as i32;
-        let spatial = self.shape.n * (FOURIER as i32) * pixels;
-        let frequency = self.shape.n * (FOURIER as i32) * self.bins;
-        let spectral_channels = 2 * FOURIER;
+        let pixels = self.shape.pixels_i32();
+        let spatial = self.shape.n * FOURIER_I32 * pixels;
+        let frequency = self.shape.n * FOURIER_I32 * self.bins;
+        let spectral_channels = 2 * FOURIER_I32;
         let width = self.shape.w / 2 + 1;
 
         {
             let mut g_ptr = self.gated.as_ptr();
             let mut in_ptr = input;
-            let mut ch = FOURIER as i32;
-            let mut stride = (2 * HIDDEN) as i32;
+            let mut ch = FOURIER_I32;
+            let mut stride = 2 * HIDDEN_I32;
             let mut px = pixels;
             self.launch(
                 stream,
@@ -136,7 +140,7 @@ impl Gfisrv2Session {
         {
             let mut fa = self.freq_a_ptr;
             let mut sp = self.spectrum.as_ptr();
-            let mut ch = FOURIER as i32;
+            let mut ch = FOURIER_I32;
             let mut b_arg = self.bins;
             let mut fs = self.fft_scale;
             self.launch(
@@ -168,9 +172,9 @@ impl Gfisrv2Session {
             let mut fb = self.freq_b_ptr;
             let mut pw = self.weights + (params.position.weight as u64);
             let mut pb = self.weights + (params.position.bias as u64);
-            let mut sc1 = spectral_channels as i32;
-            let mut sc2 = spectral_channels as i32;
-            let mut sc3 = spectral_channels as i32;
+            let mut sc1 = spectral_channels;
+            let mut sc2 = spectral_channels;
+            let mut sc3 = spectral_channels;
             let mut h_arg = self.shape.h;
             let mut w_arg = width;
             let mut kh = 3i32;
@@ -203,8 +207,8 @@ impl Gfisrv2Session {
             ConvDims {
                 h: self.shape.h,
                 w: width,
-                cin: spectral_channels,
-                cout: spectral_channels,
+                cin: 2 * FOURIER,
+                cout: 2 * FOURIER,
             },
             1,
             params.project,
@@ -245,9 +249,9 @@ impl Gfisrv2Session {
             self.gated.as_ptr(),
             params.post,
             RmsLayout {
-                channels: FOURIER,
+                channels: FOURIER_I32,
                 pixels,
-                out_stride: CHANNELS,
+                out_stride: CHANNELS_I32,
             },
         )?;
         Ok(())
@@ -259,8 +263,8 @@ impl Gfisrv2Session {
         output: CUdeviceptr,
         stream: CUstream,
     ) -> Result<()> {
-        let pixels = self.shape.pixels() as i32;
-        let area = self.shape.n * pixels;
+        let pixels = self.shape.pixels_i32();
+        let area = self.shape.area_i32();
         let h = self.shape.h;
         let w = self.shape.w;
         let init_ptr = self.initial.as_ptr();
@@ -282,7 +286,12 @@ impl Gfisrv2Session {
             3,
             self.model.first,
         )?;
-        memcpy_d_to_d_async(state_ptr, init_ptr, (area as usize) * CHANNELS * 4, stream)?;
+        memcpy_d_to_d_async(
+            state_ptr,
+            init_ptr,
+            self.shape.batch() * self.shape.pixels() * CHANNELS * 4,
+            stream,
+        )?;
 
         for i in 0..BLOCKS {
             let block = self.model.body[i];
@@ -292,9 +301,9 @@ impl Gfisrv2Session {
                 state_ptr,
                 block.norm,
                 RmsLayout {
-                    channels: CHANNELS,
+                    channels: CHANNELS_I32,
                     pixels,
-                    out_stride: CHANNELS,
+                    out_stride: CHANNELS_I32,
                 },
             )?;
             self.conv_fp32(
@@ -324,9 +333,9 @@ impl Gfisrv2Session {
                     let mut in_ptr = in_off;
                     let mut fw = self.weights + (filter.weight as u64);
                     let mut fb = self.weights + (filter.bias as u64);
-                    let mut b1 = BAND as i32;
-                    let mut s_in = (2 * HIDDEN) as i32;
-                    let mut s_out = CHANNELS as i32;
+                    let mut b1 = BAND_I32;
+                    let mut s_in = 2 * HIDDEN_I32;
+                    let mut s_out = CHANNELS_I32;
                     let mut h_arg = h;
                     let mut w_arg = w;
                     let mut kh = if kind == 1 {
@@ -347,7 +356,7 @@ impl Gfisrv2Session {
                     self.launch(
                         stream,
                         KernelFn::Depthwise,
-                        area * (BAND as i32),
+                        area * BAND_I32,
                         &mut [
                             (&mut out_ptr as *mut u64).cast(),
                             (&mut in_ptr as *mut u64).cast(),
@@ -370,13 +379,13 @@ impl Gfisrv2Session {
                 let mut g = gated_ptr;
                 let mut p = proj_ptr;
                 let mut n = norm_ptr;
-                let mut h_ch = HIDDEN as i32;
-                let mut ch = CHANNELS as i32;
+                let mut h_ch = HIDDEN_I32;
+                let mut ch = CHANNELS_I32;
                 let mut px = pixels;
                 self.launch(
                     stream,
                     KernelFn::Gate,
-                    area * (HIDDEN as i32),
+                    area * HIDDEN_I32,
                     &mut [
                         (&mut g as *mut u64).cast(),
                         (&mut p as *mut u64).cast(),
@@ -404,12 +413,12 @@ impl Gfisrv2Session {
                 let mut st = state_ptr;
                 let mut pr = proj_ptr;
                 let mut ga = self.weights + (block.gamma as u64);
-                let mut ch = CHANNELS as i32;
+                let mut ch = CHANNELS_I32;
                 let mut px = pixels;
                 self.launch(
                     stream,
                     KernelFn::Residual,
-                    area * (CHANNELS as i32),
+                    area * CHANNELS_I32,
                     &mut [
                         (&mut st as *mut u64).cast(),
                         (&mut pr as *mut u64).cast(),
@@ -439,7 +448,7 @@ impl Gfisrv2Session {
             self.launch(
                 stream,
                 KernelFn::Silu,
-                area * 2 * (CHANNELS as i32),
+                area * 2 * CHANNELS_I32,
                 &mut [(&mut p as *mut u64).cast()],
             )?;
         }
@@ -463,7 +472,7 @@ impl Gfisrv2Session {
             self.launch(
                 stream,
                 KernelFn::Add,
-                area * (CHANNELS as i32),
+                area * CHANNELS_I32,
                 &mut [
                     (&mut st as *mut u64).cast(),
                     (&mut n as *mut u64).cast(),

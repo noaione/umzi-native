@@ -3,8 +3,8 @@
 use super::memory::Gfisrv2Shape;
 use super::weights::build_device_weights;
 use super::{
-    CHANNELS, FOURIER, FftPair, Gfisrv2Session, HIDDEN, KernelFn, RGB_LANES, SAVED_PLAN_MARKER,
-    SCALE, SharedWeightBuffer,
+    CHANNELS, CHANNELS_I32, FOURIER_I32, FftPair, Gfisrv2Session, HIDDEN, HIDDEN_I32, KernelFn,
+    RGB_LANES, SAVED_PLAN_MARKER, SCALE, SharedWeightBuffer, conv_channels,
 };
 use crate::error::{InferError, Result};
 use crate::kernels::ConvDims;
@@ -44,14 +44,7 @@ impl Gfisrv2Session {
         self.plan_cache.open(dir, "gfisrv2", &self.plan_key);
     }
 
-    fn make_legacy_conv(
-        &mut self,
-        h: i32,
-        w: i32,
-        cin: usize,
-        cout: usize,
-        k: usize,
-    ) -> Result<()> {
+    fn make_legacy_conv(&mut self, h: i32, w: i32, cin: i32, cout: i32, k: i32) -> Result<()> {
         let preferred = if k == 1 || cin == 3 {
             CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM
         } else {
@@ -63,10 +56,10 @@ impl Gfisrv2Session {
                 n: self.shape.n,
                 h,
                 w,
-                cin: cin as i32,
-                cout: cout as i32,
-                kh: k as i32,
-                kw: k as i32,
+                cin,
+                cout,
+                kh: k,
+                kw: k,
             },
             CUDNN_DATA_FLOAT,
             CUDNN_TENSOR_NCHW,
@@ -74,24 +67,24 @@ impl Gfisrv2Session {
             preferred,
         )?;
         self.cudnn_workspace = self.cudnn_workspace.max(conv.workspace);
-        self.legacy_plans
-            .insert([h, w, cin as i32, cout as i32, k as i32], conv);
+        self.legacy_plans.insert([h, w, cin, cout, k], conv);
         Ok(())
     }
 
     fn make_backend_plan(
         &mut self,
         dims: ConvDims,
-        k: usize,
+        k: i32,
         io_type: i32,
         fp16_compute: bool,
         in_buf: CUdeviceptr,
         out_buf: CUdeviceptr,
     ) -> Result<()> {
-        let ConvDims { h, w, cin, cout } = dims;
+        let ConvDims { h, w, .. } = dims;
 
-        let key: PlanShape = [self.shape.n, h, w, cin as i32, cout as i32];
-        let limit = self.workspace_limit as usize;
+        let (cin_arg, cout_arg) = conv_channels(dims)?;
+        let key: PlanShape = [self.shape.n, h, w, cin_arg, cout_arg];
+        let limit = self.workspace_limit;
         let cudnn = self.cudnn_raw();
         let stream = self.stream.raw();
         let weight_buf = self.weights;
@@ -138,10 +131,10 @@ impl Gfisrv2Session {
                     n: self.shape.n,
                     h,
                     w,
-                    cin: cin as i32,
-                    cout: cout as i32,
-                    kh: k as i32,
-                    kw: k as i32,
+                    cin: cin_arg,
+                    cout: cout_arg,
+                    kh: k,
+                    kw: k,
                 },
                 groups: 1,
                 io_type,
@@ -175,7 +168,7 @@ impl Gfisrv2Session {
 
         let Some((plan, workspace, _)) = selected else {
             return Err(InferError::InvalidArgument(format!(
-                "No cuDNN convolution for GFISRv2 {cin} to {cout} channels within the workspace limit"
+                "No cuDNN convolution for GFISRv2 {cin_arg} to {cout_arg} channels within the workspace limit"
             )));
         };
 
@@ -217,13 +210,12 @@ impl Gfisrv2Session {
         let t0 = Instant::now();
         self.device_used[0] = device_used_bytes()?;
         self.shape = requested;
-        let pixels = (requested.n as usize) * requested.pixels();
         self.bins = requested.h * (requested.w / 2 + 1);
         self.fft_scale = (1.0f64 / ((requested.pixels() as f64).sqrt())) as f32;
         let layout = self.activation_layout(requested);
         let total_act = layout.total();
         let stage_bytes = if self.graph {
-            (requested.rgb_bytes(Self::element_bytes(self.half_io())) as usize)
+            requested.rgb_len(Self::element_bytes(self.half_io()))?
                 * (1 + (SCALE as usize) * (SCALE as usize))
         } else {
             0
@@ -257,7 +249,7 @@ impl Gfisrv2Session {
         let h = requested.h;
         let w = requested.w;
         let w_freq = w / 2 + 1;
-        let batch = requested.n * (FOURIER as i32);
+        let batch = requested.n * FOURIER_I32;
         let (r2c_plan, r2c_bytes) = CufftPlan::make_2d([h, w], CUFFT_R2C, batch)?;
         let r2c_ws = if r2c_bytes > 0 {
             let ws = DeviceBuffer::alloc(ctx, dev, r2c_bytes, "GFISRv2 cuFFT R2C workspace")?;
@@ -286,13 +278,13 @@ impl Gfisrv2Session {
         self.bind_stream(stream_raw)?;
 
         if !self.reduced() {
-            self.make_legacy_conv(h, w, 3, CHANNELS, 3)?;
-            self.make_legacy_conv(h, w, CHANNELS, 2 * HIDDEN, 3)?;
-            self.make_legacy_conv(h, w, HIDDEN, CHANNELS, 3)?;
-            self.make_legacy_conv(h, w, CHANNELS, 2 * CHANNELS, 3)?;
-            self.make_legacy_conv(h, w, 2 * CHANNELS, CHANNELS, 3)?;
-            self.make_legacy_conv(h, w, CHANNELS, 3 * (SCALE as usize) * (SCALE as usize), 3)?;
-            self.make_legacy_conv(h, w_freq, 2 * FOURIER, 2 * FOURIER, 1)?;
+            self.make_legacy_conv(h, w, 3, CHANNELS_I32, 3)?;
+            self.make_legacy_conv(h, w, CHANNELS_I32, 2 * HIDDEN_I32, 3)?;
+            self.make_legacy_conv(h, w, HIDDEN_I32, CHANNELS_I32, 3)?;
+            self.make_legacy_conv(h, w, CHANNELS_I32, 2 * CHANNELS_I32, 3)?;
+            self.make_legacy_conv(h, w, 2 * CHANNELS_I32, CHANNELS_I32, 3)?;
+            self.make_legacy_conv(h, w, CHANNELS_I32, 3 * SCALE * SCALE, 3)?;
+            self.make_legacy_conv(h, w_freq, 2 * FOURIER_I32, 2 * FOURIER_I32, 1)?;
             if self.cudnn_workspace > 0 {
                 if !self
                     .cudnn_scratch
@@ -311,7 +303,7 @@ impl Gfisrv2Session {
             self.launch(
                 stream_raw,
                 KernelFn::FillNoiseF16,
-                (pixels * HIDDEN) as i32,
+                requested.area_i32() * HIDDEN_I32,
                 &mut [(&mut g_ptr as *mut u64).cast()],
             )?;
             self.load_plan_cache();
@@ -423,7 +415,7 @@ impl Gfisrv2Session {
             memset_d8_async(
                 st_in,
                 0,
-                requested.rgb_bytes(Self::element_bytes(self.half_io())) as usize,
+                requested.rgb_len(Self::element_bytes(self.half_io()))?,
                 stream_raw,
             )?;
             self.forward(st_in, st_out, stream_raw)?;

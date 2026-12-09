@@ -3,7 +3,7 @@
 use super::network::Filter;
 use super::{
     BLOCKS, CHANNELS, EXPAND_SHARED_BYTES, Gfisrv2Session, HIDDEN, KernelFn, PROJECT_SHARED_BYTES,
-    RGB_LANES, SCALE, THREADS,
+    RGB_LANES, SCALE, THREADS, conv_channels,
 };
 use crate::error::Result;
 use crate::kernels::ConvDims;
@@ -19,9 +19,10 @@ impl Gfisrv2Session {
         dims: ConvDims,
         filter: Filter,
     ) -> Result<()> {
-        let ConvDims { h, w, cin, cout } = dims;
+        let ConvDims { h, w, .. } = dims;
+        let (cin, cout) = conv_channels(dims)?;
 
-        let key: PlanShape = [self.shape.n, h, w, cin as i32, cout as i32];
+        let key: PlanShape = [self.shape.n, h, w, cin, cout];
         let weight_ptr = self.dev_ptr(filter.weight);
         let scratch_ptr = self.cudnn_scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
@@ -45,8 +46,8 @@ impl Gfisrv2Session {
         let h = self.shape.h;
         let w = self.shape.w;
         let w_freq = w / 2 + 1;
-        let pixels_per_image = self.shape.pixels() as i32;
-        let total_pixels = self.shape.n * pixels_per_image;
+        let pixels_per_image = self.shape.pixels_i32();
+        let total_pixels = self.shape.area_i32();
         let pix_tiles_per_image = (pixels_per_image + 31) / 32;
         let bin_tiles_32 = (self.bins + 31) / 32;
         let bin_tiles_64 = (self.bins + 63) / 64;
@@ -75,8 +76,9 @@ impl Gfisrv2Session {
         let spec_ptr = self.spectrum.as_ptr();
 
         let fourier_gate = proj_ptr;
-        let branch_val = proj_ptr + (total_pixels as u64) * 32 * 2;
-        let branch_gate = proj_ptr + (total_pixels as u64) * 56 * 2;
+        let total_pixels_wide = u64::from(total_pixels.unsigned_abs());
+        let branch_val = proj_ptr + total_pixels_wide * 32 * 2;
+        let branch_gate = proj_ptr + total_pixels_wide * 56 * 2;
 
         {
             let mut g = gated_ptr;

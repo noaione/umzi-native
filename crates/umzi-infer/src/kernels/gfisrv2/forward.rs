@@ -1,7 +1,7 @@
 //! Kernel launch helpers and forward-pass dispatch and execution.
 
 use super::{Gfisrv2Session, KernelFn, SCALE, THREADS};
-use crate::error::Result;
+use crate::error::{Result, narrow};
 use std::ffi::c_void;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUstream};
 use umzi_cuda::{launch_kernel, memcpy_d_to_d_async};
@@ -18,7 +18,7 @@ impl Gfisrv2Session {
         let mut params = Vec::with_capacity(prefix.len() + 1);
         params.extend_from_slice(prefix);
         params.push((&mut cnt as *mut i32).cast());
-        let grid_x = ((count + THREADS - 1) / THREADS) as u32;
+        let grid_x = narrow((count + THREADS - 1) / THREADS, "GFISRv2 launch grid")?;
         launch_kernel(
             self.shared.functions[id as usize],
             stream,
@@ -42,9 +42,9 @@ impl Gfisrv2Session {
         launch_kernel(
             self.shared.functions[id as usize],
             stream,
-            (grid_x as u32, 1, 1),
-            (block_x as u32, 1, 1),
-            shared_bytes as u32,
+            (narrow(grid_x, "GFISRv2 launch grid")?, 1, 1),
+            (narrow(block_x, "GFISRv2 launch block")?, 1, 1),
+            narrow(shared_bytes, "GFISRv2 shared memory bytes")?,
             params,
         )?;
         Ok(())
@@ -70,7 +70,7 @@ impl Gfisrv2Session {
         target: CUstream,
     ) -> Result<()> {
         if let Some(exec) = &self.executable {
-            let bytes = self.shape.rgb_bytes(Self::element_bytes(self.half_io())) as usize;
+            let bytes = self.shape.rgb_len(Self::element_bytes(self.half_io()))?;
             if input != self.stage_in.as_ptr() {
                 memcpy_d_to_d_async(self.stage_in.as_ptr(), input, bytes, target)?;
             }

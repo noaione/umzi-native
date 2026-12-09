@@ -1,7 +1,7 @@
 //! Shape validation, activation buffer layout and per-shape buffer release.
 
 use super::{CHANNELS, FOURIER, FREQ_LANES, Gfisrv2Session, HIDDEN, PLAN_SCHEMA, SCALE, THREADS};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::ensure_staging;
 use umzi_common::{ModelFamily, Shape};
 use umzi_cuda::{CudaPlanCache, DeviceBuffer};
@@ -13,17 +13,49 @@ pub(super) struct Gfisrv2Shape {
     pub(super) w: i32,
 }
 
+// The dimensions are positive: `checked_shape` is the only way to build a non-default shape.
 impl Gfisrv2Shape {
+    pub(super) const fn batch(self) -> usize {
+        self.n.unsigned_abs() as usize
+    }
+
+    pub(super) const fn height(self) -> usize {
+        self.h.unsigned_abs() as usize
+    }
+
+    pub(super) const fn width(self) -> usize {
+        self.w.unsigned_abs() as usize
+    }
+
     pub(super) const fn pixels(self) -> usize {
-        (self.h as usize) * (self.w as usize)
+        self.height() * self.width()
+    }
+
+    /// Pixels per image as a kernel `int`; `checked_shape` bounds `n * h * w * 2 * HIDDEN` by `i32::MAX`.
+    pub(super) const fn pixels_i32(self) -> i32 {
+        self.h * self.w
+    }
+
+    /// Pixels across the whole batch as a kernel `int`.
+    pub(super) const fn area_i32(self) -> i32 {
+        self.n * self.pixels_i32()
     }
 
     pub(super) const fn rgb_bytes(self, elem_bytes: usize) -> u64 {
-        (self.n as u64) * (self.pixels() as u64) * 3 * (elem_bytes as u64)
+        (self.batch() as u64) * (self.pixels() as u64) * 3 * (elem_bytes as u64)
+    }
+
+    pub(super) fn rgb_len(self, elem_bytes: usize) -> Result<usize> {
+        narrow(self.rgb_bytes(elem_bytes), "GFISRv2 RGB buffer bytes")
     }
 
     pub(super) const fn nchw(self) -> Shape {
-        Shape::nchw(self.n as u32, 3, self.h as u32, self.w as u32)
+        Shape::nchw(
+            self.n.unsigned_abs(),
+            3,
+            self.h.unsigned_abs(),
+            self.w.unsigned_abs(),
+        )
     }
 }
 
@@ -46,15 +78,16 @@ pub(super) fn checked_shape(shape: Shape) -> Result<Gfisrv2Shape> {
         ));
     }
     let total = u64::from(n) * u64::from(h) * u64::from(w) * 2 * (HIDDEN as u64);
+    // Every `n * h * w * channels` kernel element count (channels <= 2 * HIDDEN) then fits an `i32`.
     if total > (i32::MAX as u64) - (THREADS as u64) {
         return Err(InferError::InvalidArgument(
             "Requested GFISRv2 shape exceeds native tensor indexing limits".into(),
         ));
     }
     Ok(Gfisrv2Shape {
-        n: n as i32,
-        h: h as i32,
-        w: w as i32,
+        n: narrow(n, "GFISRv2 batch size")?,
+        h: narrow(h, "GFISRv2 height")?,
+        w: narrow(w, "GFISRv2 width")?,
     })
 }
 
@@ -121,11 +154,11 @@ impl Gfisrv2Session {
     }
 
     pub(super) fn activation_layout(&self, s: Gfisrv2Shape) -> ActivationLayout {
-        let pixels = (s.n as usize) * s.pixels();
-        let b = (s.h as usize) * ((s.w as usize) / 2 + 1);
+        let pixels = s.batch() * s.pixels();
+        let b = s.height() * (s.width() / 2 + 1);
         let mut layout = ActivationLayout::default();
         if !self.reduced() {
-            let frequency_bytes = (s.n as usize) * b * 2 * FOURIER * 4;
+            let frequency_bytes = s.batch() * b * 2 * FOURIER * 4;
             layout.initial = pixels * CHANNELS * 4;
             layout.state = pixels * CHANNELS * 4;
             layout.norm = pixels * CHANNELS * 4;
@@ -143,21 +176,21 @@ impl Gfisrv2Session {
             };
             let fft_bytes = pixels * FOURIER * 4;
             let freq_elem = Self::element_bytes(self.half_io());
-            let freq_bytes = (s.n as usize) * b * FREQ_LANES * freq_elem;
+            let freq_bytes = s.batch() * b * FREQ_LANES * freq_elem;
             layout.freq_stride = (freq_bytes + 255) & !255;
             layout.initial = pixels * CHANNELS * state_elem;
             layout.state = pixels * CHANNELS * state_elem;
             layout.norm = pixels * CHANNELS * 2;
             layout.projected = pixels * proj_ch * 2;
             layout.gated = pixels * HIDDEN * 2;
-            layout.spectrum = (s.n as usize) * b * 2 * FOURIER * 4;
+            layout.spectrum = s.batch() * b * 2 * FOURIER * 4;
             layout.fft_buf = fft_bytes.max(layout.freq_stride + freq_bytes);
         }
         layout
     }
 
     pub(super) fn ensure_staging(&mut self) -> Result<()> {
-        let bytes = self.shape.rgb_bytes(Self::element_bytes(self.half_io())) as usize;
+        let bytes = self.shape.rgb_len(Self::element_bytes(self.half_io()))?;
         ensure_staging(
             &self.shared.primary,
             &mut self.stage_in,

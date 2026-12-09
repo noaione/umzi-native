@@ -8,9 +8,9 @@ mod network;
 mod plan;
 mod weights;
 
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernel::KernelSession;
-use crate::kernels::{drain_on_failure, flag_option, mib_option};
+use crate::kernels::{ConvDims, drain_on_failure, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 use memory::{Gfisrv2Shape, checked_shape};
 use network::Network;
@@ -39,6 +39,19 @@ const SCALE: i32 = 4;
 const HIDDEN: usize = 128;
 const FOURIER: usize = 30;
 const BAND: usize = 6;
+// `int` twins of the sizes above, for kernel arguments and cuDNN/cuFFT shapes.
+const CHANNELS_I32: i32 = 48;
+const BLOCKS_I32: i32 = 24;
+const HIDDEN_I32: i32 = 128;
+const FOURIER_I32: i32 = 30;
+const BAND_I32: i32 = 6;
+const _: () = assert!(
+    CHANNELS_I32 as usize == CHANNELS
+        && BLOCKS_I32 as usize == BLOCKS
+        && HIDDEN_I32 as usize == HIDDEN
+        && FOURIER_I32 as usize == FOURIER
+        && BAND_I32 as usize == BAND
+);
 const THREADS: i32 = 256;
 const RGB_LANES: usize = 8;
 const FREQ_LANES: usize = 64;
@@ -52,10 +65,10 @@ const CONFIGURATION: [u32; 7] = [
     3,
     3,
     SCALE as u32,
-    CHANNELS as u32,
-    BLOCKS as u32,
-    HIDDEN as u32,
-    FOURIER as u32,
+    CHANNELS_I32 as u32,
+    BLOCKS_I32 as u32,
+    HIDDEN_I32 as u32,
+    FOURIER_I32 as u32,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,7 +219,7 @@ pub struct Gfisrv2Session {
     fp32_project_accum: bool,
     graph: bool,
     pending: bool,
-    workspace_limit: u64,
+    workspace_limit: usize,
     executable: Option<CudaGraphExec>,
     stage_in: DeviceBuffer,
     stage_out: DeviceBuffer,
@@ -294,6 +307,8 @@ impl Gfisrv2Session {
             }
         }
 
+        // Plan buffers are sized in `usize`; the plan-cache key below hashes the same value as `u64`.
+        let workspace_limit: usize = narrow(workspace_limit, "GFISRv2 workspace limit")?;
         let precision = options.precision;
         let half_io = precision == Precision::Fp16;
         let reduced = precision != Precision::Fp32;
@@ -383,7 +398,7 @@ impl Gfisrv2Session {
             ) {
                 Ok(key) => (
                     key.u32(precision_id)
-                        .u64(workspace_limit)
+                        .u64(workspace_limit as u64)
                         .flag(unexact_erf)
                         .flag(fused_conv)
                         .flag(fp32_accum)
@@ -554,6 +569,19 @@ impl Gfisrv2Session {
     }
 }
 
+/// Diagnostics are plain `i64` values; a byte count never reaches `i64::MAX`.
+fn diagnostic_bytes(bytes: usize) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
+}
+
+/// Channel counts of a convolution as the `int` values cuDNN takes.
+fn conv_channels(dims: ConvDims) -> Result<(i32, i32)> {
+    Ok((
+        narrow(dims.cin, "GFISRv2 input channel count")?,
+        narrow(dims.cout, "GFISRv2 output channel count")?,
+    ))
+}
+
 impl KernelSession for Gfisrv2Session {
     fn model_info(&self) -> ModelInfo {
         ModelInfo {
@@ -620,11 +648,11 @@ impl KernelSession for Gfisrv2Session {
             (self.cudnn_workspace + fft_bytes) as u64
         } else {
             let dims = [concrete.h, concrete.w];
-            let batch = concrete.n * (FOURIER as i32);
+            let batch = concrete.n * FOURIER_I32;
             let r2c_bytes = estimate_many_2d(dims, CUFFT_R2C, batch)?;
             let c2r_bytes = estimate_many_2d(dims, CUFFT_C2R, batch)?;
             (if self.reduced() {
-                self.workspace_limit
+                self.workspace_limit as u64
             } else {
                 0
             }) + ((r2c_bytes + c2r_bytes) as u64)
@@ -658,7 +686,7 @@ impl KernelSession for Gfisrv2Session {
         self.prepare_with_fallback(concrete)?;
         self.wait()?;
         self.ensure_staging()?;
-        let bytes = concrete.rgb_bytes(Self::element_bytes(self.half_io())) as usize;
+        let bytes = concrete.rgb_len(Self::element_bytes(self.half_io()))?;
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
         self.round_trip(&input[..bytes], &mut output[..out_bytes])
             .inspect_err(|_| {
@@ -748,14 +776,17 @@ impl KernelSession for Gfisrv2Session {
         let fft_bytes = self.fft.as_ref().map_or(0, |f| f.r2c_bytes + f.c2r_bytes);
         vec![
             ("cufft_version", i64::from(self.fft_version)),
-            ("cufft_workspace_bytes", fft_bytes as i64),
+            ("cufft_workspace_bytes", diagnostic_bytes(fft_bytes)),
             ("unexact_erf", i64::from(self.unexact_erf)),
             ("timed_plans", i64::from(self.timed_plans)),
-            ("plan_workspace_bytes", self.cudnn_workspace as i64),
+            (
+                "plan_workspace_bytes",
+                diagnostic_bytes(self.cudnn_workspace),
+            ),
             ("fused_conv", i64::from(self.fused_conv)),
             (
                 "peak_plan_workspace_bytes",
-                self.peak_workspace_bytes as i64,
+                diagnostic_bytes(self.peak_workspace_bytes),
             ),
             ("fp32_accum", i64::from(self.fp32_accum)),
             ("fp32_project_accum", i64::from(self.fp32_project_accum)),
