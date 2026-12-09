@@ -23,15 +23,14 @@ use umzi_cuda::{
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
     CudnnHandleGuard, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus,
     PlanKeyBuilder, PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, cufft_version,
-    device_used_bytes, device_vram_info, drain_failure, estimate_many_2d, float_to_half,
-    launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
-    restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_dynamic_shared_size,
-    set_func_max_shared_carveout,
+    device_used_bytes, device_vram_info, estimate_many_2d, float_to_half, launch_kernel,
+    memcpy_d_to_d_async, memset_d8_async, require_device_memory, restore_cudnn_plan_json,
+    select_fastest_cudnn_plan, set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
-use crate::kernels::ConvDims;
+use crate::kernels::{ConvDims, drain_on_failure, ensure_staging, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const CHANNELS: usize = 48;
@@ -911,82 +910,16 @@ impl Gfisrv2Session {
         let mut fused_conv = true;
         let mut fp32_accum = false;
         let mut fp32_project_accum = false;
-        let mut seen_erf = false;
-        let mut seen_ws = false;
-        let mut seen_fused = false;
-        let mut seen_fp32_acc = false;
-        let mut seen_proj_acc = false;
         for (name, &value) in &options.kernel_options {
             match name.as_str() {
-                "unexact_erf" => {
-                    if seen_erf {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate GFISRv2 option: unexact_erf".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "GFISRv2 unexact_erf must be 0 or 1".into(),
-                        ));
-                    }
-                    unexact_erf = value == 1;
-                    seen_erf = true;
-                }
+                "unexact_erf" => unexact_erf = flag_option("GFISRv2", name, value)?,
                 "workspace_mib" => {
-                    if seen_ws {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate GFISRv2 option: workspace_mib".into(),
-                        ));
-                    }
-                    if value < 0 || (value as u64) > MAX_WORKSPACE_MIB {
-                        return Err(InferError::InvalidArgument(
-                            "GFISRv2 workspace_mib must be between 0 and 4096".into(),
-                        ));
-                    }
-                    workspace_limit = (value as u64) << 20;
-                    seen_ws = true;
+                    workspace_limit = mib_option("GFISRv2", name, value, MAX_WORKSPACE_MIB)?;
                 }
-                "fused_conv" => {
-                    if seen_fused {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate GFISRv2 option: fused_conv".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "GFISRv2 fused_conv must be 0 or 1".into(),
-                        ));
-                    }
-                    fused_conv = value == 1;
-                    seen_fused = true;
-                }
-                "fp32_accum" => {
-                    if seen_fp32_acc {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate GFISRv2 option: fp32_accum".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "GFISRv2 fp32_accum must be 0 or 1".into(),
-                        ));
-                    }
-                    fp32_accum = value == 1;
-                    seen_fp32_acc = true;
-                }
+                "fused_conv" => fused_conv = flag_option("GFISRv2", name, value)?,
+                "fp32_accum" => fp32_accum = flag_option("GFISRv2", name, value)?,
                 "fp32_project_accum" => {
-                    if seen_proj_acc {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate GFISRv2 option: fp32_project_accum".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "GFISRv2 fp32_project_accum must be 0 or 1".into(),
-                        ));
-                    }
-                    fp32_project_accum = value == 1;
-                    seen_proj_acc = true;
+                    fp32_project_accum = flag_option("GFISRv2", name, value)?;
                 }
                 _ => {
                     return Err(InferError::InvalidArgument(format!(
@@ -1471,30 +1404,18 @@ impl Gfisrv2Session {
     }
 
     fn ensure_staging(&mut self) -> Result<()> {
-        if self.stage_in.as_ptr() != 0 && self.stage_out.as_ptr() != 0 {
-            return Ok(());
-        }
-        let ctx = self.shared.primary.context;
-        let dev = self.shared.primary.device;
         let bytes = self.shape.rgb_bytes(Self::element_bytes(self.half_io())) as usize;
-        let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let needed = (if self.stage_out.as_ptr() == 0 {
-            out_bytes
-        } else {
-            0
-        }) + (if self.stage_in.as_ptr() == 0 {
-            bytes
-        } else {
-            0
-        });
-        require_device_memory(needed, "GFISRv2 staging buffers", dev)?;
-        if self.stage_out.as_ptr() == 0 {
-            self.stage_out = DeviceBuffer::alloc(ctx, dev, out_bytes, "GFISRv2 staging output")?;
-        }
-        if self.stage_in.as_ptr() == 0 {
-            self.stage_in = DeviceBuffer::alloc(ctx, dev, bytes, "GFISRv2 staging input")?;
-        }
-        Ok(())
+        ensure_staging(
+            &self.shared.primary,
+            &mut self.stage_in,
+            &mut self.stage_out,
+            (bytes, bytes * (SCALE as usize) * (SCALE as usize)),
+            [
+                "GFISRv2 staging buffers",
+                "GFISRv2 staging input",
+                "GFISRv2 staging output",
+            ],
+        )
     }
 
     fn prepare_inner(&mut self, requested: Gfisrv2Shape) -> Result<()> {
@@ -3209,13 +3130,7 @@ impl KernelSession for Gfisrv2Session {
             self.complete.record(target)?;
             Ok(())
         })();
-        if res.is_err()
-            && let Some(failure) = drain_failure(target)
-        {
-            self.pending = true;
-            self.warnings.push(failure);
-        }
-        res
+        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

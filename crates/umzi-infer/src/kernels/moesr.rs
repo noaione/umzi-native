@@ -19,13 +19,13 @@ use umzi_cuda::{
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
     CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanKeyBuilder,
     PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
+    launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
     restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_dynamic_shared_size,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
-use crate::kernels::ConvDims;
+use crate::kernels::{ConvDims, drain_on_failure, ensure_staging, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const CHANNELS: usize = 64;
@@ -705,38 +705,12 @@ impl MoesrSession {
 
         let mut workspace_limit = DEFAULT_WORKSPACE_MIB << 20;
         let mut fused_gate = true;
-        let mut seen_workspace = false;
-        let mut seen_fused = false;
         for (name, &value) in &options.kernel_options {
             match name.as_str() {
                 "workspace_mib" => {
-                    if seen_workspace {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate MoESR option: workspace_mib".into(),
-                        ));
-                    }
-                    if value < 0 || (value as u64) > MAX_WORKSPACE_MIB {
-                        return Err(InferError::InvalidArgument(
-                            "MoESR option workspace_mib must be between 0 and 4096".into(),
-                        ));
-                    }
-                    workspace_limit = (value as u64) << 20;
-                    seen_workspace = true;
+                    workspace_limit = mib_option("MoESR option", name, value, MAX_WORKSPACE_MIB)?;
                 }
-                "fused_gate" => {
-                    if seen_fused {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate MoESR option: fused_gate".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "MoESR option fused_gate must be 0 or 1".into(),
-                        ));
-                    }
-                    fused_gate = value != 0;
-                    seen_fused = true;
-                }
+                "fused_gate" => fused_gate = flag_option("MoESR option", name, value)?,
                 _ => {
                     return Err(InferError::InvalidArgument(format!(
                         "Unknown MoESR option: {name} (expected workspace_mib or fused_gate)"
@@ -1090,30 +1064,18 @@ impl MoesrSession {
     }
 
     fn ensure_staging(&mut self) -> Result<()> {
-        if self.stage_in.as_ptr() != 0 && self.stage_out.as_ptr() != 0 {
-            return Ok(());
-        }
-        let ctx = self.shared.primary.context;
-        let dev = self.shared.primary.device;
-        let in_bytes = self.shape.rgb_bytes(self.fp16) as usize;
-        let out_bytes = in_bytes * (SCALE as usize) * (SCALE as usize);
-        let needed = (if self.stage_out.as_ptr() == 0 {
-            out_bytes
-        } else {
-            0
-        }) + (if self.stage_in.as_ptr() == 0 {
-            in_bytes
-        } else {
-            0
-        });
-        require_device_memory(needed, "MoESR staging buffers", dev)?;
-        if self.stage_out.as_ptr() == 0 {
-            self.stage_out = DeviceBuffer::alloc(ctx, dev, out_bytes, "MoESR staging output")?;
-        }
-        if self.stage_in.as_ptr() == 0 {
-            self.stage_in = DeviceBuffer::alloc(ctx, dev, in_bytes, "MoESR staging input")?;
-        }
-        Ok(())
+        let bytes = self.shape.rgb_bytes(self.fp16) as usize;
+        ensure_staging(
+            &self.shared.primary,
+            &mut self.stage_in,
+            &mut self.stage_out,
+            (bytes, bytes * (SCALE as usize) * (SCALE as usize)),
+            [
+                "MoESR staging buffers",
+                "MoESR staging input",
+                "MoESR staging output",
+            ],
+        )
     }
 
     fn prepare_inner(&mut self, requested: MoesrShape) -> Result<()> {
@@ -2056,13 +2018,7 @@ impl KernelSession for MoesrSession {
             self.complete.record(target)?;
             Ok(())
         })();
-        if res.is_err()
-            && let Some(failure) = drain_failure(target)
-        {
-            self.pending = true;
-            self.warnings.push(failure);
-        }
-        res
+        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

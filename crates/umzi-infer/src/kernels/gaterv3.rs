@@ -23,12 +23,13 @@ use umzi_cuda::{
     CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnDescriptor,
     CudnnHandleGuard, CudnnLegacyConv, CudnnSiluPlan, DeviceBuffer, GemmChoice, GemmDesc, GemmIo,
     MatrixShape, PinnedBuffer, PlanCacheStatus, PlanShape, PrimaryContext, check_cublas,
-    check_cudnn, cublaslt_version, device_used_bytes, device_vram_info, drain_failure,
-    func_num_regs, hash_driver_version, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    check_cudnn, cublaslt_version, device_used_bytes, device_vram_info, func_num_regs,
+    hash_driver_version, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
+use crate::kernels::drain_on_failure;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const TILE: i32 = 128;
@@ -3374,13 +3375,7 @@ impl KernelSession for Gaterv3Session {
             self.completed.record(target)?;
             Ok(())
         })();
-        if res.is_err()
-            && let Some(failure) = drain_failure(target)
-        {
-            self.pending = true;
-            self.warnings.push(failure);
-        }
-        res
+        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

@@ -25,35 +25,45 @@ pub(crate) fn to_py_path(py: Python<'_>, path: &Path) -> PyResult<Py<PyAny>> {
     Ok(cls.call1((path.as_os_str(),))?.unbind())
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
-pub struct ModelSection {
-    #[pyo3(get)]
-    pub id: u32,
-    #[pyo3(get)]
-    pub name: String,
-    #[pyo3(get)]
-    pub offset: u64,
-    #[pyo3(get)]
-    pub length: u64,
+/// Declares a frozen model-info pyclass with read-only fields, a `to_dict()`
+/// holding every field in order, and a `__repr__` showing the listed fields.
+macro_rules! model_class {
+    (
+        $name:ident { $($field:ident: $ty:ty),+ $(,)? }
+        repr($($shown:ident),+ $(,)?)
+    ) => {
+        #[pyclass(module = "umzi_native_rs", frozen)]
+        pub struct $name {
+            $(
+                #[pyo3(get)]
+                pub $field: $ty,
+            )+
+        }
+
+        #[pymethods]
+        impl $name {
+            fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+                let d = PyDict::new(py);
+                $(d.set_item(stringify!($field), &self.$field)?;)+
+                Ok(d)
+            }
+
+            fn __repr__(&self) -> String {
+                let shown = [$(format!(concat!(stringify!($shown), "={:?}"), self.$shown)),+];
+                format!(concat!(stringify!($name), "({})"), shown.join(", "))
+            }
+        }
+    };
 }
 
-#[pymethods]
-impl ModelSection {
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("id", self.id)?;
-        d.set_item("name", &self.name)?;
-        d.set_item("offset", self.offset)?;
-        d.set_item("length", self.length)?;
-        Ok(d)
+model_class! {
+    ModelSection {
+        id: u32,
+        name: String,
+        offset: u64,
+        length: u64,
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "ModelSection(id={}, name={:?}, offset={}, length={})",
-            self.id, self.name, self.offset, self.length
-        )
-    }
+    repr(id, name, offset, length)
 }
 
 #[pyclass(module = "umzi_native_rs", frozen)]
@@ -185,292 +195,90 @@ impl GateRV2Model {
     }
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
-pub struct MoESRModel {
-    #[pyo3(get)]
-    pub input_channels: u32,
-    #[pyo3(get)]
-    pub output_channels: u32,
-    #[pyo3(get)]
-    pub scale: u32,
-    #[pyo3(get)]
-    pub alignment: u32,
-    #[pyo3(get)]
-    pub base_channels: u32,
-    #[pyo3(get)]
-    pub groups: u32,
-    #[pyo3(get)]
-    pub full_blocks: u32,
-    #[pyo3(get)]
-    pub reduced_blocks: u32,
-    #[pyo3(get)]
-    pub full_hidden: u32,
-    #[pyo3(get)]
-    pub reduced_hidden: u32,
-    #[pyo3(get)]
-    pub weight_bytes: u64,
-    #[pyo3(get)]
-    pub checkpoint: String,
+model_class! {
+    MoESRModel {
+        input_channels: u32,
+        output_channels: u32,
+        scale: u32,
+        alignment: u32,
+        base_channels: u32,
+        groups: u32,
+        full_blocks: u32,
+        reduced_blocks: u32,
+        full_hidden: u32,
+        reduced_hidden: u32,
+        weight_bytes: u64,
+        checkpoint: String,
+    }
+    repr(scale, base_channels, groups, full_blocks, reduced_blocks, weight_bytes)
 }
 
-#[pymethods]
-impl MoESRModel {
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("input_channels", self.input_channels)?;
-        d.set_item("output_channels", self.output_channels)?;
-        d.set_item("scale", self.scale)?;
-        d.set_item("alignment", self.alignment)?;
-        d.set_item("base_channels", self.base_channels)?;
-        d.set_item("groups", self.groups)?;
-        d.set_item("full_blocks", self.full_blocks)?;
-        d.set_item("reduced_blocks", self.reduced_blocks)?;
-        d.set_item("full_hidden", self.full_hidden)?;
-        d.set_item("reduced_hidden", self.reduced_hidden)?;
-        d.set_item("weight_bytes", self.weight_bytes)?;
-        d.set_item("checkpoint", &self.checkpoint)?;
-        Ok(d)
+model_class! {
+    GFISRv2Model {
+        input_channels: u32,
+        output_channels: u32,
+        scale: u32,
+        base_channels: u32,
+        blocks: u32,
+        hidden_channels: u32,
+        fourier_channels: u32,
+        weight_bytes: u64,
+        checkpoint: String,
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "MoESRModel(scale={}, base_channels={}, groups={}, full_blocks={}, reduced_blocks={}, weight_bytes={})",
-            self.scale,
-            self.base_channels,
-            self.groups,
-            self.full_blocks,
-            self.reduced_blocks,
-            self.weight_bytes
-        )
-    }
+    repr(scale, base_channels, blocks, hidden_channels, fourier_channels, weight_bytes)
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
-pub struct GFISRv2Model {
-    #[pyo3(get)]
-    pub input_channels: u32,
-    #[pyo3(get)]
-    pub output_channels: u32,
-    #[pyo3(get)]
-    pub scale: u32,
-    #[pyo3(get)]
-    pub base_channels: u32,
-    #[pyo3(get)]
-    pub blocks: u32,
-    #[pyo3(get)]
-    pub hidden_channels: u32,
-    #[pyo3(get)]
-    pub fourier_channels: u32,
-    #[pyo3(get)]
-    pub weight_bytes: u64,
-    #[pyo3(get)]
-    pub checkpoint: String,
+model_class! {
+    SMoSRModel {
+        input_channels: u32,
+        output_channels: u32,
+        scale: u32,
+        reflection_padding: u32,
+        base_channels: u32,
+        first_blocks: u32,
+        middle_blocks: u32,
+        end_blocks: u32,
+        weight_bytes: u64,
+        checkpoint: String,
+    }
+    repr(scale, base_channels, first_blocks, middle_blocks, end_blocks, weight_bytes)
 }
 
-#[pymethods]
-impl GFISRv2Model {
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("input_channels", self.input_channels)?;
-        d.set_item("output_channels", self.output_channels)?;
-        d.set_item("scale", self.scale)?;
-        d.set_item("base_channels", self.base_channels)?;
-        d.set_item("blocks", self.blocks)?;
-        d.set_item("hidden_channels", self.hidden_channels)?;
-        d.set_item("fourier_channels", self.fourier_channels)?;
-        d.set_item("weight_bytes", self.weight_bytes)?;
-        d.set_item("checkpoint", &self.checkpoint)?;
-        Ok(d)
+model_class! {
+    FiGSRModel {
+        input_channels: u32,
+        output_channels: u32,
+        scale: u32,
+        reflection_padding: u32,
+        alignment: u32,
+        base_channels: u32,
+        blocks_per_group: u32,
+        hidden_channels: u32,
+        fourier_channels: u32,
+        square_kernel: u32,
+        band_kernel: u32,
+        weight_bytes: u64,
+        checkpoint: String,
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "GFISRv2Model(scale={}, base_channels={}, blocks={}, hidden_channels={}, fourier_channels={}, weight_bytes={})",
-            self.scale,
-            self.base_channels,
-            self.blocks,
-            self.hidden_channels,
-            self.fourier_channels,
-            self.weight_bytes
-        )
-    }
+    repr(scale, base_channels, blocks_per_group, hidden_channels, weight_bytes)
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
-pub struct SMoSRModel {
-    #[pyo3(get)]
-    pub input_channels: u32,
-    #[pyo3(get)]
-    pub output_channels: u32,
-    #[pyo3(get)]
-    pub scale: u32,
-    #[pyo3(get)]
-    pub reflection_padding: u32,
-    #[pyo3(get)]
-    pub base_channels: u32,
-    #[pyo3(get)]
-    pub first_blocks: u32,
-    #[pyo3(get)]
-    pub middle_blocks: u32,
-    #[pyo3(get)]
-    pub end_blocks: u32,
-    #[pyo3(get)]
-    pub weight_bytes: u64,
-    #[pyo3(get)]
-    pub checkpoint: String,
-}
-
-#[pymethods]
-impl SMoSRModel {
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("input_channels", self.input_channels)?;
-        d.set_item("output_channels", self.output_channels)?;
-        d.set_item("scale", self.scale)?;
-        d.set_item("reflection_padding", self.reflection_padding)?;
-        d.set_item("base_channels", self.base_channels)?;
-        d.set_item("first_blocks", self.first_blocks)?;
-        d.set_item("middle_blocks", self.middle_blocks)?;
-        d.set_item("end_blocks", self.end_blocks)?;
-        d.set_item("weight_bytes", self.weight_bytes)?;
-        d.set_item("checkpoint", &self.checkpoint)?;
-        Ok(d)
+model_class! {
+    MoSRModel {
+        input_channels: u32,
+        output_channels: u32,
+        scale: u32,
+        blocks: u32,
+        dim: u32,
+        hidden: u32,
+        kernel_size: u32,
+        upsampler: String,
+        dysample_groups: u32,
+        flags: u32,
+        weight_bytes: u64,
+        checkpoint: String,
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "SMoSRModel(scale={}, base_channels={}, first_blocks={}, middle_blocks={}, end_blocks={}, weight_bytes={})",
-            self.scale,
-            self.base_channels,
-            self.first_blocks,
-            self.middle_blocks,
-            self.end_blocks,
-            self.weight_bytes
-        )
-    }
-}
-
-#[pyclass(module = "umzi_native_rs", frozen)]
-pub struct FiGSRModel {
-    #[pyo3(get)]
-    pub input_channels: u32,
-    #[pyo3(get)]
-    pub output_channels: u32,
-    #[pyo3(get)]
-    pub scale: u32,
-    #[pyo3(get)]
-    pub reflection_padding: u32,
-    #[pyo3(get)]
-    pub alignment: u32,
-    #[pyo3(get)]
-    pub base_channels: u32,
-    #[pyo3(get)]
-    pub blocks_per_group: u32,
-    #[pyo3(get)]
-    pub hidden_channels: u32,
-    #[pyo3(get)]
-    pub fourier_channels: u32,
-    #[pyo3(get)]
-    pub square_kernel: u32,
-    #[pyo3(get)]
-    pub band_kernel: u32,
-    #[pyo3(get)]
-    pub weight_bytes: u64,
-    #[pyo3(get)]
-    pub checkpoint: String,
-}
-
-#[pymethods]
-impl FiGSRModel {
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("input_channels", self.input_channels)?;
-        d.set_item("output_channels", self.output_channels)?;
-        d.set_item("scale", self.scale)?;
-        d.set_item("reflection_padding", self.reflection_padding)?;
-        d.set_item("alignment", self.alignment)?;
-        d.set_item("base_channels", self.base_channels)?;
-        d.set_item("blocks_per_group", self.blocks_per_group)?;
-        d.set_item("hidden_channels", self.hidden_channels)?;
-        d.set_item("fourier_channels", self.fourier_channels)?;
-        d.set_item("square_kernel", self.square_kernel)?;
-        d.set_item("band_kernel", self.band_kernel)?;
-        d.set_item("weight_bytes", self.weight_bytes)?;
-        d.set_item("checkpoint", &self.checkpoint)?;
-        Ok(d)
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "FiGSRModel(scale={}, base_channels={}, blocks_per_group={}, hidden_channels={}, weight_bytes={})",
-            self.scale,
-            self.base_channels,
-            self.blocks_per_group,
-            self.hidden_channels,
-            self.weight_bytes
-        )
-    }
-}
-
-#[pyclass(module = "umzi_native_rs", frozen)]
-pub struct MoSRModel {
-    #[pyo3(get)]
-    pub input_channels: u32,
-    #[pyo3(get)]
-    pub output_channels: u32,
-    #[pyo3(get)]
-    pub scale: u32,
-    #[pyo3(get)]
-    pub blocks: u32,
-    #[pyo3(get)]
-    pub dim: u32,
-    #[pyo3(get)]
-    pub hidden: u32,
-    #[pyo3(get)]
-    pub kernel_size: u32,
-    #[pyo3(get)]
-    pub upsampler: String,
-    #[pyo3(get)]
-    pub dysample_groups: u32,
-    #[pyo3(get)]
-    pub flags: u32,
-    #[pyo3(get)]
-    pub weight_bytes: u64,
-    #[pyo3(get)]
-    pub checkpoint: String,
-}
-
-#[pymethods]
-impl MoSRModel {
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("input_channels", self.input_channels)?;
-        d.set_item("output_channels", self.output_channels)?;
-        d.set_item("scale", self.scale)?;
-        d.set_item("blocks", self.blocks)?;
-        d.set_item("dim", self.dim)?;
-        d.set_item("hidden", self.hidden)?;
-        d.set_item("kernel_size", self.kernel_size)?;
-        d.set_item("upsampler", &self.upsampler)?;
-        d.set_item("dysample_groups", self.dysample_groups)?;
-        d.set_item("flags", self.flags)?;
-        d.set_item("weight_bytes", self.weight_bytes)?;
-        d.set_item("checkpoint", &self.checkpoint)?;
-        Ok(d)
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "MoSRModel(scale={}, blocks={}, dim={}, hidden={}, kernel_size={}, upsampler={:?}, weight_bytes={})",
-            self.scale,
-            self.blocks,
-            self.dim,
-            self.hidden,
-            self.kernel_size,
-            self.upsampler,
-            self.weight_bytes
-        )
-    }
+    repr(scale, blocks, dim, hidden, kernel_size, upsampler, weight_bytes)
 }
 
 #[pyclass(module = "umzi_native_rs", frozen)]

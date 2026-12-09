@@ -33,3 +33,6 @@ windows-sys = "0.101.0"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }

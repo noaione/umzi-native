@@ -21,13 +21,13 @@ use umzi_cuda::{
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
     CudnnHandleGuard, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanKeyBuilder,
     PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, estimate_many_2d, finalize_cudnn_plan_json, float_to_half, launch_kernel,
-    memcpy_d_to_d_async, memset_d8_async, require_device_memory, run_cudnn_backend_plan,
-    time_cudnn_backend_plan,
+    estimate_many_2d, finalize_cudnn_plan_json, float_to_half, launch_kernel, memcpy_d_to_d_async,
+    memset_d8_async, require_device_memory, run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
+use crate::kernels::{drain_on_failure, ensure_staging};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const SCALE: i32 = 2;
@@ -700,26 +700,18 @@ impl FigsrSession {
     }
 
     fn ensure_staging(&mut self) -> Result<()> {
-        if !self.stage_in.is_empty() && !self.stage_out.is_empty() {
-            return Ok(());
-        }
         let bytes = self.rgb_bytes(self.shape);
-        let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let needed = (if self.stage_out.is_empty() {
-            out_bytes
-        } else {
-            0
-        }) + (if self.stage_in.is_empty() { bytes } else { 0 });
-        let ctx = self.shared.primary.context;
-        let dev = self.shared.primary.device;
-        require_device_memory(needed, "FiGSR staging buffers", dev)?;
-        if self.stage_out.is_empty() {
-            self.stage_out = DeviceBuffer::alloc(ctx, dev, out_bytes, "FiGSR staging output")?;
-        }
-        if self.stage_in.is_empty() {
-            self.stage_in = DeviceBuffer::alloc(ctx, dev, bytes, "FiGSR staging input")?;
-        }
-        Ok(())
+        ensure_staging(
+            &self.shared.primary,
+            &mut self.stage_in,
+            &mut self.stage_out,
+            (bytes, bytes * (SCALE as usize) * (SCALE as usize)),
+            [
+                "FiGSR staging buffers",
+                "FiGSR staging input",
+                "FiGSR staging output",
+            ],
+        )
     }
 
     fn wait(&mut self) -> Result<()> {
@@ -2054,13 +2046,7 @@ impl KernelSession for FigsrSession {
             self.complete.record(stream)?;
             Ok(())
         })();
-        if res.is_err()
-            && let Some(failure) = drain_failure(stream)
-        {
-            self.pending = true;
-            self.warnings.push(failure);
-        }
-        res
+        drain_on_failure(res, stream, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

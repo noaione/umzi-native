@@ -21,14 +21,13 @@ use umzi_cuda::{
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
     CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanKeyBuilder, PlanShape,
     PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, float_to_half, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
-    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
-    set_func_max_shared_carveout,
+    float_to_half, launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
+    restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_shared_carveout,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
-use crate::kernels::ConvDims;
+use crate::kernels::{ConvDims, drain_on_failure, ensure_staging, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const RGB_LANES: usize = 8;
@@ -747,68 +746,14 @@ impl MosrSession {
         let mut fused_gate_option = true;
         let mut dw_fp16_option = true;
         let mut fold_gps_option = false;
-        let mut seen_workspace = false;
-        let mut seen_fused = false;
-        let mut seen_dw_fp16 = false;
-        let mut seen_fold_gps = false;
         for (name, &value) in &options.kernel_options {
             match name.as_str() {
                 "workspace_mib" => {
-                    if seen_workspace {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate MoSR option: workspace_mib".into(),
-                        ));
-                    }
-                    if value < 0 || (value as u64) > MAX_WORKSPACE_MIB {
-                        return Err(InferError::InvalidArgument(
-                            "MoSR option workspace_mib must be between 0 and 4096".into(),
-                        ));
-                    }
-                    workspace_limit = (value as u64) << 20;
-                    seen_workspace = true;
+                    workspace_limit = mib_option("MoSR option", name, value, MAX_WORKSPACE_MIB)?;
                 }
-                "fused_gate" => {
-                    if seen_fused {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate MoSR option: fused_gate".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "MoSR option fused_gate must be 0 or 1".into(),
-                        ));
-                    }
-                    fused_gate_option = value != 0;
-                    seen_fused = true;
-                }
-                "dw_fp16" => {
-                    if seen_dw_fp16 {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate MoSR option: dw_fp16".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "MoSR option dw_fp16 must be 0 or 1".into(),
-                        ));
-                    }
-                    dw_fp16_option = value != 0;
-                    seen_dw_fp16 = true;
-                }
-                "fold_gps" => {
-                    if seen_fold_gps {
-                        return Err(InferError::InvalidArgument(
-                            "Duplicate MoSR option: fold_gps".into(),
-                        ));
-                    }
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "MoSR option fold_gps must be 0 or 1".into(),
-                        ));
-                    }
-                    fold_gps_option = value != 0;
-                    seen_fold_gps = true;
-                }
+                "fused_gate" => fused_gate_option = flag_option("MoSR option", name, value)?,
+                "dw_fp16" => dw_fp16_option = flag_option("MoSR option", name, value)?,
+                "fold_gps" => fold_gps_option = flag_option("MoSR option", name, value)?,
                 _ => {
                     return Err(InferError::InvalidArgument(format!(
                         "Unknown MoSR option: {name} (expected workspace_mib, fused_gate, dw_fp16, or fold_gps)"
@@ -1303,31 +1248,19 @@ impl MosrSession {
     }
 
     fn ensure_staging(&mut self) -> Result<()> {
-        if self.stage_in.as_ptr() != 0 && self.stage_out.as_ptr() != 0 {
-            return Ok(());
-        }
-        let ctx = self.shared.primary.context;
-        let dev = self.shared.primary.device;
-        let in_bytes = self.shape.rgb_bytes(self.fp16) as usize;
+        let bytes = self.shape.rgb_bytes(self.fp16) as usize;
         let s = self.arch.s();
-        let out_bytes = in_bytes * s * s;
-        let needed = (if self.stage_out.as_ptr() == 0 {
-            out_bytes
-        } else {
-            0
-        }) + (if self.stage_in.as_ptr() == 0 {
-            in_bytes
-        } else {
-            0
-        });
-        require_device_memory(needed, "MoSR staging buffers", dev)?;
-        if self.stage_out.as_ptr() == 0 {
-            self.stage_out = DeviceBuffer::alloc(ctx, dev, out_bytes, "MoSR staging output")?;
-        }
-        if self.stage_in.as_ptr() == 0 {
-            self.stage_in = DeviceBuffer::alloc(ctx, dev, in_bytes, "MoSR staging input")?;
-        }
-        Ok(())
+        ensure_staging(
+            &self.shared.primary,
+            &mut self.stage_in,
+            &mut self.stage_out,
+            (bytes, bytes * s * s),
+            [
+                "MoSR staging buffers",
+                "MoSR staging input",
+                "MoSR staging output",
+            ],
+        )
     }
 
     fn prepare(&mut self, requested: MosrShape) -> Result<()> {
@@ -2864,13 +2797,7 @@ impl KernelSession for MosrSession {
             self.complete.record(target)?;
             Ok(())
         })();
-        if res.is_err()
-            && let Some(failure) = drain_failure(target)
-        {
-            self.pending = true;
-            self.warnings.push(failure);
-        }
-        res
+        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {

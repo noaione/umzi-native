@@ -22,13 +22,13 @@ use umzi_cuda::{
     CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnHandleGuard,
     CudnnLegacyConv, DeviceBuffer, GemmChoice, GemmDesc, GemmIo, KernelImage, MatrixShape,
     PlanCacheStatus, PlanKeyBuilder, PlanShape, PrimaryContext, check_cudnn, cublaslt_version,
-    device_used_bytes, device_vram_info, drain_failure, float_to_half, launch_kernel,
-    memcpy_d_to_d_async, memset_d8_async, require_device_memory,
+    device_used_bytes, device_vram_info, float_to_half, launch_kernel, memcpy_d_to_d_async,
+    memset_d8_async, require_device_memory,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
-use crate::kernels::ConvDims;
+use crate::kernels::{ConvDims, drain_on_failure, ensure_staging, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const THREADS: i32 = 256;
@@ -625,32 +625,11 @@ impl Gaterv2Session {
     fn parse_options(options: &SessionOptions) -> Result<(bool, u64)> {
         let mut tune_plans = true;
         let mut workspace_limit = DEFAULT_WORKSPACE_MIB << 20;
-        let mut seen_tune = false;
-        let mut seen_ws = false;
         for (name, &value) in &options.kernel_options {
             match name.as_str() {
-                "tune_plans" if !seen_tune => {
-                    if value != 0 && value != 1 {
-                        return Err(InferError::InvalidArgument(
-                            "GateRV2 option tune_plans must be 0 or 1".into(),
-                        ));
-                    }
-                    tune_plans = value != 0;
-                    seen_tune = true;
-                }
-                "workspace_mib" if !seen_ws => {
-                    if !(0..=1024).contains(&value) {
-                        return Err(InferError::InvalidArgument(
-                            "GateRV2 option workspace_mib must be between 0 and 1024".into(),
-                        ));
-                    }
-                    workspace_limit = (value as u64) << 20;
-                    seen_ws = true;
-                }
-                "tune_plans" | "workspace_mib" => {
-                    return Err(InferError::InvalidArgument(format!(
-                        "Duplicate GateRV2 option: {name}"
-                    )));
+                "tune_plans" => tune_plans = flag_option("GateRV2 option", name, value)?,
+                "workspace_mib" => {
+                    workspace_limit = mib_option("GateRV2 option", name, value, 1024)?;
                 }
                 _ => {
                     return Err(InferError::InvalidArgument(format!(
@@ -2456,29 +2435,18 @@ impl Gaterv2Session {
     }
 
     fn ensure_staging(&mut self) -> Result<()> {
-        if self.stage_in.as_ptr() != 0 && self.stage_out.as_ptr() != 0 {
-            return Ok(());
-        }
-        let ctx = self.shared.primary.context;
-        let dev = self.shared.primary.device;
         let bytes = self.io_bytes as usize;
-        let needed = (if self.stage_out.as_ptr() == 0 {
-            bytes
-        } else {
-            0
-        }) + (if self.stage_in.as_ptr() == 0 {
-            bytes
-        } else {
-            0
-        });
-        require_device_memory(needed, "GateRV2 staging buffers", dev)?;
-        if self.stage_out.as_ptr() == 0 {
-            self.stage_out = DeviceBuffer::alloc(ctx, dev, bytes, "GateRV2 staging output")?;
-        }
-        if self.stage_in.as_ptr() == 0 {
-            self.stage_in = DeviceBuffer::alloc(ctx, dev, bytes, "GateRV2 staging input")?;
-        }
-        Ok(())
+        ensure_staging(
+            &self.shared.primary,
+            &mut self.stage_in,
+            &mut self.stage_out,
+            (bytes, bytes),
+            [
+                "GateRV2 staging buffers",
+                "GateRV2 staging input",
+                "GateRV2 staging output",
+            ],
+        )
     }
 }
 
@@ -2641,13 +2609,7 @@ impl KernelSession for Gaterv2Session {
             self.completed.record(target)?;
             Ok(())
         })();
-        if res.is_err()
-            && let Some(failure) = drain_failure(target)
-        {
-            self.pending = true;
-            self.warnings.push(failure);
-        }
-        res
+        drain_on_failure(res, target, &mut self.pending, &mut self.warnings)
     }
 
     fn session_info(&self) -> SessionInfo {
