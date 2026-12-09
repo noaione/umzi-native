@@ -13,9 +13,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Inspect an .ummodel package without initializing CUDA
-    Read {
-        model: PathBuf,
-    },
+    Read { model: PathBuf },
     /// Run synchronous tensor inference on raw binary input
     Run {
         #[arg(long)]

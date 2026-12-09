@@ -43,8 +43,12 @@ static CUFFT_API: OnceLock<(Library, CufftApi)> = OnceLock::new();
 static NVML_API: OnceLock<Option<(Library, NvmlApi)>> = OnceLock::new();
 
 unsafe fn sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T> {
-    let symbol: libloading::Symbol<'_, T> = unsafe { lib.get(name) }
-        .map_err(|e| CudaError::Load(format!("Missing symbol {}: {e}", String::from_utf8_lossy(name))))?;
+    let symbol: libloading::Symbol<'_, T> = unsafe { lib.get(name) }.map_err(|e| {
+        CudaError::Load(format!(
+            "Missing symbol {}: {e}",
+            String::from_utf8_lossy(name)
+        ))
+    })?;
     Ok(*symbol)
 }
 
@@ -67,7 +71,12 @@ fn open_library_path(path: &Path) -> Result<Library> {
     };
     #[cfg(not(windows))]
     let loaded = unsafe { Library::new(path) };
-    loaded.map_err(|e| CudaError::Load(format!("Could not load CUDA dependency {}: {e}", path.display())))
+    loaded.map_err(|e| {
+        CudaError::Load(format!(
+            "Could not load CUDA dependency {}: {e}",
+            path.display()
+        ))
+    })
 }
 
 fn try_open_already_loaded(name: &str) -> Option<Library> {
@@ -75,7 +84,10 @@ fn try_open_already_loaded(name: &str) -> Option<Library> {
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        let wide: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().chain([0]).collect();
+        let wide: Vec<u16> = std::ffi::OsStr::new(name)
+            .encode_wide()
+            .chain([0])
+            .collect();
         let handle = unsafe { GetModuleHandleW(wide.as_ptr()) };
         if !handle.is_null() {
             return unsafe { Library::new(name) }.ok();
@@ -181,7 +193,9 @@ pub fn load_cuda_libraries(directories: &[&Path], include_cufft: bool) -> Result
         to_load.push(fft);
     }
 
-    let mut guard = PRELOADED.lock().map_err(|_| CudaError::Load("Loader lock poisoned".into()))?;
+    let mut guard = PRELOADED
+        .lock()
+        .map_err(|_| CudaError::Load("Loader lock poisoned".into()))?;
     let mut loaded_paths = Vec::with_capacity(to_load.len());
     for path in to_load {
         let lib = open_library_path(&path)?;
@@ -203,8 +217,10 @@ fn is_optional_cuda_component(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        matches!(name, "libcublas.so.13" | "libcudart.so.13" | "libnvJitLink.so.13")
-            || name.starts_with("libnvrtc") && name.contains(".so.13")
+        matches!(
+            name,
+            "libcublas.so.13" | "libcudart.so.13" | "libnvJitLink.so.13"
+        ) || name.starts_with("libnvrtc") && name.contains(".so.13")
     }
 }
 
@@ -253,8 +269,7 @@ impl CudaRuntime {
                     .or_else(|_| sym(&lib, b"cuMemGetInfo\0"))?,
                 cu_mem_alloc: sym(&lib, b"cuMemAlloc_v2\0")
                     .or_else(|_| sym(&lib, b"cuMemAlloc\0"))?,
-                cu_mem_free: sym(&lib, b"cuMemFree_v2\0")
-                    .or_else(|_| sym(&lib, b"cuMemFree\0"))?,
+                cu_mem_free: sym(&lib, b"cuMemFree_v2\0").or_else(|_| sym(&lib, b"cuMemFree\0"))?,
                 cu_mem_alloc_host: sym(&lib, b"cuMemAllocHost_v2\0")
                     .or_else(|_| sym(&lib, b"cuMemAllocHost\0"))?,
                 cu_mem_free_host: sym(&lib, b"cuMemFreeHost\0")?,
@@ -319,7 +334,10 @@ impl CudaRuntime {
                 matrix_layout_destroy: sym(&lib, b"cublasLtMatrixLayoutDestroy\0")?,
                 matmul_preference_create: sym(&lib, b"cublasLtMatmulPreferenceCreate\0")?,
                 matmul_preference_destroy: sym(&lib, b"cublasLtMatmulPreferenceDestroy\0")?,
-                matmul_preference_set_attribute: sym(&lib, b"cublasLtMatmulPreferenceSetAttribute\0")?,
+                matmul_preference_set_attribute: sym(
+                    &lib,
+                    b"cublasLtMatmulPreferenceSetAttribute\0",
+                )?,
                 matmul_algo_get_heuristic: sym(&lib, b"cublasLtMatmulAlgoGetHeuristic\0")?,
                 matmul_algo_check: sym(&lib, b"cublasLtMatmulAlgoCheck\0")?,
                 matmul: sym(&lib, b"cublasLtMatmul\0")?,

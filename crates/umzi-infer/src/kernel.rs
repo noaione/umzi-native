@@ -15,7 +15,13 @@ pub trait KernelSession: Send {
     fn estimate_memory(&self, shape: Shape) -> Result<MemoryInfo>;
     fn prepare_shape(&mut self, shape: Shape) -> Result<()>;
     fn run_host(&mut self, shape: Shape, input: &[u8], output: &mut [u8]) -> Result<()>;
-    fn enqueue_device(&mut self, shape: Shape, input: u64, output: u64, stream: *mut std::ffi::c_void) -> Result<()>;
+    fn enqueue_device(
+        &mut self,
+        shape: Shape,
+        input: u64,
+        output: u64,
+        stream: *mut std::ffi::c_void,
+    ) -> Result<()>;
     fn session_info(&self) -> SessionInfo;
     fn cache_message(&self) -> &str {
         ""

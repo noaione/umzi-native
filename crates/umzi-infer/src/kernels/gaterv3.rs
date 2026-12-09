@@ -8,7 +8,9 @@ use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_common::binary::BinaryReader;
 use umzi_common::model::{Dtype, IoDesc, TensorDesc};
 use umzi_common::plan_cache::PLAN_FORMAT_VERSION;
-use umzi_common::{Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints};
+use umzi_common::{
+    Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints,
+};
 use umzi_cuda::kernels::kernel_images;
 use umzi_cuda::sys::cublaslt::{CUBLAS_STATUS_SUCCESS, CUDA_R_16F};
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUmodule, CUstream};
@@ -161,7 +163,13 @@ struct GateShape {
 
 impl GateShape {
     fn checked_dims(n: u32, h: u32, w: u32) -> Result<Self> {
-        if n == 0 || h == 0 || w == 0 || n > i32::MAX as u32 || h > (i32::MAX - 15) as u32 || w > (i32::MAX - 15) as u32 {
+        if n == 0
+            || h == 0
+            || w == 0
+            || n > i32::MAX as u32
+            || h > (i32::MAX - 15) as u32
+            || w > (i32::MAX - 15) as u32
+        {
             return Err(InferError::InvalidArgument(
                 "Batch, height and width must be positive and fit native indexing".into(),
             ));
@@ -269,7 +277,12 @@ impl ModelFile {
                 InferError::InvalidArgument(format!("Invalid native model operation {i}"))
             })?;
             let out = sr.read_i32()?;
-            let input = [sr.read_i32()?, sr.read_i32()?, sr.read_i32()?, sr.read_i32()?];
+            let input = [
+                sr.read_i32()?,
+                sr.read_i32()?,
+                sr.read_i32()?,
+                sr.read_i32()?,
+            ];
             let weight = [sr.read_i32()?, sr.read_i32()?, sr.read_i32()?];
             let x = sr.read_i32()?;
             let y = sr.read_i32()?;
@@ -286,7 +299,8 @@ impl ModelFile {
         let deepest_level = if padding_alignment == 8 { 3 } else { 4 };
         let mut max_level = 0i32;
         for spec in &specs {
-            if spec.level < -1 || spec.level > deepest_level || !(1..=2560).contains(&spec.channels) {
+            if spec.level < -1 || spec.level > deepest_level || !(1..=2560).contains(&spec.channels)
+            {
                 return Err(InferError::InvalidArgument(
                     "Invalid GateRV3 tensor description".into(),
                 ));
@@ -314,7 +328,11 @@ impl ModelFile {
             weight_bytes: weights.len(),
             ops,
         };
-        let test_tensors = model.tensor_shapes(GateShape { n: 1, h: 128, w: 128 })?;
+        let test_tensors = model.tensor_shapes(GateShape {
+            n: 1,
+            h: 128,
+            w: 128,
+        })?;
         model.validate(&test_tensors)?;
         Ok(model)
     }
@@ -322,8 +340,16 @@ impl ModelFile {
     fn tensor_shapes(&self, shape: GateShape) -> Result<Vec<TensorGeom>> {
         let mut tensors = Vec::with_capacity(self.specs.len());
         for spec in &self.specs {
-            let h = if spec.level < 0 { 1 } else { shape.h >> spec.level };
-            let w = if spec.level < 0 { 1 } else { shape.w >> spec.level };
+            let h = if spec.level < 0 {
+                1
+            } else {
+                shape.h >> spec.level
+            };
+            let w = if spec.level < 0 {
+                1
+            } else {
+                shape.w >> spec.level
+            };
             let limit = (i32::MAX - 256) / spec.channels / shape.n;
             if h <= 0 || w <= 0 || h > limit / w {
                 return Err(InferError::InvalidArgument(
@@ -371,12 +397,18 @@ impl ModelFile {
             }
             self.last_use[op.out as usize] = i;
             for id in op.weight {
-                require(id == -1 || (id >= 0 && id % 256 == 0 && (id as usize) < self.weight_bytes))?;
+                require(
+                    id == -1 || (id >= 0 && id % 256 == 0 && (id as usize) < self.weight_bytes),
+                )?;
             }
 
             let a = tensors[op.input[0] as usize];
             let y = tensors[op.out as usize];
-            let b = tensors[if count > 1 { op.input[1] as usize } else { op.input[0] as usize }];
+            let b = tensors[if count > 1 {
+                op.input[1] as usize
+            } else {
+                op.input[0] as usize
+            }];
             let spatial = |x: TensorGeom, y: TensorGeom| x.h == y.h && x.w == y.w;
             let same = |x: TensorGeom, y: TensorGeom| spatial(x, y) && x.c == y.c;
             let check_weight = |slot: usize, size: usize, optional: bool| -> Result<()> {
@@ -389,8 +421,16 @@ impl ModelFile {
             };
             let local_channels = |c: i32| matches!(c, 32 | 64 | 128 | 256);
 
-            require(if i == 0 { op.kind == OpKind::Pack } else { op.kind != OpKind::Pack })?;
-            require(if i + 1 == ops_len { op.kind == OpKind::Rgb } else { op.kind != OpKind::Rgb })?;
+            require(if i == 0 {
+                op.kind == OpKind::Pack
+            } else {
+                op.kind != OpKind::Pack
+            })?;
+            require(if i + 1 == ops_len {
+                op.kind == OpKind::Rgb
+            } else {
+                op.kind != OpKind::Rgb
+            })?;
 
             match op.kind {
                 OpKind::Pack => require(count == 1 && a.c == 3 && y.c == 8 && spatial(a, y))?,
@@ -406,7 +446,11 @@ impl ModelFile {
                             && op.y % 8 == 0
                             && y.c % 8 == 0,
                     )?;
-                    let w_sz = ((a.c - op.y) as usize) * (y.c as usize) * (op.x as usize) * (op.x as usize) * 2;
+                    let w_sz = ((a.c - op.y) as usize)
+                        * (y.c as usize)
+                        * (op.x as usize)
+                        * (op.x as usize)
+                        * 2;
                     check_weight(0, w_sz, false)?;
                     check_weight(1, (y.c as usize) * 2, true)?;
                 }
@@ -416,7 +460,10 @@ impl ModelFile {
                         require(
                             i > 0
                                 && op.input[0] as usize == i
-                                && matches!(self.ops[i - 1].kind, OpKind::LocalSkip | OpKind::GlobalSkip),
+                                && matches!(
+                                    self.ops[i - 1].kind,
+                                    OpKind::LocalSkip | OpKind::GlobalSkip
+                                ),
                         )?;
                         let previous = self.ops[i - 1].input;
                         for j in 1..4 {
@@ -440,7 +487,9 @@ impl ModelFile {
                     check_weight(1, (y.c as usize) * 4, false)?;
                 }
                 OpKind::MeanProject => {
-                    require(count == 1 && y.h == 1 && y.w == 1 && local_channels(y.c) && a.c == y.c)?;
+                    require(
+                        count == 1 && y.h == 1 && y.w == 1 && local_channels(y.c) && a.c == y.c,
+                    )?;
                     check_weight(0, (y.c as usize) * (y.c as usize) * 2, false)?;
                     check_weight(1, (y.c as usize) * 2, false)?;
                 }
@@ -469,14 +518,24 @@ impl ModelFile {
                     check_weight(1, 3 * ((c / 8) as usize) * 2, false)?;
                 }
                 OpKind::GlobalSkip => {
-                    require((count == 1 || count == 2) && same(a, y) && (local_channels(y.c) || y.c == 512))?;
+                    require(
+                        (count == 1 || count == 2)
+                            && same(a, y)
+                            && (local_channels(y.c) || y.c == 512),
+                    )?;
                     if count == 2 {
                         require(same(b, y))?;
                         check_weight(0, (y.c as usize) * 2, false)?;
                     }
                 }
                 OpKind::Shuffle => {
-                    require(count == 1 && op.x == 0 && a.h == y.h * 2 && a.w == y.w * 2 && y.c == a.c * 4)?;
+                    require(
+                        count == 1
+                            && op.x == 0
+                            && a.h == y.h * 2
+                            && a.w == y.w * 2
+                            && y.c == a.c * 4,
+                    )?;
                 }
                 OpKind::Concat => {
                     let mut channels = 0i32;
@@ -488,7 +547,9 @@ impl ModelFile {
                     require(channels == y.c && count >= 2)?;
                 }
                 OpKind::Silu => require(count == 1 && same(a, y) && y.c % 2 == 0)?,
-                OpKind::Span | OpKind::Add => require(count == 2 && same(a, y) && same(b, y) && y.c % 2 == 0)?,
+                OpKind::Span | OpKind::Add => {
+                    require(count == 2 && same(a, y) && same(b, y) && y.c % 2 == 0)?
+                }
                 OpKind::Depthwise => {
                     require(count == 1 && spatial(a, y) && a.c == 2560 && y.c == 1536)?;
                     check_weight(0, 9 * 1536 * 2, false)?;
@@ -499,10 +560,24 @@ impl ModelFile {
                     check_weight(0, 16 * 4, true)?;
                 }
                 OpKind::Gate => {
-                    require(count == 2 && spatial(a, y) && spatial(b, y) && a.c == 2560 && b.c == 512 && y.c == 768)?;
+                    require(
+                        count == 2
+                            && spatial(a, y)
+                            && spatial(b, y)
+                            && a.c == 2560
+                            && b.c == 512
+                            && y.c == 768,
+                    )?;
                 }
                 OpKind::Rgb => {
-                    require(count == 2 && op.input[1] == 0 && spatial(a, y) && same(b, y) && a.c == 8 && y.c == 3)?;
+                    require(
+                        count == 2
+                            && op.input[1] == 0
+                            && spatial(a, y)
+                            && same(b, y)
+                            && a.c == 8
+                            && y.c == 3,
+                    )?;
                     check_weight(0, 4, false)?;
                     check_weight(1, 2, false)?;
                 }
@@ -520,7 +595,10 @@ impl ModelFile {
             }
         }
         for i in 0..ops_len.saturating_sub(1) {
-            if self.ops[i].kind == OpKind::Conv && self.ops[i].x == 3 && self.ops[i + 1].kind == OpKind::Silu {
+            if self.ops[i].kind == OpKind::Conv
+                && self.ops[i].x == 3
+                && self.ops[i + 1].kind == OpKind::Silu
+            {
                 let source = self.ops[i].input[0] as usize;
                 self.last_use[source] = self.last_use[source].max(i + 1);
             }
@@ -544,7 +622,11 @@ impl ModelFile {
         let mut skip_alloc = vec![false; num_tensors];
         let mut fused_concat = vec![false; self.ops.len()];
         let mut inplace_inception = vec![false; self.ops.len()];
-        let mut conv_ld_in: Vec<i32> = self.ops.iter().map(|op| tensors[op.input[0] as usize].c).collect();
+        let mut conv_ld_in: Vec<i32> = self
+            .ops
+            .iter()
+            .map(|op| tensors[op.input[0] as usize].c)
+            .collect();
 
         for i in 0..self.ops.len().saturating_sub(1) {
             let cat = self.ops[i];
@@ -579,7 +661,10 @@ impl ModelFile {
 
         for i in 0..self.ops.len() {
             let op = self.ops[i];
-            if op.kind != OpKind::Inception || op.input[1] >= 0 || self.specs[op.out as usize].level != 0 {
+            if op.kind != OpKind::Inception
+                || op.input[1] >= 0
+                || self.specs[op.out as usize].level != 0
+            {
                 continue;
             }
             let in_id = op.input[0];
@@ -614,7 +699,8 @@ impl ModelFile {
             inplace_inception[i] = true;
             skip_alloc[out_id as usize] = true;
             alias_target[out_id as usize] = in_id;
-            effective_last[in_id as usize] = effective_last[in_id as usize].max(effective_last[out_id as usize]);
+            effective_last[in_id as usize] =
+                effective_last[in_id as usize].max(effective_last[out_id as usize]);
             for c in (i + 1)..self.ops.len() {
                 if self.ops[c].input[0] == out_id {
                     conv_ld_in[c] = tensors[in_id as usize].c;
@@ -668,7 +754,11 @@ impl ModelFile {
                     }
                     offset = offset.max(start + bytes);
                 }
-                offsets[cursor.id] = if offset > i32::MAX as usize { -1 } else { offset as i32 };
+                offsets[cursor.id] = if offset > i32::MAX as usize {
+                    -1
+                } else {
+                    offset as i32
+                };
                 extent = extent.max(offset + cursor.bytes);
             }
             (offsets, extent)
@@ -732,7 +822,11 @@ impl ModelFile {
                         }
                     }
                 }
-                offsets[cursor.id] = if chosen > i32::MAX as usize { -1 } else { chosen as i32 };
+                offsets[cursor.id] = if chosen > i32::MAX as usize {
+                    -1
+                } else {
+                    chosen as i32
+                };
                 extent = extent.max(chosen + cursor.bytes);
             }
             (offsets, extent)
@@ -873,7 +967,10 @@ impl ActiveRunner {
             CudaEvent::new(context, false)?,
         ];
         let api = CudaRuntime::cudnn()?;
-        check_cudnn(unsafe { (api.set_stream)(cudnn, stream.raw()) }, "cudnnSetStream")?;
+        check_cudnn(
+            unsafe { (api.set_stream)(cudnn, stream.raw()) },
+            "cudnnSetStream",
+        )?;
 
         let mut plan_cache = CudaPlanCache::new(ModelFamily::GateRV3.id(), PLAN_SCHEMA, false);
         let mut plan_key = [0u8; 32];
@@ -899,7 +996,12 @@ impl ActiveRunner {
         }
 
         let startup0 = device_used_bytes()?;
-        let arena = DeviceBuffer::alloc(context, selected_device, resolved.arena_bytes, "activation arena")?;
+        let arena = DeviceBuffer::alloc(
+            context,
+            selected_device,
+            resolved.arena_bytes,
+            "activation arena",
+        )?;
         let num_tensors = resolved.tensors.len();
         let mut addresses = vec![0u64; num_tensors];
         let arena_ptr = arena.as_ptr();
@@ -996,7 +1098,8 @@ impl ActiveRunner {
             "cuDeviceGetUuid",
         )?;
         let algo_size = std::mem::size_of::<umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo>() as u32;
-        let opt_flags = u32::from(fp16) | (u32::from(tune_projections) << 1) | (u32::from(fp16_qkv) << 2);
+        let opt_flags =
+            u32::from(fp16) | (u32::from(tune_projections) << 1) | (u32::from(fp16_qkv) << 2);
         let mut hasher = Sha256::new();
         hasher.update(build);
         hasher.update(content_digest);
@@ -1017,12 +1120,7 @@ impl ActiveRunner {
         Ok(hasher.finalize().into())
     }
 
-    fn finish_setup(
-        &mut self,
-        flags: u32,
-        device: i32,
-        mut stage_start: Instant,
-    ) -> Result<()> {
+    fn finish_setup(&mut self, flags: u32, device: i32, mut stage_start: Instant) -> Result<()> {
         self.startup_used[1] = device_used_bytes()?;
         self.setup_ms[0] = stage_start.elapsed().as_secs_f64() * 1000.0;
         stage_start = Instant::now();
@@ -1152,15 +1250,27 @@ impl ActiveRunner {
     }
 
     const fn weight_ptr(&self, offset: i32) -> CUdeviceptr {
-        if offset < 0 { 0 } else { self.weights + (offset as u64) }
+        if offset < 0 {
+            0
+        } else {
+            self.weights + (offset as u64)
+        }
     }
 
     fn tensor_ptr(&self, id: i32) -> CUdeviceptr {
-        if id < 0 { 0 } else { self.addresses[id as usize] }
+        if id < 0 {
+            0
+        } else {
+            self.addresses[id as usize]
+        }
     }
 
     fn channels(&self, id: i32) -> i32 {
-        if id < 0 { 0 } else { self.tensors[id as usize].c }
+        if id < 0 {
+            0
+        } else {
+            self.tensors[id as usize].c
+        }
     }
 
     fn measure_direct<F>(&self, stream: CUstream, mut run: F) -> Result<f32>
@@ -1178,7 +1288,9 @@ impl ActiveRunner {
         }
         self.timing[1].record(stream)?;
         self.timing[1].synchronize()?;
-        self.timing[1].elapsed_ms_since(&self.timing[0]).map_err(Into::into)
+        self.timing[1]
+            .elapsed_ms_since(&self.timing[0])
+            .map_err(Into::into)
     }
 
     fn measure_replay<F>(&self, stream: CUstream, mut run: F) -> Result<f32>
@@ -1194,7 +1306,9 @@ impl ActiveRunner {
             for _ in 0..launches {
                 let ok = run().map_err(|e| CudaError::Unsupported(e.to_string()))?;
                 if !ok {
-                    return Err(CudaError::Unsupported("Candidate returned error during graph capture".into()));
+                    return Err(CudaError::Unsupported(
+                        "Candidate returned error during graph capture".into(),
+                    ));
                 }
             }
             Ok(())
@@ -1298,45 +1412,48 @@ impl ActiveRunner {
 
         let mut best = BAD_TIMING;
         let mut chosen: Option<(umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo, usize)> = None;
-        let try_candidates = |runner: &Self,
-                              slice: &[umzi_cuda::sys::cublaslt::CublasLtMatmulHeuristicResult],
-                              graph_replay: bool,
-                              best: &mut f32,
-                              chosen: &mut Option<(umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo, usize)>|
-         -> Result<()> {
-            for cand in slice {
-                if cand.state != CUBLAS_STATUS_SUCCESS || cand.workspace_size > runner.scratch_limit_bytes {
-                    continue;
+        let try_candidates =
+            |runner: &Self,
+             slice: &[umzi_cuda::sys::cublaslt::CublasLtMatmulHeuristicResult],
+             graph_replay: bool,
+             best: &mut f32,
+             chosen: &mut Option<(umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo, usize)>|
+             -> Result<()> {
+                for cand in slice {
+                    if cand.state != CUBLAS_STATUS_SUCCESS
+                        || cand.workspace_size > runner.scratch_limit_bytes
+                    {
+                        continue;
+                    }
+                    let algo = cand.algo;
+                    let ws = cand.workspace_size;
+                    let run = || {
+                        let st = plan.matmul_status_with_accum(
+                            blas,
+                            &algo,
+                            scratch_ptr,
+                            ws,
+                            out_ptr,
+                            in_ptr,
+                            weight_ptr,
+                            None,
+                            accumulate,
+                            stream_raw,
+                        )?;
+                        Ok(st == CUBLAS_STATUS_SUCCESS)
+                    };
+                    let elapsed = if graph_replay {
+                        runner.measure_replay(stream_raw, run)?
+                    } else {
+                        runner.measure_direct(stream_raw, run)?
+                    };
+                    if elapsed < *best {
+                        *best = elapsed;
+                        *chosen = Some((algo, ws));
+                    }
                 }
-                let algo = cand.algo;
-                let ws = cand.workspace_size;
-                let run = || {
-                    let st = plan.matmul_status_with_accum(
-                        blas,
-                        &algo,
-                        scratch_ptr,
-                        ws,
-                        out_ptr,
-                        in_ptr,
-                        weight_ptr,
-                        None,
-                        accumulate,
-                        stream_raw,
-                    )?;
-                    Ok(st == CUBLAS_STATUS_SUCCESS)
-                };
-                let elapsed = if graph_replay {
-                    runner.measure_replay(stream_raw, run)?
-                } else {
-                    runner.measure_direct(stream_raw, run)?
-                };
-                if elapsed < *best {
-                    *best = elapsed;
-                    *chosen = Some((algo, ws));
-                }
-            }
-            Ok(())
-        };
+                Ok(())
+            };
 
         if replay {
             try_candidates(self, &results, true, &mut best, &mut chosen)?;
@@ -1503,7 +1620,8 @@ impl ActiveRunner {
                 let mut best = BAD_TIMING;
                 let mut chosen: Option<(i32, i32, usize)> = None;
                 for cand in &results {
-                    if cand.status != CUDNN_STATUS_SUCCESS || cand.memory > self.scratch_limit_bytes {
+                    if cand.status != CUDNN_STATUS_SUCCESS || cand.memory > self.scratch_limit_bytes
+                    {
                         continue;
                     }
                     conv.set_math_type(cand.math_type)?;
@@ -1586,15 +1704,28 @@ impl ActiveRunner {
             }
             let op = self.ops[i];
             let next = self.ops[i + 1];
-            if op.kind != OpKind::Conv || op.x != 3 || op.y != 0 || op.weight[1] >= 0 || tensor_uses[op.out as usize] != 1 {
+            if op.kind != OpKind::Conv
+                || op.x != 3
+                || op.y != 0
+                || op.weight[1] >= 0
+                || tensor_uses[op.out as usize] != 1
+            {
                 continue;
             }
             let in_t = self.tensors[op.input[0] as usize];
             let conv_out = self.tensors[op.out as usize];
-            if in_t.c != 32 || conv_out.c != 32 || in_t.h != conv_out.h || in_t.w != conv_out.w || self.batch > 65535 {
+            if in_t.c != 32
+                || conv_out.c != 32
+                || in_t.h != conv_out.h
+                || in_t.w != conv_out.w
+                || self.batch > 65535
+            {
                 continue;
             }
-            if next.kind == OpKind::Silu && next.input[0] == op.out && distinct_storage(op.input[0], next.out) {
+            if next.kind == OpKind::Silu
+                && next.input[0] == op.out
+                && distinct_storage(op.input[0], next.out)
+            {
                 self.conv3x3_fused[i] = 1;
                 self.conv3x3_fused[i + 1] = 3;
             } else if next.kind == OpKind::Span
@@ -1609,12 +1740,20 @@ impl ActiveRunner {
         }
 
         self.add_bias = self.lookup(if self.fp16 { "bias16" } else { "bias" })?;
-        self.mean_project = self.lookup(if self.fp16 { "mean_project16" } else { "mean_project" })?;
+        self.mean_project = self.lookup(if self.fp16 {
+            "mean_project16"
+        } else {
+            "mean_project"
+        })?;
         if self.fp16 && self.variable_pool() {
             self.dynamic_mean_project = Some(self.lookup("mean_project16_dynamic")?);
         }
         if self.fuse_gate_pool {
-            let base = if self.fp16 { "gate_pool16_32" } else { "gate_pool32" };
+            let base = if self.fp16 {
+                "gate_pool16_32"
+            } else {
+                "gate_pool32"
+            };
             let name = if self.variable_pool() {
                 format!("{base}_dynamic")
             } else {
@@ -1671,7 +1810,8 @@ impl ActiveRunner {
                 if fused {
                     self.optimization_stats[STAT_FUSED_GATE_POOL_SITES] += 1;
                     if let Some(split_fn) = self.kernel_by_op[i - 1] {
-                        self.optimization_stats[STAT_SPLIT_GATE_REGISTERS] = func_num_regs(split_fn)?;
+                        self.optimization_stats[STAT_SPLIT_GATE_REGISTERS] =
+                            func_num_regs(split_fn)?;
                     }
                     if let Some(gp_fn) = self.gate_pool_kernel {
                         self.optimization_stats[STAT_FUSED_GATE_REGISTERS] = func_num_regs(gp_fn)?;
@@ -1726,8 +1866,12 @@ impl ActiveRunner {
             } else if op.kind == OpKind::Rms {
                 let mut name = if self.fp16 { "rms16_" } else { "rms" }.to_string();
                 if self.fused_norm(i) {
-                    if i == 0 || !matches!(self.ops[i - 1].kind, OpKind::LocalSkip | OpKind::GlobalSkip) {
-                        return Err(InferError::InvalidArgument("Invalid fused RMS operation".into()));
+                    if i == 0
+                        || !matches!(self.ops[i - 1].kind, OpKind::LocalSkip | OpKind::GlobalSkip)
+                    {
+                        return Err(InferError::InvalidArgument(
+                            "Invalid fused RMS operation".into(),
+                        ));
                     }
                     name = if self.ops[i - 1].kind == OpKind::LocalSkip {
                         "local_norm"
@@ -1748,7 +1892,11 @@ impl ActiveRunner {
                     2 * out.c / 3
                 };
                 let base = if op.kind == OpKind::Local {
-                    if self.fp16 { "local_gate16_" } else { "local_gate" }
+                    if self.fp16 {
+                        "local_gate16_"
+                    } else {
+                        "local_gate"
+                    }
                 } else if self.fp16 {
                     "inception16_"
                 } else {
@@ -1761,7 +1909,12 @@ impl ActiveRunner {
                 self.kernel_by_op[i] = Some(self.lookup(&name)?);
             } else {
                 let mut name = op_names[op.kind as usize].unwrap().to_string();
-                if self.fp16 && !matches!(op.kind, OpKind::Shuffle | OpKind::Concat | OpKind::ShuffleConcat) {
+                if self.fp16
+                    && !matches!(
+                        op.kind,
+                        OpKind::Shuffle | OpKind::Concat | OpKind::ShuffleConcat
+                    )
+                {
                     name.push_str("16");
                 }
                 if (op.kind == OpKind::MeanProject && self.variable_pool())
@@ -1809,7 +1962,13 @@ impl ActiveRunner {
             }
             let x = self.tensors[conv.input[0] as usize];
             let y = self.tensors[silu.out as usize];
-            if x.h != self.height || x.w != self.width || x.c != 32 || y.h != self.height || y.w != self.width || y.c != 32 {
+            if x.h != self.height
+                || x.w != self.width
+                || x.c != 32
+                || y.h != self.height
+                || y.w != self.width
+                || y.c != 32
+            {
                 continue;
             }
             let x_start = x.offset as usize;
@@ -1822,7 +1981,8 @@ impl ActiveRunner {
             self.silu_sites.push(i);
         }
         if self.silu_sites.is_empty() {
-            self.fusion_diagnostic = "Schedule has no compatible non-aliasing convolution/SiLU sites".into();
+            self.fusion_diagnostic =
+                "Schedule has no compatible non-aliasing convolution/SiLU sites".into();
             return;
         }
         match CudnnSiluPlan::initialize(
@@ -1903,7 +2063,8 @@ impl ActiveRunner {
             let mut pixels = o.pixels();
             let grid = ((total + THREADS - 1) / THREADS) as u32;
 
-            if matches!(op.kind, OpKind::LocalSkip | OpKind::GlobalSkip) && self.fused_norm(idx + 1) {
+            if matches!(op.kind, OpKind::LocalSkip | OpKind::GlobalSkip) && self.fused_norm(idx + 1)
+            {
                 let next = self.ops[idx + 1];
                 let per_block = if o.c == 32 { 16 } else { 8 };
                 let mut nw0 = self.weight_ptr(next.weight[0]);
@@ -1924,7 +2085,14 @@ impl ActiveRunner {
                     (&mut pixels as *mut i32).cast(),
                     (&mut pb as *mut i32).cast(),
                 ];
-                launch_kernel(k, target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                launch_kernel(
+                    k,
+                    target,
+                    (gx, 1, 1),
+                    (THREADS as u32, 1, 1),
+                    0,
+                    &mut params,
+                )?;
                 continue;
             }
 
@@ -1937,12 +2105,20 @@ impl ActiveRunner {
                         (&mut pixels as *mut i32).cast(),
                         (&mut total as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (grid, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Conv => {
                     if !self.matmuls[idx].is_empty() {
                         for m in &self.matmuls[idx] {
-                            let in_ptr = self.tensor_ptr(m.input_tensor as i32) + ((2 * op.y) as u64);
+                            let in_ptr =
+                                self.tensor_ptr(m.input_tensor as i32) + ((2 * op.y) as u64);
                             let wt_ptr = self.weight_ptr(op.weight[0]) + (m.weight_offset as u64);
                             let st = m.plan.matmul_status_with_accum(
                                 self.blas,
@@ -1980,7 +2156,11 @@ impl ActiveRunner {
                             launch_kernel(
                                 k,
                                 target,
-                                (((ow + 15) / 16) as u32, ((oh + 15) / 16) as u32, self.batch as u32),
+                                (
+                                    ((ow + 15) / 16) as u32,
+                                    ((oh + 15) / 16) as u32,
+                                    self.batch as u32,
+                                ),
                                 (THREADS as u32, 1, 1),
                                 0,
                                 &mut params,
@@ -2033,14 +2213,7 @@ impl ActiveRunner {
                     } else {
                         let key = self.conv_key_by_op[idx].unwrap();
                         let conv = &self.convolutions[&key];
-                        conv.forward(
-                            self.cudnn,
-                            a,
-                            w0,
-                            self.scratch.as_ptr(),
-                            conv.workspace,
-                            y,
-                        )?;
+                        conv.forward(self.cudnn, a, w0, self.scratch.as_ptr(), conv.workspace, y)?;
                         if w1 != 0 {
                             let mut oc = o.c;
                             let mut params: [*mut c_void; 4] = [
@@ -2049,7 +2222,14 @@ impl ActiveRunner {
                                 (&mut oc as *mut i32).cast(),
                                 (&mut total as *mut i32).cast(),
                             ];
-                            launch_kernel(self.add_bias, target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                            launch_kernel(
+                                self.add_bias,
+                                target,
+                                (grid, 1, 1),
+                                (THREADS as u32, 1, 1),
+                                0,
+                                &mut params,
+                            )?;
                         }
                     }
                 }
@@ -2065,7 +2245,14 @@ impl ActiveRunner {
                             (&mut w1 as *mut u64).cast(),
                             (&mut pb as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            (gx, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     }
                 }
                 OpKind::Local => {
@@ -2087,7 +2274,14 @@ impl ActiveRunner {
                                 (&mut ow as *mut i32).cast(),
                                 (&mut chunks as *mut i32).cast(),
                             ];
-                            launch_kernel(gp, target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                            launch_kernel(
+                                gp,
+                                target,
+                                (gx, 1, 1),
+                                (THREADS as u32, 1, 1),
+                                0,
+                                &mut params,
+                            )?;
                         } else {
                             let gx = ((pixels * self.batch) / GATE_POOL_CHUNK) as u32;
                             let mut params: [*mut c_void; 5] = [
@@ -2097,7 +2291,14 @@ impl ActiveRunner {
                                 (&mut w0 as *mut u64).cast(),
                                 (&mut w1 as *mut u64).cast(),
                             ];
-                            launch_kernel(gp, target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                            launch_kernel(
+                                gp,
+                                target,
+                                (gx, 1, 1),
+                                (THREADS as u32, 1, 1),
+                                0,
+                                &mut params,
+                            )?;
                         }
                     } else {
                         let mut pairs = total / 2;
@@ -2114,7 +2315,14 @@ impl ActiveRunner {
                                 (&mut ow as *mut i32).cast(),
                                 (&mut pairs as *mut i32).cast(),
                             ];
-                            launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                            launch_kernel(
+                                kernel.unwrap(),
+                                target,
+                                (gx, 1, 1),
+                                (THREADS as u32, 1, 1),
+                                0,
+                                &mut params,
+                            )?;
                         } else {
                             let mut params: [*mut c_void; 5] = [
                                 (&mut y as *mut u64).cast(),
@@ -2123,12 +2331,23 @@ impl ActiveRunner {
                                 (&mut w1 as *mut u64).cast(),
                                 (&mut pairs as *mut i32).cast(),
                             ];
-                            launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                            launch_kernel(
+                                kernel.unwrap(),
+                                target,
+                                (gx, 1, 1),
+                                (THREADS as u32, 1, 1),
+                                0,
+                                &mut params,
+                            )?;
                         }
                     }
                 }
                 OpKind::MeanProject => {
-                    let mut chunk = if self.pool_fused[idx] { GATE_POOL_CHUNK } else { 256 };
+                    let mut chunk = if self.pool_fused[idx] {
+                        GATE_POOL_CHUNK
+                    } else {
+                        256
+                    };
                     let mut chunks = (in_t.pixels() + chunk - 1) / chunk;
                     let mut sc = self.scratch.as_ptr();
                     let mut in_px = in_t.pixels();
@@ -2148,7 +2367,14 @@ impl ActiveRunner {
                             (&mut oc as *mut i32).cast(),
                             (&mut chunks as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, (gx, gy, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            (gx, gy, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     }
                     if let Some(dmp) = self.dynamic_mean_project {
                         let mut params: [*mut c_void; 8] = [
@@ -2161,7 +2387,14 @@ impl ActiveRunner {
                             (&mut chunks as *mut i32).cast(),
                             (&mut chunk as *mut i32).cast(),
                         ];
-                        launch_kernel(dmp, target, (self.batch as u32, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            dmp,
+                            target,
+                            (self.batch as u32, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     } else {
                         let mut params: [*mut c_void; 7] = [
                             (&mut y as *mut u64).cast(),
@@ -2172,7 +2405,14 @@ impl ActiveRunner {
                             (&mut oc as *mut i32).cast(),
                             (&mut chunks as *mut i32).cast(),
                         ];
-                        launch_kernel(self.mean_project, target, (self.batch as u32, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            self.mean_project,
+                            target,
+                            (self.batch as u32, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     }
                 }
                 OpKind::LocalSkip => {
@@ -2189,7 +2429,14 @@ impl ActiveRunner {
                         (&mut oc2 as *mut i32).cast(),
                         (&mut pairs as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (gx, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Inception => {
                     let mut inplace = i32::from(self.inplace_inception[idx]);
@@ -2208,7 +2455,14 @@ impl ActiveRunner {
                             (&mut inplace as *mut i32).cast(),
                             (&mut pairs as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            (gx, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     } else {
                         let mut params: [*mut c_void; 6] = [
                             (&mut y as *mut u64).cast(),
@@ -2218,7 +2472,14 @@ impl ActiveRunner {
                             (&mut inplace as *mut i32).cast(),
                             (&mut pairs as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            (gx, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     }
                 }
                 OpKind::GlobalSkip => {
@@ -2233,7 +2494,14 @@ impl ActiveRunner {
                         (&mut oc2 as *mut i32).cast(),
                         (&mut pairs as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (gx, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Shuffle => {
                     let mut oh = o.h;
@@ -2249,7 +2517,14 @@ impl ActiveRunner {
                         (&mut opx as *mut i32).cast(),
                         (&mut total as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (grid, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Concat => {
                     let mut ca = in_t.c / 8;
@@ -2272,7 +2547,14 @@ impl ActiveRunner {
                         (&mut co8 as *mut i32).cast(),
                         (&mut t8 as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (gx, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Silu => {
                     let mut pairs = total / 2;
@@ -2282,7 +2564,14 @@ impl ActiveRunner {
                         (&mut a as *mut u64).cast(),
                         (&mut pairs as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (gx, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Span => {
                     let mut pairs = total / 2;
@@ -2293,7 +2582,14 @@ impl ActiveRunner {
                         (&mut b as *mut u64).cast(),
                         (&mut pairs as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (gx, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Depthwise => {
                     let mut inc = in_t.c;
@@ -2306,7 +2602,14 @@ impl ActiveRunner {
                             (&mut inc as *mut i32).cast(),
                             (&mut total as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            (grid, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     } else {
                         let mut oh = o.h;
                         let mut ow = o.w;
@@ -2320,7 +2623,14 @@ impl ActiveRunner {
                             (&mut ow as *mut i32).cast(),
                             (&mut total as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            (grid, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     }
                 }
                 OpKind::Attention => {
@@ -2332,7 +2642,14 @@ impl ActiveRunner {
                             (&mut w0 as *mut u64).cast(),
                             (&mut pixels as *mut i32).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, ((self.batch * 16) as u32, 1, 1), (THREADS as u32, 1, 1), 0, &mut params1)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            ((self.batch * 16) as u32, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params1,
+                        )?;
                         let mut params2: [*mut c_void; 4] = [
                             (&mut y as *mut u64).cast(),
                             (&mut a as *mut u64).cast(),
@@ -2353,13 +2670,25 @@ impl ActiveRunner {
                             (&mut a as *mut u64).cast(),
                             (&mut w0 as *mut u64).cast(),
                         ];
-                        launch_kernel(kernel.unwrap(), target, ((self.batch * 16) as u32, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            ((self.batch * 16) as u32, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     } else if pixels == 64 {
-                        let mut params: [*mut c_void; 2] = [
-                            (&mut y as *mut u64).cast(),
-                            (&mut a as *mut u64).cast(),
-                        ];
-                        launch_kernel(kernel.unwrap(), target, ((self.batch * 16) as u32, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                        let mut params: [*mut c_void; 2] =
+                            [(&mut y as *mut u64).cast(), (&mut a as *mut u64).cast()];
+                        launch_kernel(
+                            kernel.unwrap(),
+                            target,
+                            ((self.batch * 16) as u32, 1, 1),
+                            (THREADS as u32, 1, 1),
+                            0,
+                            &mut params,
+                        )?;
                     } else {
                         let mut params: [*mut c_void; 3] = [
                             (&mut y as *mut u64).cast(),
@@ -2385,7 +2714,14 @@ impl ActiveRunner {
                         (&mut inc as *mut i32).cast(),
                         (&mut total as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (grid, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Add => {
                     let mut params: [*mut c_void; 4] = [
@@ -2394,7 +2730,14 @@ impl ActiveRunner {
                         (&mut b as *mut u64).cast(),
                         (&mut total as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (grid, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::Rgb => {
                     let mut gamma = if self.fp16 { w1 } else { w0 };
@@ -2406,7 +2749,14 @@ impl ActiveRunner {
                         (&mut pixels as *mut i32).cast(),
                         (&mut total as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (grid, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (grid, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
                 OpKind::ShuffleConcat => {
                     let mut pairs = total / 2;
@@ -2423,7 +2773,14 @@ impl ActiveRunner {
                         (&mut oc2 as *mut i32).cast(),
                         (&mut pairs as *mut i32).cast(),
                     ];
-                    launch_kernel(kernel.unwrap(), target, (gx, 1, 1), (THREADS as u32, 1, 1), 0, &mut params)?;
+                    launch_kernel(
+                        kernel.unwrap(),
+                        target,
+                        (gx, 1, 1),
+                        (THREADS as u32, 1, 1),
+                        0,
+                        &mut params,
+                    )?;
                 }
             }
         }
@@ -2476,7 +2833,8 @@ impl ActiveRunner {
                 };
                 let row_start = (plane * src_h + row) * src_w * elem;
                 let row_bytes = src_w * elem;
-                dst[dst_off..dst_off + row_bytes].copy_from_slice(&src_bytes[row_start..row_start + row_bytes]);
+                dst[dst_off..dst_off + row_bytes]
+                    .copy_from_slice(&src_bytes[row_start..row_start + row_bytes]);
                 for x in src_w..dst_w {
                     let col = if dst_w - src_w < src_w {
                         2 * src_w - 2 - x
@@ -2497,13 +2855,22 @@ impl ActiveRunner {
             exec.launch(target)?;
         } else {
             let api = CudaRuntime::cudnn()?;
-            check_cudnn(unsafe { (api.set_stream)(self.cudnn, target) }, "cudnnSetStream")?;
+            check_cudnn(
+                unsafe { (api.set_stream)(self.cudnn, target) },
+                "cudnnSetStream",
+            )?;
             self.forward(target)?;
         }
         Ok(())
     }
 
-    fn run_host(&mut self, device: i32, shape: GateShape, pixels: &[u8], restored: &mut [u8]) -> Result<()> {
+    fn run_host(
+        &mut self,
+        device: i32,
+        shape: GateShape,
+        pixels: &[u8],
+        restored: &mut [u8],
+    ) -> Result<()> {
         self.ensure_host_staging()?;
         self.ensure_device_staging(device)?;
         let total = (self.batch as usize) * self.io_bytes;
@@ -2551,7 +2918,8 @@ impl ActiveRunner {
                 for y in 0..(shape.h as usize) {
                     let s_off = (plane * (self.height as usize) + y) * (self.width as usize) * elem;
                     let row_bytes = (shape.w as usize) * elem;
-                    restored[dst_off..dst_off + row_bytes].copy_from_slice(&src[s_off..s_off + row_bytes]);
+                    restored[dst_off..dst_off + row_bytes]
+                        .copy_from_slice(&src[s_off..s_off + row_bytes]);
                     dst_off += row_bytes;
                 }
             }
@@ -2641,8 +3009,15 @@ impl ActiveRunner {
     fn buffer_sizes(&self) -> [u64; 4] {
         let in_ptr = self.addresses.first().copied().unwrap_or(0);
         let out_ptr = self.addresses.last().copied().unwrap_or(0);
-        let io = (if in_ptr != 0 { (self.io_bytes as u64) * (self.batch as u64) } else { 0 })
-            + (if out_ptr != 0 { (self.io_bytes as u64) * (self.batch as u64) } else { 0 });
+        let io = (if in_ptr != 0 {
+            (self.io_bytes as u64) * (self.batch as u64)
+        } else {
+            0
+        }) + (if out_ptr != 0 {
+            (self.io_bytes as u64) * (self.batch as u64)
+        } else {
+            0
+        });
         [
             self.weight_bytes as u64,
             self.arena_bytes as u64,
@@ -2696,8 +3071,15 @@ impl Gaterv3Session {
                 "Unsupported GateRV3 session precision".into(),
             ));
         }
-        let mut flags = (if options.enable_cuda_graph { GT_CREATE_GRAPH } else { 0 })
-            | (if options.precision == Precision::Fp16 { GT_CREATE_FP16 } else { 0 });
+        let mut flags = (if options.enable_cuda_graph {
+            GT_CREATE_GRAPH
+        } else {
+            0
+        }) | (if options.precision == Precision::Fp16 {
+            GT_CREATE_FP16
+        } else {
+            0
+        });
         let mut workspace_limit = DEFAULT_WORKSPACE_BYTES;
         let mut seen = 0u32;
         let mut seen_workspace = false;
@@ -2734,7 +3116,10 @@ impl Gaterv3Session {
         let _scope = primary.scope()?;
         let (cubins, ptx) = kernel_images(ModelFamily::GateRV3);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let cache = options.cache_dir.clone().filter(|p| !p.as_os_str().is_empty());
+        let cache = options
+            .cache_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty());
         let build = if cache.is_some() {
             let mut hasher = Sha256::new();
             hasher.update(package.schema.to_le_bytes());
@@ -2802,7 +3187,11 @@ impl Gaterv3Session {
                 "GateRV3 input requires RGB NCHW".into(),
             ));
         }
-        GateShape::checked_dims(shape.dimensions[0], shape.dimensions[2], shape.dimensions[3])
+        GateShape::checked_dims(
+            shape.dimensions[0],
+            shape.dimensions[2],
+            shape.dimensions[3],
+        )
     }
 
     fn bytes_for(&self, shape: GateShape) -> Result<u64> {
@@ -2932,20 +3321,21 @@ impl KernelSession for Gaterv3Session {
         }
         let _scope = self.shared.primary.scope()?;
         let vram = device_vram_info(self.shared.primary.device)?;
-        let buffer_bytes = if let Some(active) = self.active.as_ref().filter(|_| self.matches(padded)) {
-            active.buffer_sizes()
-        } else {
-            [
-                self.shared.model.weight_bytes as u64,
-                self.shared.model.resolve(padded)?.arena_bytes as u64,
-                self.shared.workspace_limit as u64,
-                if (self.shared.flags & GT_CREATE_GRAPH) != 0 {
-                    concrete.rgb_bytes(self.fp16()) * 2
-                } else {
-                    0
-                },
-            ]
-        };
+        let buffer_bytes =
+            if let Some(active) = self.active.as_ref().filter(|_| self.matches(padded)) {
+                active.buffer_sizes()
+            } else {
+                [
+                    self.shared.model.weight_bytes as u64,
+                    self.shared.model.resolve(padded)?.arena_bytes as u64,
+                    self.shared.workspace_limit as u64,
+                    if (self.shared.flags & GT_CREATE_GRAPH) != 0 {
+                        concrete.rgb_bytes(self.fp16()) * 2
+                    } else {
+                        0
+                    },
+                ]
+            };
         Ok(MemoryInfo {
             buffer_bytes,
             device_free: vram.free_bytes as u64,

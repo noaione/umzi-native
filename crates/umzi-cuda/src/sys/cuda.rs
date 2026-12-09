@@ -43,7 +43,8 @@ pub struct CudaDriverApi {
     pub cu_device_get: unsafe extern "system" fn(*mut CUdevice, c_int) -> CUresult,
     pub cu_device_get_attribute: unsafe extern "system" fn(*mut c_int, c_int, CUdevice) -> CUresult,
     pub cu_device_get_uuid: unsafe extern "system" fn(*mut CUuuid, CUdevice) -> CUresult,
-    pub cu_device_primary_ctx_retain: unsafe extern "system" fn(*mut CUcontext, CUdevice) -> CUresult,
+    pub cu_device_primary_ctx_retain:
+        unsafe extern "system" fn(*mut CUcontext, CUdevice) -> CUresult,
     pub cu_device_primary_ctx_release: unsafe extern "system" fn(CUdevice) -> CUresult,
     pub cu_ctx_get_current: unsafe extern "system" fn(*mut CUcontext) -> CUresult,
     pub cu_ctx_push_current: unsafe extern "system" fn(CUcontext) -> CUresult,
@@ -70,8 +71,7 @@ pub struct CudaDriverApi {
     pub cu_module_unload: unsafe extern "system" fn(CUmodule) -> CUresult,
     pub cu_module_get_function:
         unsafe extern "system" fn(*mut CUfunction, CUmodule, *const c_char) -> CUresult,
-    pub cu_func_get_attribute:
-        unsafe extern "system" fn(*mut c_int, c_int, CUfunction) -> CUresult,
+    pub cu_func_get_attribute: unsafe extern "system" fn(*mut c_int, c_int, CUfunction) -> CUresult,
     pub cu_func_set_attribute: unsafe extern "system" fn(CUfunction, c_int, c_int) -> CUresult,
     pub cu_launch_kernel: unsafe extern "system" fn(
         CUfunction,
@@ -98,8 +98,7 @@ pub struct CudaDriverApi {
     pub cu_event_record: unsafe extern "system" fn(CUevent, CUstream) -> CUresult,
     pub cu_event_synchronize: unsafe extern "system" fn(CUevent) -> CUresult,
     pub cu_event_elapsed_time: unsafe extern "system" fn(*mut f32, CUevent, CUevent) -> CUresult,
-    pub cu_graph_instantiate:
-        unsafe extern "system" fn(*mut CUgraphExec, CUgraph, u64) -> CUresult,
+    pub cu_graph_instantiate: unsafe extern "system" fn(*mut CUgraphExec, CUgraph, u64) -> CUresult,
     pub cu_graph_upload: unsafe extern "system" fn(CUgraphExec, CUstream) -> CUresult,
     pub cu_graph_launch: unsafe extern "system" fn(CUgraphExec, CUstream) -> CUresult,
     pub cu_graph_exec_destroy: unsafe extern "system" fn(CUgraphExec) -> CUresult,

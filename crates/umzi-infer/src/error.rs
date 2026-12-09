@@ -28,9 +28,9 @@ pub enum InferError {
 impl From<CudaError> for InferError {
     fn from(err: CudaError) -> Self {
         match err {
-            CudaError::OutOfMemory { operation } => {
-                Self::OutOfMemory(format!("{operation}: out of memory; try a smaller tile or batch"))
-            }
+            CudaError::OutOfMemory { operation } => Self::OutOfMemory(format!(
+                "{operation}: out of memory; try a smaller tile or batch"
+            )),
             other => Self::Cuda(other),
         }
     }

@@ -12,7 +12,10 @@ use crate::error::Result;
 use crate::kernel::KernelSession;
 use crate::session::SessionOptions;
 
-pub fn open_kernel(package: &ModelPackage, options: &SessionOptions) -> Result<Box<dyn KernelSession>> {
+pub fn open_kernel(
+    package: &ModelPackage,
+    options: &SessionOptions,
+) -> Result<Box<dyn KernelSession>> {
     match package.family {
         ModelFamily::SMoSR => Ok(Box::new(smosr::SmosrSession::open(package, options)?)),
         ModelFamily::FiGSR => Ok(Box::new(figsr::FigsrSession::open(package, options)?)),

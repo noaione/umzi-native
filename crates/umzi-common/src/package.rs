@@ -79,7 +79,12 @@ impl ModelPackage {
         let schema = reader.read_u32()?;
         let count = reader.read_u32()?;
         let declared_size = reader.read_u64()?;
-        if raw_family == 0 || schema == 0 || count == 0 || count > MAX_SECTIONS || declared_size != size {
+        if raw_family == 0
+            || schema == 0
+            || count == 0
+            || count > MAX_SECTIONS
+            || declared_size != size
+        {
             return Err(CommonError::InvalidFormat(
                 "Invalid Umzi model package header".into(),
             ));

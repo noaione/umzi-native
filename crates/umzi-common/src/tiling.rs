@@ -106,11 +106,7 @@ pub const fn tile_origin(
             * (even_scale as i64)) as i32;
     }
     if flush_edges && index == count - 1 {
-        if length > core {
-            length - core
-        } else {
-            0
-        }
+        if length > core { length - core } else { 0 }
     } else {
         index * step
     }
@@ -138,7 +134,8 @@ pub fn even_tile_size(
     align: bool,
 ) -> i32 {
     let covered = i64::from(length) + i64::from(count - 1) * i64::from(overlap);
-    let needed = i64::from(minimum).max((covered + i64::from(count) - 1) / i64::from(count) + 2 * i64::from(context));
+    let needed = i64::from(minimum)
+        .max((covered + i64::from(count) - 1) / i64::from(count) + 2 * i64::from(context));
     if !align {
         return needed as i32;
     }
@@ -205,11 +202,15 @@ where
                 "Tile is smaller than the model's minimum spatial size".into(),
             ));
         }
-        let minimum = constraints.minimum.max(tile.min(constraints.fixed_spatial_through));
+        let minimum = constraints
+            .minimum
+            .max(tile.min(constraints.fixed_spatial_through));
         let useful = (rows as u64) * (columns as u64);
         let n = useful.min(batch as u64) as u32;
-        let tile_h = even_tile_size(height, rows, overlap, context, minimum, tile, align_even) as u32;
-        let tile_w = even_tile_size(width, columns, overlap, context, minimum, tile, align_even) as u32;
+        let tile_h =
+            even_tile_size(height, rows, overlap, context, minimum, tile, align_even) as u32;
+        let tile_w =
+            even_tile_size(width, columns, overlap, context, minimum, tile, align_even) as u32;
         let mut shape = Shape::nchw(n, channels, tile_h, tile_w);
         let mut groups = vec![TileGroup {
             row: 0,
@@ -275,7 +276,11 @@ where
     let bucket = 16.max(constraints.alignment);
     let tolerance = 64.min(tile / 8);
     let may_absorb = |length: i32, count: i32| -> i32 {
-        i32::from(count > 1 && i64::from(length) - (i64::from(count - 2) * i64::from(step) + i64::from(core)) <= i64::from(tolerance))
+        i32::from(
+            count > 1
+                && i64::from(length) - (i64::from(count - 2) * i64::from(step) + i64::from(core))
+                    <= i64::from(tolerance),
+        )
     };
     #[derive(Clone, Copy)]
     struct Span {
@@ -284,20 +289,40 @@ where
         tile: i64,
     }
     let spans = |length: i32, count: i32| -> [Span; 2] {
-        let needed = i64::from(length) - i64::from(count - 1) * i64::from(step) + 2 * i64::from(context);
-        let mut tail = align_tile(needed.max(i64::from(constraints.minimum)), i64::from(bucket));
+        let needed =
+            i64::from(length) - i64::from(count - 1) * i64::from(step) + 2 * i64::from(context);
+        let mut tail = align_tile(
+            needed.max(i64::from(constraints.minimum)),
+            i64::from(bucket),
+        );
         if needed <= i64::from(tile) {
             tail = tail.min(i64::from(tile));
         }
         if tail == i64::from(tile) {
             [
-                Span { first: 0, count, tile: i64::from(tile) },
-                Span { first: 0, count: 0, tile: 0 },
+                Span {
+                    first: 0,
+                    count,
+                    tile: i64::from(tile),
+                },
+                Span {
+                    first: 0,
+                    count: 0,
+                    tile: 0,
+                },
             ]
         } else {
             [
-                Span { first: 0, count: count - 1, tile: i64::from(tile) },
-                Span { first: count - 1, count: 1, tile: tail },
+                Span {
+                    first: 0,
+                    count: count - 1,
+                    tile: i64::from(tile),
+                },
+                Span {
+                    first: count - 1,
+                    count: 1,
+                    tile: tail,
+                },
             ]
         }
     };

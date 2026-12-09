@@ -7,10 +7,14 @@ use std::time::Instant;
 use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_common::binary::BinaryReader;
 use umzi_common::model::{Dtype, IoDesc, TensorDesc};
-use umzi_common::{Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints};
+use umzi_common::{
+    Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints,
+};
 use umzi_cuda::kernels::kernel_images;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUstream};
-use umzi_cuda::sys::cudnn::{CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC};
+use umzi_cuda::sys::cudnn::{
+    CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC,
+};
 use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
     CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream,
@@ -269,10 +273,8 @@ impl Network {
         filter_bytes: usize,
         f: &mut Filter,
     ) {
-        let elems = (f.cout as usize)
-            * ((f.cin / f.groups) as usize)
-            * (f.kh as usize)
-            * (f.kw as usize);
+        let elems =
+            (f.cout as usize) * ((f.cin / f.groups) as usize) * (f.kh as usize) * (f.kw as usize);
         f.weight = Self::pack_count(bytes, parameters, filter_bytes, elems, true);
         f.bias = Self::pack_count(bytes, parameters, filter_bytes, f.cout as usize, false);
     }
@@ -285,9 +287,27 @@ impl Network {
         Self::pack_filter(&mut bytes, &mut parameters, filter_bytes, &mut head);
         let mut blocks = vec![Block::default(); 2 * GROUP_BLOCKS];
         for b in &mut blocks {
-            b.norm = Self::pack_count(&mut bytes, &mut parameters, filter_bytes, (2 * FEATURES + 2) as usize, false);
-            b.spectral_norm = Self::pack_count(&mut bytes, &mut parameters, filter_bytes, (2 * 2 * FOURIER + 2) as usize, false);
-            b.inverse_norm = Self::pack_count(&mut bytes, &mut parameters, filter_bytes, (2 * FOURIER + 2) as usize, false);
+            b.norm = Self::pack_count(
+                &mut bytes,
+                &mut parameters,
+                filter_bytes,
+                (2 * FEATURES + 2) as usize,
+                false,
+            );
+            b.spectral_norm = Self::pack_count(
+                &mut bytes,
+                &mut parameters,
+                filter_bytes,
+                (2 * 2 * FOURIER + 2) as usize,
+                false,
+            );
+            b.inverse_norm = Self::pack_count(
+                &mut bytes,
+                &mut parameters,
+                filter_bytes,
+                (2 * FOURIER + 2) as usize,
+                false,
+            );
             Self::pack_filter(&mut bytes, &mut parameters, filter_bytes, &mut b.expand);
             Self::pack_filter(&mut bytes, &mut parameters, filter_bytes, &mut b.fpe);
             Self::pack_filter(&mut bytes, &mut parameters, filter_bytes, &mut b.fdc);
@@ -326,7 +346,11 @@ impl Network {
                 continue;
             }
             for j in 0..param.count {
-                let val = f32::from_le_bytes(weights[src_off + j * 4..src_off + j * 4 + 4].try_into().unwrap());
+                let val = f32::from_le_bytes(
+                    weights[src_off + j * 4..src_off + j * 4 + 4]
+                        .try_into()
+                        .unwrap(),
+                );
                 let half = float_to_half(val);
                 if (half & 0x7fff) >= 0x7c00 {
                     return Err(InferError::InvalidArgument(
@@ -498,7 +522,8 @@ impl FigsrSession {
             fp32_nchw = false;
         }
         if (fp16 || fp32) && fp16_expand_accumulation {
-            warnings.push("Disabled FiGSR fp16_expand_accumulation: requires mixed precision".into());
+            warnings
+                .push("Disabled FiGSR fp16_expand_accumulation: requires mixed precision".into());
             fp16_expand_accumulation = false;
         }
         if (fp16 || fp32) && fuse_row_gate {
@@ -506,11 +531,16 @@ impl FigsrSession {
             fuse_row_gate = false;
         }
         if fp32 && fuse_expand_gate {
-            warnings.push("Disabled FiGSR fuse_expand_gate: requires mixed or FP16 precision".into());
+            warnings
+                .push("Disabled FiGSR fuse_expand_gate: requires mixed or FP16 precision".into());
             fuse_expand_gate = false;
         }
 
-        let net = if fp32 { source_net.clone() } else { Network::new(2) };
+        let net = if fp32 {
+            source_net.clone()
+        } else {
+            Network::new(2)
+        };
 
         let primary = PrimaryContext::retain(options.device_id)?;
         let _scope = primary.scope()?;
@@ -679,8 +709,11 @@ impl FigsrSession {
         }
         let bytes = self.rgb_bytes(self.shape);
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let needed = (if self.stage_out.is_empty() { out_bytes } else { 0 })
-            + (if self.stage_in.is_empty() { bytes } else { 0 });
+        let needed = (if self.stage_out.is_empty() {
+            out_bytes
+        } else {
+            0
+        }) + (if self.stage_in.is_empty() { bytes } else { 0 });
         let ctx = self.shared.primary.context;
         let dev = self.shared.primary.device;
         require_device_memory(needed, "FiGSR staging buffers", dev)?;
@@ -781,10 +814,14 @@ impl FigsrSession {
         }
         if allow_cache
             && self.tune_convolutions
-            && let Some(choice) = self.plan_cache.json_plans.get(&Self::cache_shape_key(shape, filter))
+            && let Some(choice) = self
+                .plan_cache
+                .json_plans
+                .get(&Self::cache_shape_key(shape, filter))
             && choice.math == SAVED_PLAN_MARKER
             && (choice.workspace as usize) <= limit
-            && let Some((plan, workspace)) = finalize_cudnn_plan_json(self.cudnn_raw(), &choice.json, limit)
+            && let Some((plan, workspace)) =
+                finalize_cudnn_plan_json(self.cudnn_raw(), &choice.json, limit)
             && workspace == choice.workspace as usize
         {
             self.conv_bytes = self.conv_bytes.max(workspace);
@@ -831,7 +868,11 @@ impl FigsrSession {
                 filter.kh,
                 filter.kw,
                 filter.groups,
-                if self.fp32 { CUDNN_DATA_FLOAT } else { CUDNN_DATA_HALF },
+                if self.fp32 {
+                    CUDNN_DATA_FLOAT
+                } else {
+                    CUDNN_DATA_HALF
+                },
                 half_compute,
                 layout,
                 false,
@@ -863,11 +904,18 @@ impl FigsrSession {
         )))
     }
 
-    fn conv(&mut self, out: CUdeviceptr, input: CUdeviceptr, filter: Filter, grid: FigsrShape) -> Result<()> {
+    fn conv(
+        &mut self,
+        out: CUdeviceptr,
+        input: CUdeviceptr,
+        filter: Filter,
+        grid: FigsrShape,
+    ) -> Result<()> {
         let weight_ptr = self.shared.weights.as_ptr() + filter.weight as u64;
         let binding = [input, weight_ptr, out];
         if !self.variants.contains_key(&binding) {
-            let variant = bind_conv_variant(input, weight_ptr, out, self.conv_workspace.as_ptr(), 0)?;
+            let variant =
+                bind_conv_variant(input, weight_ptr, out, self.conv_workspace.as_ptr(), 0)?;
             self.variants.insert(binding, variant);
         }
         let plan_raw = self.plans[&Self::plan_key(grid, filter)].plan.raw();
@@ -915,9 +963,13 @@ impl FigsrSession {
             self.plans.remove(&key);
             self.prepare_conv(padded, filter, cap, false)?;
             if self.conv_bytes > self.conv_workspace.len()
-                && !self.conv_workspace.ensure_scratch(self.stream.raw(), self.conv_bytes)?
+                && !self
+                    .conv_workspace
+                    .ensure_scratch(self.stream.raw(), self.conv_bytes)?
             {
-                return Err(InferError::OutOfMemory("FiGSR cuDNN workspace: CUDA out of memory".into()));
+                return Err(InferError::OutOfMemory(
+                    "FiGSR cuDNN workspace: CUDA out of memory".into(),
+                ));
             }
         }
 
@@ -931,9 +983,10 @@ impl FigsrSession {
             .candidates_matching(cudnn_raw, self.conv_bytes, 0, |_, _| true, true)?;
 
         if candidates.len() >= 2 {
-            let timing = self.tuning_events.as_ref().ok_or_else(|| {
-                InferError::InvalidArgument("Missing FiGSR timing events".into())
-            })?;
+            let timing = self
+                .tuning_events
+                .as_ref()
+                .ok_or_else(|| InferError::InvalidArgument("Missing FiGSR timing events".into()))?;
             let control = {
                 let active = &self.plans[&key];
                 self.timed_candidates += 1;
@@ -1001,7 +1054,13 @@ impl FigsrSession {
         Ok(())
     }
 
-    fn launch(&self, target: CUstream, kernel: KernelFn, count: i32, params: &mut [*mut c_void]) -> Result<()> {
+    fn launch(
+        &self,
+        target: CUstream,
+        kernel: KernelFn,
+        count: i32,
+        params: &mut [*mut c_void],
+    ) -> Result<()> {
         let threads = 256u32;
         let blocks = (count as u32).div_ceil(threads);
         launch_kernel(
@@ -1017,7 +1076,10 @@ impl FigsrSession {
 
     fn bind_stream(&self, target: CUstream) -> Result<()> {
         let api = CudaRuntime::cudnn()?;
-        check_cudnn(unsafe { (api.set_stream)(self.cudnn_raw(), target) }, "cudnnSetStream")?;
+        check_cudnn(
+            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
+            "cudnnSetStream",
+        )?;
         if let Some(plans) = &self.fft_plans {
             for p in plans {
                 p.set_stream(target)?;
@@ -1072,7 +1134,12 @@ impl FigsrSession {
         )?;
 
         // Head conv + bias
-        self.conv(b[Buffer::State as usize], b[Buffer::Spectral as usize], self.net.head, spatial)?;
+        self.conv(
+            b[Buffer::State as usize],
+            b[Buffer::Spectral as usize],
+            self.net.head,
+            spatial,
+        )?;
         let mut head_count = pixels * self.net.head.cout;
         let mut b_state = b[Buffer::State as usize];
         let mut head_bias = w_base + self.net.head.bias as u64;
@@ -1095,7 +1162,12 @@ impl FigsrSession {
         )?;
 
         let saved_bytes = (pixels as usize) * (FEATURES as usize) * self.element_bytes();
-        memcpy_d_to_d_async(b[Buffer::Stem as usize], b[Buffer::State as usize], saved_bytes, target)?;
+        memcpy_d_to_d_async(
+            b[Buffer::Stem as usize],
+            b[Buffer::State as usize],
+            saved_bytes,
+            target,
+        )?;
 
         // Initial RMS norm
         let mut b_norm = b[Buffer::Normalized as usize];
@@ -1344,7 +1416,10 @@ impl FigsrSession {
             }
 
             let mut offset = HIDDEN - 3 * FOURIER;
-            for (kind_idx, filter) in [block.square, block.row, block.column].into_iter().enumerate() {
+            for (kind_idx, filter) in [block.square, block.row, block.column]
+                .into_iter()
+                .enumerate()
+            {
                 let mut count = pixels * FOURIER;
                 if self.fp32_nchw {
                     self.launch(
@@ -1499,12 +1574,22 @@ impl FigsrSession {
             }
 
             if i + 1 == GROUP_BLOCKS {
-                memcpy_d_to_d_async(b[Buffer::Middle as usize], b[Buffer::State as usize], saved_bytes, target)?;
+                memcpy_d_to_d_async(
+                    b[Buffer::Middle as usize],
+                    b[Buffer::State as usize],
+                    saved_bytes,
+                    target,
+                )?;
             }
         }
 
         // Tail
-        self.conv(b[Buffer::Normalized as usize], b[Buffer::State as usize], self.net.end, spatial)?;
+        self.conv(
+            b[Buffer::Normalized as usize],
+            b[Buffer::State as usize],
+            self.net.end,
+            spatial,
+        )?;
         let mut end_count = pixels * self.net.end.cout;
         let mut end_bias = w_base + self.net.end.bias as u64;
         let mut end_cout = self.net.end.cout;
@@ -1556,7 +1641,12 @@ impl FigsrSession {
             )?;
         }
 
-        self.conv(b[Buffer::State as usize], b[Buffer::Expanded as usize], self.net.combine, spatial)?;
+        self.conv(
+            b[Buffer::State as usize],
+            b[Buffer::Expanded as usize],
+            self.net.combine,
+            spatial,
+        )?;
         let mut comb_count = pixels * self.net.combine.cout;
         let mut comb_bias = w_base + self.net.combine.bias as u64;
         let mut comb_cout = self.net.combine.cout;
@@ -1580,7 +1670,8 @@ impl FigsrSession {
         self.conv(b_norm, b_state, self.net.tail, spatial)?;
         let mut out_ptr = output;
         let mut tail_bias = w_base + self.net.tail.bias as u64;
-        let mut shuffle_count = (self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize)) as i32;
+        let mut shuffle_count =
+            (self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize)) as i32;
         self.launch(
             target,
             KernelFn::Shuffle,
@@ -1604,7 +1695,8 @@ impl FigsrSession {
 
     fn load_plan_cache(&mut self, requested: FigsrShape) {
         if !self.cache_environment_error.is_empty() {
-            self.plan_cache.unavailable(self.cache_environment_error.clone());
+            self.plan_cache
+                .unavailable(self.cache_environment_error.clone());
             return;
         }
         let Some(dir) = &self.cache_dir else {
@@ -1690,13 +1782,26 @@ impl FigsrSession {
         self.prepare_conv(freq, body.fdc, cap, true)?;
 
         if self.conv_bytes > 0 {
-            self.conv_workspace = DeviceBuffer::alloc(ctx, dev, self.conv_bytes, "FiGSR cuDNN workspace")?;
+            self.conv_workspace =
+                DeviceBuffer::alloc(ctx, dev, self.conv_bytes, "FiGSR cuDNN workspace")?;
         }
         if self.tune_convolutions {
             if !self.fuse_expand_gate {
-                self.tune_conv(padded, body.expand, Buffer::Normalized, Buffer::Expanded, cap)?;
+                self.tune_conv(
+                    padded,
+                    body.expand,
+                    Buffer::Normalized,
+                    Buffer::Expanded,
+                    cap,
+                )?;
             }
-            self.tune_conv(padded, body.project, Buffer::Values, Buffer::Normalized, cap)?;
+            self.tune_conv(
+                padded,
+                body.project,
+                Buffer::Values,
+                Buffer::Normalized,
+                cap,
+            )?;
             for (is_row, filter) in [(false, body.square), (true, body.row), (false, body.column)] {
                 if !self.fuse_row_gate || !is_row {
                     self.tune_conv(padded, filter, Buffer::Spectral, Buffer::Fourier, cap)?;
@@ -1712,7 +1817,12 @@ impl FigsrSession {
         if self.graph {
             let t2 = Instant::now();
             self.ensure_staging()?;
-            memset_d8_async(self.stage_in.as_ptr(), 0, self.rgb_bytes(requested), self.stream.raw())?;
+            memset_d8_async(
+                self.stage_in.as_ptr(),
+                0,
+                self.rgb_bytes(requested),
+                self.stream.raw(),
+            )?;
             let st_in = self.stage_in.as_ptr();
             let st_out = self.stage_out.as_ptr();
             let stream_raw = self.stream.raw();
@@ -1813,7 +1923,11 @@ impl KernelSession for FigsrSession {
     }
 
     fn tensors(&self) -> IoDesc {
-        let dtype = if self.fp16 { Dtype::Float16 } else { Dtype::Float32 };
+        let dtype = if self.fp16 {
+            Dtype::Float16
+        } else {
+            Dtype::Float32
+        };
         IoDesc {
             input: TensorDesc {
                 name: "input",
@@ -1894,12 +2008,14 @@ impl KernelSession for FigsrSession {
         let bytes = self.rgb_bytes(self.shape);
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
         let run = (|| -> Result<()> {
-            self.stage_in.upload_async(&input[..bytes], self.stream.raw())?;
+            self.stage_in
+                .upload_async(&input[..bytes], self.stream.raw())?;
             let st_in = self.stage_in.as_ptr();
             let st_out = self.stage_out.as_ptr();
             let stream_raw = self.stream.raw();
             self.execute(st_in, st_out, stream_raw)?;
-            self.stage_out.download_async(&mut output[..out_bytes], self.stream.raw())?;
+            self.stage_out
+                .download_async(&mut output[..out_bytes], self.stream.raw())?;
             self.stream.synchronize()?;
             Ok(())
         })();
@@ -1958,17 +2074,33 @@ impl KernelSession for FigsrSession {
             prepared_input: (self.shape.n != 0).then(|| self.shape.padded().nchw()),
             buffer_bytes: [
                 self.net.bytes as u64,
-                if self.shape.n != 0 { self.activation_bytes as u64 } else { 0 },
-                if self.shape.n != 0 { (self.conv_bytes + self.fft_bytes) as u64 } else { 0 },
+                if self.shape.n != 0 {
+                    self.activation_bytes as u64
+                } else {
+                    0
+                },
+                if self.shape.n != 0 {
+                    (self.conv_bytes + self.fft_bytes) as u64
+                } else {
+                    0
+                },
                 if self.shape.n != 0 && !self.stage_in.is_empty() {
                     (self.rgb_bytes(self.shape) * (1 + (SCALE as usize) * (SCALE as usize))) as u64
                 } else {
                     0
                 },
             ],
-            startup_device_used_bytes: if self.shape.n != 0 { self.device_used } else { [0; 4] },
+            startup_device_used_bytes: if self.shape.n != 0 {
+                self.device_used
+            } else {
+                [0; 4]
+            },
             model_load_ms: 0.0,
-            shape_setup_ms: if self.shape.n != 0 { self.setup_ms } else { [0.0; 4] },
+            shape_setup_ms: if self.shape.n != 0 {
+                self.setup_ms
+            } else {
+                [0.0; 4]
+            },
         }
     }
 
@@ -1995,11 +2127,17 @@ impl KernelSession for FigsrSession {
 
     fn diagnostics(&self) -> Vec<(&'static str, i64)> {
         let mut out = vec![
-            ("fp32_accumulation_fallbacks", i64::from(self.fp32_fallbacks)),
+            (
+                "fp32_accumulation_fallbacks",
+                i64::from(self.fp32_fallbacks),
+            ),
             ("cufft_workspace_bytes", self.fft_bytes as i64),
         ];
         if self.tune_convolutions {
-            out.push(("timed_convolution_candidates", i64::from(self.timed_candidates)));
+            out.push((
+                "timed_convolution_candidates",
+                i64::from(self.timed_candidates),
+            ));
             out.push(("changed_convolution_plans", i64::from(self.changed_plans)));
         }
         out

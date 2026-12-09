@@ -69,11 +69,8 @@ const FIGSR_BLOCK_FILTERS: [(u64, u64, u64, u64, u64); 7] = [
     (8, 8, 17, 1, 1),
     (80, 32, 3, 3, 1),
 ];
-const FIGSR_TAIL: [(u64, u64, u64, u64, u64); 3] = [
-    (32, 32, 3, 3, 1),
-    (96, 32, 1, 1, 1),
-    (32, 16, 3, 3, 1),
-];
+const FIGSR_TAIL: [(u64, u64, u64, u64, u64); 3] =
+    [(32, 32, 3, 3, 1), (96, 32, 1, 1, 1), (32, 16, 3, 3, 1)];
 
 #[derive(Debug)]
 pub enum InspectError {
@@ -379,12 +376,24 @@ pub fn inspect_model(path: impl AsRef<Path>) -> Result<PackageModelInfo, Inspect
     let mut prefix = [0u8; PREFIX_SIZE];
     read_exact_or_invalid(&mut file, &mut prefix, "Invalid Umzi model package header")?;
     let mut r = BinaryReader::new(&prefix);
-    let magic = r.take(8).map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-    let version = r.read_u32().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-    let family = r.read_u32().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-    let schema = r.read_u32().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-    let count = r.read_u32().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-    let total = r.read_u64().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+    let magic = r
+        .take(8)
+        .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+    let version = r
+        .read_u32()
+        .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+    let family = r
+        .read_u32()
+        .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+    let schema = r
+        .read_u32()
+        .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+    let count = r
+        .read_u32()
+        .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+    let total = r
+        .read_u64()
+        .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
 
     if magic != MAGIC {
         return Err(InspectError::InvalidFormat(
@@ -403,7 +412,11 @@ pub fn inspect_model(path: impl AsRef<Path>) -> Result<PackageModelInfo, Inspect
     }
 
     let mut checksum = [0u8; DIGEST_SIZE];
-    read_exact_or_invalid(&mut file, &mut checksum, "Invalid Umzi model package header")?;
+    read_exact_or_invalid(
+        &mut file,
+        &mut checksum,
+        "Invalid Umzi model package header",
+    )?;
     let mut table = vec![0u8; (count as usize) * SECTION_SIZE];
     read_exact_or_invalid(&mut file, &mut table, "Invalid Umzi model package header")?;
 
@@ -430,11 +443,24 @@ pub fn inspect_model(path: impl AsRef<Path>) -> Result<PackageModelInfo, Inspect
     let mut previous = 0u32;
     let mut tr = BinaryReader::new(&table);
     for _ in 0..count {
-        let kind = tr.read_u32().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-        let reserved = tr.read_u32().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-        let offset = tr.read_u64().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-        let length = tr.read_u64().map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
-        if kind <= previous || reserved != 0 || offset != position || length == 0 || length > size - position {
+        let kind = tr
+            .read_u32()
+            .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+        let reserved = tr
+            .read_u32()
+            .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+        let offset = tr
+            .read_u64()
+            .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+        let length = tr
+            .read_u64()
+            .map_err(|e| InspectError::InvalidFormat(e.to_string()))?;
+        if kind <= previous
+            || reserved != 0
+            || offset != position
+            || length == 0
+            || length > size - position
+        {
             return Err(InspectError::InvalidFormat(
                 "Invalid Umzi model section table".to_string(),
             ));
@@ -478,7 +504,9 @@ pub fn inspect_model(path: impl AsRef<Path>) -> Result<PackageModelInfo, Inspect
     let mut problems = Vec::new();
     let payload = match fam {
         None => {
-            problems.push(format!("Kernel family {family} is not supported by this build"));
+            problems.push(format!(
+                "Kernel family {family} is not supported by this build"
+            ));
             None
         }
         Some(ModelFamily::GateRV3) => read_gaterv3(
@@ -641,13 +669,13 @@ fn read_gaterv3(
             })
             .collect();
         let deepest = if height == 8 { 3 } else { 4 };
-        if specs
-            .iter()
-            .any(|&(level, channels)| !(-1..=deepest).contains(&level) || !(1..=2560).contains(&channels))
-        {
+        if specs.iter().any(|&(level, channels)| {
+            !(-1..=deepest).contains(&level) || !(1..=2560).contains(&channels)
+        }) {
             problems.push("Invalid GateRV3 tensor description".to_string());
         } else if specs.iter().map(|&(level, _)| level).max() != Some(deepest) {
-            problems.push("GateRV3 padding alignment does not match the schedule depth".to_string());
+            problems
+                .push("GateRV3 padding alignment does not match the schedule depth".to_string());
         }
         if specs.first().copied() != Some((0, 3)) || specs.last().copied() != Some((0, 3)) {
             problems.push("Invalid GateRV3 RGB shape".to_string());
@@ -658,9 +686,8 @@ fn read_gaterv3(
             let inputs = &op[2..6];
             let weights = &op[6..9];
             let mut ended = false;
-            let mut invalid = out != (index as i32) + 1
-                || gaterv3_op_name(kind).is_none()
-                || inputs[0] < 0;
+            let mut invalid =
+                out != (index as i32) + 1 || gaterv3_op_name(kind).is_none() || inputs[0] < 0;
             invalid |= (kind == 0) != (index == 0) || (kind == 16) != (index + 1 == ops.len());
             for &item in inputs {
                 invalid |= item < -1 || item > index as i32 || (ended && item != -1);
@@ -786,7 +813,8 @@ fn read_gaterv2(
         problems.push("Invalid GateRV2 model metadata size".to_string());
         return None;
     };
-    if arch.len() != GATERV2_ARCHITECTURE_SIZE || checkpoint.is_some_and(|c| c.len() != DIGEST_SIZE) {
+    if arch.len() != GATERV2_ARCHITECTURE_SIZE || checkpoint.is_some_and(|c| c.len() != DIGEST_SIZE)
+    {
         problems.push("Invalid GateRV2 model metadata size".to_string());
         return None;
     }
@@ -967,7 +995,8 @@ fn read_smosr(
         return None;
     }
     let expected_arch: Vec<u8> = SMOSR_CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect();
-    if architecture.is_none_or(|a| a.len() != SMOSR_ARCHITECTURE_SIZE || a != expected_arch.as_slice())
+    if architecture
+        .is_none_or(|a| a.len() != SMOSR_ARCHITECTURE_SIZE || a != expected_arch.as_slice())
         || checkpoint.is_none_or(|c| c.len() != DIGEST_SIZE)
     {
         problems.push("Unsupported SMoSR model architecture or checkpoint metadata".to_string());
@@ -1029,7 +1058,9 @@ fn read_figsr(
         problems.push(format!("FiGSR payload schema {schema} is not supported"));
     }
     let expected_arch: Vec<u8> = FIGSR_CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect();
-    if architecture.is_none_or(|a| a.len() != FIGSR_ARCHITECTURE_SIZE || a != expected_arch.as_slice()) {
+    if architecture
+        .is_none_or(|a| a.len() != FIGSR_ARCHITECTURE_SIZE || a != expected_arch.as_slice())
+    {
         problems.push("Unsupported FiGSR architecture".to_string());
     }
     let expected = sum_aligned_256(&figsr_parameter_sizes());
@@ -1111,8 +1142,12 @@ fn read_gfisrv2(
         problems.push("Unsupported GFISRv2 model payload version".to_string());
         return None;
     }
-    let expected_arch: Vec<u8> = GFISRV2_CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect();
-    if architecture.is_none_or(|a| a.len() != GFISRV2_ARCHITECTURE_SIZE || a != expected_arch.as_slice())
+    let expected_arch: Vec<u8> = GFISRV2_CONFIG
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    if architecture
+        .is_none_or(|a| a.len() != GFISRV2_ARCHITECTURE_SIZE || a != expected_arch.as_slice())
         || checkpoint.is_none_or(|c| c.len() != DIGEST_SIZE)
     {
         problems.push("Unsupported GFISRv2 model architecture or checkpoint metadata".to_string());
@@ -1156,7 +1191,13 @@ fn mosr_parameter_sizes(
     let kernel_size = u64::from(kernel_size);
     let dysample_groups = u64::from(dysample_groups);
 
-    let push_conv = |dst: &mut Vec<u64>, inputs: u64, outputs: u64, kh: u64, kw: u64, groups: u64, bias: bool| {
+    let push_conv = |dst: &mut Vec<u64>,
+                     inputs: u64,
+                     outputs: u64,
+                     kh: u64,
+                     kw: u64,
+                     groups: u64,
+                     bias: bool| {
         dst.push(outputs * (inputs / groups) * kh * kw * 4);
         if bias {
             dst.push(outputs * 4);
@@ -1181,8 +1222,24 @@ fn mosr_parameter_sizes(
     push_conv(&mut sizes, input_channels, dim, 1, 1, 1, true);
 
     match upsampler {
-        0 => push_conv(&mut sizes, dim, output_channels * scale * scale, 3, 3, 1, true),
-        1 => push_conv(&mut sizes, dim, output_channels * scale * scale * 8, 3, 3, 1, true),
+        0 => push_conv(
+            &mut sizes,
+            dim,
+            output_channels * scale * scale,
+            3,
+            3,
+            1,
+            true,
+        ),
+        1 => push_conv(
+            &mut sizes,
+            dim,
+            output_channels * scale * scale * 8,
+            3,
+            3,
+            1,
+            true,
+        ),
         2 => {
             let offset_ch = 2 * dysample_groups * scale * scale;
             push_conv(&mut sizes, dim, offset_ch, 1, 1, 1, true);
@@ -1337,7 +1394,11 @@ mod tests {
         let weight_len = sum_aligned_256(&moesr_parameter_sizes()).unwrap() as usize;
         let weights = vec![0u8; weight_len];
         let ckpt = vec![0xabu8; DIGEST_SIZE];
-        let bytes = build_package_bytes(ModelFamily::MoESR.id(), 1, &[(1, &arch), (3, &weights), (4, &ckpt)]);
+        let bytes = build_package_bytes(
+            ModelFamily::MoESR.id(),
+            1,
+            &[(1, &arch), (3, &weights), (4, &ckpt)],
+        );
         std::fs::write(&path, bytes).unwrap();
 
         let info = inspect_model(&path).unwrap();

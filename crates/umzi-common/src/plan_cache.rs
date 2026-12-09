@@ -51,9 +51,7 @@ impl PlanCacheFile {
         }
         let bytes = fs::read(path)?;
         if bytes.len() as u64 != size {
-            return Err(CommonError::InvalidFormat(
-                "Incomplete .umplan file".into(),
-            ));
+            return Err(CommonError::InvalidFormat("Incomplete .umplan file".into()));
         }
 
         let mut reader = BinaryReader::new(&bytes);

@@ -7,10 +7,14 @@ use std::time::Instant;
 use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_common::binary::BinaryReader;
 use umzi_common::model::{Dtype, IoDesc, TensorDesc};
-use umzi_common::{Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints};
+use umzi_common::{
+    Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints,
+};
 use umzi_cuda::kernels::kernel_images;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUstream};
-use umzi_cuda::sys::cudnn::{CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC};
+use umzi_cuda::sys::cudnn::{
+    CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC,
+};
 use umzi_cuda::{
     CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream,
     CudnnBackendPlan, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, DeviceBuffer,
@@ -225,7 +229,14 @@ impl Network {
         off
     }
 
-    fn conv(&mut self, nhwc_half: bool, cin: usize, cout: usize, k: usize, has_bias: bool) -> Filter {
+    fn conv(
+        &mut self,
+        nhwc_half: bool,
+        cin: usize,
+        cout: usize,
+        k: usize,
+        has_bias: bool,
+    ) -> Filter {
         let elem = if nhwc_half { 2 } else { 4 };
         let w_count = cout * cin * k * k;
         let w_off = self.take(w_count * elem);
@@ -724,7 +735,9 @@ impl MosrSession {
         let model = Network::build(arch, false, false, false);
         let data = package.section(3);
         if !package.section(2).is_empty() || data.len() != model.bytes {
-            return Err(InferError::InvalidArgument("Invalid MoSR weight layout".into()));
+            return Err(InferError::InvalidArgument(
+                "Invalid MoSR weight layout".into(),
+            ));
         }
         let fp32 = options.precision == Precision::Fp32;
         let fp16 = options.precision == Precision::Fp16;
@@ -851,12 +864,30 @@ impl MosrSession {
         let cudnn_shared = CudnnHandleGuard::create()?;
 
         let dev_weights = if fp32 {
-            let buf = DeviceBuffer::alloc(primary.context, primary.device, data.len(), "MoSR FP32 weights")?;
+            let buf = DeviceBuffer::alloc(
+                primary.context,
+                primary.device,
+                data.len(),
+                "MoSR FP32 weights",
+            )?;
             buf.upload(data)?;
             buf
         } else {
-            let packed = pack_half_weights(&model, &device_model, data, fused_gate, fold_gps, arch.d(), arch.hd())?;
-            let buf = DeviceBuffer::alloc(primary.context, primary.device, packed.len(), "MoSR FP16 weights")?;
+            let packed = pack_half_weights(
+                &model,
+                &device_model,
+                data,
+                fused_gate,
+                fold_gps,
+                arch.d(),
+                arch.hd(),
+            )?;
+            let buf = DeviceBuffer::alloc(
+                primary.context,
+                primary.device,
+                packed.len(),
+                "MoSR FP16 weights",
+            )?;
             buf.upload(&packed)?;
             buf
         };
@@ -931,7 +962,10 @@ impl MosrSession {
             fp16_fallback_plans: 0,
             setup_ms: [0.0; 4],
             device_used: [0; 4],
-            cache_dir: options.cache_dir.clone().filter(|p| !p.as_os_str().is_empty()),
+            cache_dir: options
+                .cache_dir
+                .clone()
+                .filter(|p| !p.as_os_str().is_empty()),
             cache_environment,
             plan_key: [0u8; 32],
             cache_environment_error,
@@ -953,8 +987,15 @@ impl MosrSession {
         fold_gps: bool,
         workspace_limit: u64,
     ) -> Result<Digest> {
-        let base = hash_plan_environment(ModelFamily::MoSR.id(), PLAN_SCHEMA, digest, image, device)?;
-        let mode: u32 = if fp32 { 2 } else if fp16 { 1 } else { 0 };
+        let base =
+            hash_plan_environment(ModelFamily::MoSR.id(), PLAN_SCHEMA, digest, image, device)?;
+        let mode: u32 = if fp32 {
+            2
+        } else if fp16 {
+            1
+        } else {
+            0
+        };
         let flags: u32 = u32::from(fused_gate) | (u32::from(fold_gps) << 1);
         let mut hasher = Sha256::new();
         hasher.update(base);
@@ -969,7 +1010,15 @@ impl MosrSession {
         let n = d[0];
         let h = d[2];
         let w = d[3];
-        if req.rank != 4 || d[1] != 3 || n == 0 || h == 0 || w == 0 || n > 4096 || h > 65536 || w > 65536 {
+        if req.rank != 4
+            || d[1] != 3
+            || n == 0
+            || h == 0
+            || w == 0
+            || n > 4096
+            || h > 65536
+            || w > 65536
+        {
             return Err(InferError::InvalidArgument(
                 "MoSR requires positive RGB NCHW dimensions within native indexing limits".into(),
             ));
@@ -1033,7 +1082,10 @@ impl MosrSession {
 
     fn bind_stream(&self, stream: CUstream) -> Result<()> {
         let api = CudaRuntime::cudnn()?;
-        check_cudnn(unsafe { (api.set_stream)(self.cudnn_raw(), stream) }, "cudnnSetStream")?;
+        check_cudnn(
+            unsafe { (api.set_stream)(self.cudnn_raw(), stream) },
+            "cudnnSetStream",
+        )?;
         Ok(())
     }
 
@@ -1118,7 +1170,8 @@ impl MosrSession {
         let weight_buf = self.weights;
 
         if let Some(choice) = self.plan_cache.json_plans.get(&key)
-            && (choice.math == SAVED_PLAN_MARKER || (self.fp16 && choice.math == SAVED_FALLBACK_MARKER))
+            && (choice.math == SAVED_PLAN_MARKER
+                || (self.fp16 && choice.math == SAVED_FALLBACK_MARKER))
         {
             let before = self.scratch.len();
             if let Some((plan, workspace)) = restore_cudnn_plan_json(
@@ -1266,8 +1319,15 @@ impl MosrSession {
         let in_bytes = self.shape.rgb_bytes(self.fp16) as usize;
         let s = self.arch.s();
         let out_bytes = in_bytes * s * s;
-        let needed = (if self.stage_out.as_ptr() == 0 { out_bytes } else { 0 })
-            + (if self.stage_in.as_ptr() == 0 { in_bytes } else { 0 });
+        let needed = (if self.stage_out.as_ptr() == 0 {
+            out_bytes
+        } else {
+            0
+        }) + (if self.stage_in.as_ptr() == 0 {
+            in_bytes
+        } else {
+            0
+        });
         require_device_memory(needed, "MoSR staging buffers", dev)?;
         if self.stage_out.as_ptr() == 0 {
             self.stage_out = DeviceBuffer::alloc(ctx, dev, out_bytes, "MoSR staging output")?;
@@ -1356,7 +1416,11 @@ impl MosrSession {
         let noise_count = (pixels * total_ch) as i32;
         self.elementwise(
             stream_raw,
-            if self.fp32 { KernelFn::FillNoiseF32 } else { KernelFn::FillNoiseF16 },
+            if self.fp32 {
+                KernelFn::FillNoiseF32
+            } else {
+                KernelFn::FillNoiseF16
+            },
             noise_count,
             &mut [(&mut a_ptr as *mut u64).cast()],
         )?;
@@ -1405,7 +1469,11 @@ impl MosrSession {
         self.stream.synchronize()?;
         self.device_used[2] = device_used_bytes()?;
         self.scratch = DeviceBuffer::empty(ctx);
-        if self.workspace_bytes > 0 && !self.scratch.ensure_scratch(stream_raw, self.workspace_bytes)? {
+        if self.workspace_bytes > 0
+            && !self
+                .scratch
+                .ensure_scratch(stream_raw, self.workspace_bytes)?
+        {
             return Err(InferError::Cuda(CudaError::OutOfMemory {
                 operation: "MoSR cuDNN workspace",
             }));
@@ -1419,7 +1487,12 @@ impl MosrSession {
             self.ensure_staging()?;
             let st_in = self.stage_in.as_ptr();
             let st_out = self.stage_out.as_ptr();
-            memset_d8_async(st_in, 0, requested.rgb_bytes(self.fp16) as usize, stream_raw)?;
+            memset_d8_async(
+                st_in,
+                0,
+                requested.rgb_bytes(self.fp16) as usize,
+                stream_raw,
+            )?;
             self.forward(st_in, st_out, stream_raw)?;
             self.stream.synchronize()?;
             self.setup_ms[2] = t2.elapsed().as_secs_f64() * 1000.0;
@@ -1437,7 +1510,13 @@ impl MosrSession {
         Ok(())
     }
 
-    fn launch(&self, stream: CUstream, kernel: KernelFn, count: i32, params: &mut [*mut c_void]) -> Result<()> {
+    fn launch(
+        &self,
+        stream: CUstream,
+        kernel: KernelFn,
+        count: i32,
+        params: &mut [*mut c_void],
+    ) -> Result<()> {
         let grid_x = ((count + THREADS - 1) / THREADS) as u32;
         launch_kernel(
             self.shared.functions[kernel as usize],
@@ -1450,7 +1529,13 @@ impl MosrSession {
         Ok(())
     }
 
-    fn elementwise(&self, stream: CUstream, kernel: KernelFn, count: i32, prefix: &mut [*mut c_void]) -> Result<()> {
+    fn elementwise(
+        &self,
+        stream: CUstream,
+        kernel: KernelFn,
+        count: i32,
+        prefix: &mut [*mut c_void],
+    ) -> Result<()> {
         let mut cnt = count;
         let mut params = Vec::with_capacity(prefix.len() + 1);
         params.extend_from_slice(prefix);
@@ -1458,7 +1543,14 @@ impl MosrSession {
         self.launch(stream, kernel, count, &mut params)
     }
 
-    fn conv(&mut self, out: CUdeviceptr, input: CUdeviceptr, h: i32, w: i32, filter: Filter) -> Result<()> {
+    fn conv(
+        &mut self,
+        out: CUdeviceptr,
+        input: CUdeviceptr,
+        h: i32,
+        w: i32,
+        filter: Filter,
+    ) -> Result<()> {
         let key = Self::shape_key(h, w, filter.cin, filter.cout, filter.k);
         let weight_ptr = self.weights + (filter.weight as u64);
         let scratch_ptr = self.scratch.as_ptr();
@@ -1477,7 +1569,12 @@ impl MosrSession {
         Ok(())
     }
 
-    fn forward_fp32(&mut self, input: CUdeviceptr, output: CUdeviceptr, stream: CUstream) -> Result<()> {
+    fn forward_fp32(
+        &mut self,
+        input: CUdeviceptr,
+        output: CUdeviceptr,
+        stream: CUstream,
+    ) -> Result<()> {
         let h = self.shape.h;
         let w = self.shape.w;
         let hw = h * w;
@@ -1490,10 +1587,12 @@ impl MosrSession {
         {
             let mut dst = self.rgb_buf;
             let mut src = input;
-            self.elementwise(stream, KernelFn::CopyNchwF32, pixels * 3, &mut [
-                (&mut dst as *mut u64).cast(),
-                (&mut src as *mut u64).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::CopyNchwF32,
+                pixels * 3,
+                &mut [(&mut dst as *mut u64).cast(), (&mut src as *mut u64).cast()],
+            )?;
         }
 
         let stem = self.device_model.stem;
@@ -1501,19 +1600,25 @@ impl MosrSession {
 
         let norm_f32_smem = if d <= 64 { (128 * (d as u32)) * 4 } else { 0 };
         let norm_f32_threads = if d <= 64 { 128u32 } else { 256u32 };
-        let norm_f32_grid = ((pixels + (norm_f32_threads as i32) - 1) / (norm_f32_threads as i32)) as u32;
+        let norm_f32_grid =
+            ((pixels + (norm_f32_threads as i32) - 1) / (norm_f32_threads as i32)) as u32;
         if self.device_model.blocks.is_empty() {
             let mut st = self.state;
             let mut sb = self.weights + (stem.bias as u64);
             let mut d_arg = d;
             let mut hw_arg = hw;
-            self.elementwise(stream, KernelFn::AddBiasNchwF32, pixels * d, &mut [
-                (&mut st as *mut u64).cast(),
-                (&mut st as *mut u64).cast(),
-                (&mut sb as *mut u64).cast(),
-                (&mut d_arg as *mut i32).cast(),
-                (&mut hw_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::AddBiasNchwF32,
+                pixels * d,
+                &mut [
+                    (&mut st as *mut u64).cast(),
+                    (&mut st as *mut u64).cast(),
+                    (&mut sb as *mut u64).cast(),
+                    (&mut d_arg as *mut i32).cast(),
+                    (&mut hw_arg as *mut i32).cast(),
+                ],
+            )?;
         } else {
             let b0 = self.device_model.blocks[0];
             let mut st = self.state;
@@ -1569,14 +1674,19 @@ impl MosrSession {
                 let mut d_arg = d;
                 let mut hd_arg = hd;
                 let mut hw_arg = hw;
-                self.elementwise(stream, KernelFn::PlainGateNchwF32, pixels * plain, &mut [
-                    (&mut g as *mut u64).cast(),
-                    (&mut p as *mut u64).cast(),
-                    (&mut b as *mut u64).cast(),
-                    (&mut d_arg as *mut i32).cast(),
-                    (&mut hd_arg as *mut i32).cast(),
-                    (&mut hw_arg as *mut i32).cast(),
-                ])?;
+                self.elementwise(
+                    stream,
+                    KernelFn::PlainGateNchwF32,
+                    pixels * plain,
+                    &mut [
+                        (&mut g as *mut u64).cast(),
+                        (&mut p as *mut u64).cast(),
+                        (&mut b as *mut u64).cast(),
+                        (&mut d_arg as *mut i32).cast(),
+                        (&mut hd_arg as *mut i32).cast(),
+                        (&mut hw_arg as *mut i32).cast(),
+                    ],
+                )?;
             }
             {
                 let mut g_out = self.gated;
@@ -1648,13 +1758,18 @@ impl MosrSession {
                 let mut fc2_b = self.weights + (blk.fc2.bias as u64);
                 let mut d_arg = d;
                 let mut hw_arg = hw;
-                self.elementwise(stream, KernelFn::MishBiasResidualNchwF32, pixels * d, &mut [
-                    (&mut st as *mut u64).cast(),
-                    (&mut no as *mut u64).cast(),
-                    (&mut fc2_b as *mut u64).cast(),
-                    (&mut d_arg as *mut i32).cast(),
-                    (&mut hw_arg as *mut i32).cast(),
-                ])?;
+                self.elementwise(
+                    stream,
+                    KernelFn::MishBiasResidualNchwF32,
+                    pixels * d,
+                    &mut [
+                        (&mut st as *mut u64).cast(),
+                        (&mut no as *mut u64).cast(),
+                        (&mut fc2_b as *mut u64).cast(),
+                        (&mut d_arg as *mut i32).cast(),
+                        (&mut hw_arg as *mut i32).cast(),
+                    ],
+                )?;
             }
         }
 
@@ -1671,12 +1786,17 @@ impl MosrSession {
             let mut b = self.weights + (tail0.bias as u64);
             let mut ch = 2 * d;
             let mut hw_arg = hw;
-            self.elementwise(stream, KernelFn::MishBiasInplaceNchwF32, pixels * 2 * d, &mut [
-                (&mut p as *mut u64).cast(),
-                (&mut b as *mut u64).cast(),
-                (&mut ch as *mut i32).cast(),
-                (&mut hw_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::MishBiasInplaceNchwF32,
+                pixels * 2 * d,
+                &mut [
+                    (&mut p as *mut u64).cast(),
+                    (&mut b as *mut u64).cast(),
+                    (&mut ch as *mut i32).cast(),
+                    (&mut hw_arg as *mut i32).cast(),
+                ],
+            )?;
         }
         self.conv(self.gated, self.projected, h, w, tail1)?;
         {
@@ -1684,12 +1804,17 @@ impl MosrSession {
             let mut b = self.weights + (tail1.bias as u64);
             let mut ch = d;
             let mut hw_arg = hw;
-            self.elementwise(stream, KernelFn::MishBiasInplaceNchwF32, pixels * d, &mut [
-                (&mut g as *mut u64).cast(),
-                (&mut b as *mut u64).cast(),
-                (&mut ch as *mut i32).cast(),
-                (&mut hw_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::MishBiasInplaceNchwF32,
+                pixels * d,
+                &mut [
+                    (&mut g as *mut u64).cast(),
+                    (&mut b as *mut u64).cast(),
+                    (&mut ch as *mut i32).cast(),
+                    (&mut hw_arg as *mut i32).cast(),
+                ],
+            )?;
         }
         self.conv(self.state, self.gated, h, w, tail2)?;
 
@@ -1699,12 +1824,17 @@ impl MosrSession {
             let mut b = self.weights + (sc0.bias as u64);
             let mut ch = d;
             let mut hw_arg = hw;
-            self.elementwise(stream, KernelFn::MishBiasInplaceNchwF32, pixels * d, &mut [
-                (&mut no as *mut u64).cast(),
-                (&mut b as *mut u64).cast(),
-                (&mut ch as *mut i32).cast(),
-                (&mut hw_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::MishBiasInplaceNchwF32,
+                pixels * d,
+                &mut [
+                    (&mut no as *mut u64).cast(),
+                    (&mut b as *mut u64).cast(),
+                    (&mut ch as *mut i32).cast(),
+                    (&mut hw_arg as *mut i32).cast(),
+                ],
+            )?;
         }
         self.conv(self.gated, self.norm_out, h, w, sc1)?;
         {
@@ -1712,12 +1842,17 @@ impl MosrSession {
             let mut b = self.weights + (sc1.bias as u64);
             let mut ch = d;
             let mut hw_arg = hw;
-            self.elementwise(stream, KernelFn::MishBiasInplaceNchwF32, pixels * d, &mut [
-                (&mut g as *mut u64).cast(),
-                (&mut b as *mut u64).cast(),
-                (&mut ch as *mut i32).cast(),
-                (&mut hw_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::MishBiasInplaceNchwF32,
+                pixels * d,
+                &mut [
+                    (&mut g as *mut u64).cast(),
+                    (&mut b as *mut u64).cast(),
+                    (&mut ch as *mut i32).cast(),
+                    (&mut hw_arg as *mut i32).cast(),
+                ],
+            )?;
         }
         self.conv(self.projected, self.rgb_buf, h, w, sc11)?;
         {
@@ -1728,15 +1863,20 @@ impl MosrSession {
             let mut scb = self.weights + (sc11.bias as u64);
             let mut d_arg = d;
             let mut hw_arg = hw;
-            self.elementwise(stream, KernelFn::CombineBodyShortcutNchwF32, pixels * d, &mut [
-                (&mut st as *mut u64).cast(),
-                (&mut t2b as *mut u64).cast(),
-                (&mut g as *mut u64).cast(),
-                (&mut p as *mut u64).cast(),
-                (&mut scb as *mut u64).cast(),
-                (&mut d_arg as *mut i32).cast(),
-                (&mut hw_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::CombineBodyShortcutNchwF32,
+                pixels * d,
+                &mut [
+                    (&mut st as *mut u64).cast(),
+                    (&mut t2b as *mut u64).cast(),
+                    (&mut g as *mut u64).cast(),
+                    (&mut p as *mut u64).cast(),
+                    (&mut scb as *mut u64).cast(),
+                    (&mut d_arg as *mut i32).cast(),
+                    (&mut hw_arg as *mut i32).cast(),
+                ],
+            )?;
         }
 
         if self.arch.upsampler == UpsamplerKind::Dys as u32 {
@@ -1756,18 +1896,23 @@ impl MosrSession {
                 let mut s_arg = s;
                 let mut h_arg = h;
                 let mut w_arg = w;
-                self.elementwise(stream, KernelFn::DysampleNchwF32, pixels * d * s * s, &mut [
-                    (&mut smp as *mut u64).cast(),
-                    (&mut st as *mut u64).cast(),
-                    (&mut off as *mut u64).cast(),
-                    (&mut ob as *mut u64).cast(),
-                    (&mut scp as *mut u64).cast(),
-                    (&mut d_arg as *mut i32).cast(),
-                    (&mut grp as *mut i32).cast(),
-                    (&mut s_arg as *mut i32).cast(),
-                    (&mut h_arg as *mut i32).cast(),
-                    (&mut w_arg as *mut i32).cast(),
-                ])?;
+                self.elementwise(
+                    stream,
+                    KernelFn::DysampleNchwF32,
+                    pixels * d * s * s,
+                    &mut [
+                        (&mut smp as *mut u64).cast(),
+                        (&mut st as *mut u64).cast(),
+                        (&mut off as *mut u64).cast(),
+                        (&mut ob as *mut u64).cast(),
+                        (&mut scp as *mut u64).cast(),
+                        (&mut d_arg as *mut i32).cast(),
+                        (&mut grp as *mut i32).cast(),
+                        (&mut s_arg as *mut i32).cast(),
+                        (&mut h_arg as *mut i32).cast(),
+                        (&mut w_arg as *mut i32).cast(),
+                    ],
+                )?;
             }
             self.conv(self.dys_end_buf, self.dys_smp_buf, s * h, s * w, dys_end)?;
             {
@@ -1776,13 +1921,18 @@ impl MosrSession {
                 let mut eb = self.weights + (dys_end.bias as u64);
                 let mut ch = 3i32;
                 let mut hw_s = hw * s * s;
-                self.elementwise(stream, KernelFn::AddBiasNchwF32, pixels * 3 * s * s, &mut [
-                    (&mut out_ptr as *mut u64).cast(),
-                    (&mut end_ptr as *mut u64).cast(),
-                    (&mut eb as *mut u64).cast(),
-                    (&mut ch as *mut i32).cast(),
-                    (&mut hw_s as *mut i32).cast(),
-                ])?;
+                self.elementwise(
+                    stream,
+                    KernelFn::AddBiasNchwF32,
+                    pixels * 3 * s * s,
+                    &mut [
+                        (&mut out_ptr as *mut u64).cast(),
+                        (&mut end_ptr as *mut u64).cast(),
+                        (&mut eb as *mut u64).cast(),
+                        (&mut ch as *mut i32).cast(),
+                        (&mut hw_s as *mut i32).cast(),
+                    ],
+                )?;
             }
         } else {
             let up = self.device_model.upsample_conv;
@@ -1795,16 +1945,21 @@ impl MosrSession {
             let mut h_arg = h;
             let mut w_arg = w;
             let mut ens = self.arch.gps_ensemble() as i32;
-            self.elementwise(stream, KernelFn::GpsShuffleNchwF32, pixels * 3 * s * s, &mut [
-                (&mut out_ptr as *mut u64).cast(),
-                (&mut up_ptr as *mut u64).cast(),
-                (&mut ub as *mut u64).cast(),
-                (&mut ch as *mut i32).cast(),
-                (&mut s_arg as *mut i32).cast(),
-                (&mut h_arg as *mut i32).cast(),
-                (&mut w_arg as *mut i32).cast(),
-                (&mut ens as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::GpsShuffleNchwF32,
+                pixels * 3 * s * s,
+                &mut [
+                    (&mut out_ptr as *mut u64).cast(),
+                    (&mut up_ptr as *mut u64).cast(),
+                    (&mut ub as *mut u64).cast(),
+                    (&mut ch as *mut i32).cast(),
+                    (&mut s_arg as *mut i32).cast(),
+                    (&mut h_arg as *mut i32).cast(),
+                    (&mut w_arg as *mut i32).cast(),
+                    (&mut ens as *mut i32).cast(),
+                ],
+            )?;
         }
         Ok(())
     }
@@ -1830,7 +1985,11 @@ impl MosrSession {
             let mut w_arg = w;
             self.elementwise(
                 stream,
-                if self.fp16 { KernelFn::PackRgbNhwcF16 } else { KernelFn::PackRgbNhwcF32 },
+                if self.fp16 {
+                    KernelFn::PackRgbNhwcF16
+                } else {
+                    KernelFn::PackRgbNhwcF32
+                },
                 pixels * (RGB_LANES as i32),
                 &mut [
                     (&mut rgb as *mut u64).cast(),
@@ -1889,11 +2048,13 @@ impl MosrSession {
             let proj_grid = (tiles_x * tiles_y * self.shape.n) as u32;
             let d64 = d == 64;
             let exp_smem = if d64 { 48384u32 } else { 39168u32 };
-            let dw_smem = ((16 + k - 1) * (dw_tile_w + k - 1) * 16 + k * k * if self.dw_fp16 { 16 } else { 32 }) as u32;
+            let dw_smem = ((16 + k - 1) * (dw_tile_w + k - 1) * 16
+                + k * k * if self.dw_fp16 { 16 } else { 32 }) as u32;
             let proj_smem = if d64 { 33024u32 } else { 29952u32 };
             let elem = 2usize;
             let mut gated_planar_buf = self.projected;
-            let mut dw_gated_buf = gated_planar_buf + ((pixels as usize) * ((hd - d) as usize) * elem) as u64;
+            let mut dw_gated_buf =
+                gated_planar_buf + ((pixels as usize) * ((hd - d) as usize) * elem) as u64;
             let mut dw_v_buf = gated_planar_buf + ((pixels as usize) * (hd as usize) * elem) as u64;
             let mut dw_g_buf = dw_v_buf + ((pixels as usize) * (d as usize) * elem) as u64;
 
@@ -2043,7 +2204,8 @@ impl MosrSession {
                 && (gated_stride % 8 == 0)
                 && (k == 7 || k == 17);
             let smem_bytes =
-                (((16 + 2 * radius) * (16 + 2 * radius) * if use_dw_8ch { 8 } else { 4 }) as u32) * 4;
+                (((16 + 2 * radius) * (16 + 2 * radius) * if use_dw_8ch { 8 } else { 4 }) as u32)
+                    * 4;
             for idx in 0..num_blocks {
                 let blk = self.device_model.blocks[idx];
                 self.conv(self.projected, self.norm_out, h, w, blk.fc1)?;
@@ -2060,15 +2222,20 @@ impl MosrSession {
                     } else {
                         (KernelFn::PlainGateNhwc, pixels * plain)
                     };
-                    self.elementwise(stream, pk, count, &mut [
-                        (&mut g as *mut u64).cast(),
-                        (&mut p as *mut u64).cast(),
-                        (&mut b as *mut u64).cast(),
-                        (&mut d_arg as *mut i32).cast(),
-                        (&mut hd_arg as *mut i32).cast(),
-                        (&mut fs_arg as *mut i32).cast(),
-                        (&mut gs_arg as *mut i32).cast(),
-                    ])?;
+                    self.elementwise(
+                        stream,
+                        pk,
+                        count,
+                        &mut [
+                            (&mut g as *mut u64).cast(),
+                            (&mut p as *mut u64).cast(),
+                            (&mut b as *mut u64).cast(),
+                            (&mut d_arg as *mut i32).cast(),
+                            (&mut hd_arg as *mut i32).cast(),
+                            (&mut fs_arg as *mut i32).cast(),
+                            (&mut gs_arg as *mut i32).cast(),
+                        ],
+                    )?;
                 }
                 {
                     let mut g_out = self.gated;
@@ -2107,7 +2274,11 @@ impl MosrSession {
                         launch_kernel(
                             self.shared.functions[dw_8ch as usize],
                             stream,
-                            ((tiles_x * tiles_y) as u32, (d / 8) as u32, self.shape.n as u32),
+                            (
+                                (tiles_x * tiles_y) as u32,
+                                (d / 8) as u32,
+                                self.shape.n as u32,
+                            ),
                             (256, 1, 1),
                             smem_bytes,
                             &mut params,
@@ -2131,7 +2302,11 @@ impl MosrSession {
                         launch_kernel(
                             self.shared.functions[KernelFn::DwGateNhwc as usize],
                             stream,
-                            ((tiles_x * tiles_y) as u32, (d / 4) as u32, self.shape.n as u32),
+                            (
+                                (tiles_x * tiles_y) as u32,
+                                (d / 4) as u32,
+                                self.shape.n as u32,
+                            ),
                             (256, 1, 1),
                             smem_bytes,
                             &mut params,
@@ -2158,7 +2333,12 @@ impl MosrSession {
                         (&mut d_arg as *mut i32).cast(),
                         (&mut pix as *mut i32).cast(),
                     ];
-                    self.launch(stream, KernelFn::MishResidualNormNhwc, pixels * 32, &mut params)?;
+                    self.launch(
+                        stream,
+                        KernelFn::MishResidualNormNhwc,
+                        pixels * 32,
+                        &mut params,
+                    )?;
                 } else {
                     let mut st = self.state;
                     let mut no = self.norm_out;
@@ -2172,7 +2352,12 @@ impl MosrSession {
                         (&mut d_arg as *mut i32).cast(),
                         (&mut cnt as *mut i32).cast(),
                     ];
-                    self.launch(stream, KernelFn::MishBiasResidualNhwc, (pixels * d) / 2, &mut params)?;
+                    self.launch(
+                        stream,
+                        KernelFn::MishBiasResidualNhwc,
+                        (pixels * d) / 2,
+                        &mut params,
+                    )?;
                 }
             }
         }
@@ -2196,7 +2381,12 @@ impl MosrSession {
                 (&mut ch as *mut i32).cast(),
                 (&mut cnt as *mut i32).cast(),
             ];
-            self.launch(stream, KernelFn::MishBiasInplaceNhwc, pixels * d, &mut params)?;
+            self.launch(
+                stream,
+                KernelFn::MishBiasInplaceNhwc,
+                pixels * d,
+                &mut params,
+            )?;
         }
         self.conv(self.gated, self.projected, h, w, tail1)?;
         {
@@ -2210,7 +2400,12 @@ impl MosrSession {
                 (&mut ch as *mut i32).cast(),
                 (&mut cnt as *mut i32).cast(),
             ];
-            self.launch(stream, KernelFn::MishBiasInplaceNhwc, (pixels * d) / 2, &mut params)?;
+            self.launch(
+                stream,
+                KernelFn::MishBiasInplaceNhwc,
+                (pixels * d) / 2,
+                &mut params,
+            )?;
         }
         self.conv(self.state, self.gated, h, w, tail2)?;
 
@@ -2226,7 +2421,12 @@ impl MosrSession {
                 (&mut ch as *mut i32).cast(),
                 (&mut cnt as *mut i32).cast(),
             ];
-            self.launch(stream, KernelFn::MishBiasInplaceNhwc, (pixels * d) / 2, &mut params)?;
+            self.launch(
+                stream,
+                KernelFn::MishBiasInplaceNhwc,
+                (pixels * d) / 2,
+                &mut params,
+            )?;
         }
         self.conv(self.gated, self.norm_out, h, w, sc1)?;
         {
@@ -2240,7 +2440,12 @@ impl MosrSession {
                 (&mut ch as *mut i32).cast(),
                 (&mut cnt as *mut i32).cast(),
             ];
-            self.launch(stream, KernelFn::MishBiasInplaceNhwc, (pixels * d) / 2, &mut params)?;
+            self.launch(
+                stream,
+                KernelFn::MishBiasInplaceNhwc,
+                (pixels * d) / 2,
+                &mut params,
+            )?;
         }
         self.conv(self.projected, self.rgb_buf, h, w, sc11)?;
         {
@@ -2260,7 +2465,12 @@ impl MosrSession {
                 (&mut d_arg as *mut i32).cast(),
                 (&mut cnt as *mut i32).cast(),
             ];
-            self.launch(stream, KernelFn::CombineBodyShortcutNhwc, (pixels * d) / 2, &mut params)?;
+            self.launch(
+                stream,
+                KernelFn::CombineBodyShortcutNhwc,
+                (pixels * d) / 2,
+                &mut params,
+            )?;
         }
 
         if self.arch.upsampler == UpsamplerKind::Dys as u32 {
@@ -2418,7 +2628,11 @@ impl KernelSession for MosrSession {
     }
 
     fn tensors(&self) -> IoDesc {
-        let dtype = if self.fp16 { Dtype::Float16 } else { Dtype::Float32 };
+        let dtype = if self.fp16 {
+            Dtype::Float16
+        } else {
+            Dtype::Float32
+        };
         IoDesc {
             input: TensorDesc {
                 name: "input",
@@ -2504,12 +2718,21 @@ impl KernelSession for MosrSession {
         let st_out = self.stage_out.as_ptr();
         let res = (|| -> Result<()> {
             umzi_cuda::check_cuda(
-                unsafe { (api.cu_memcpy_h_to_d_async)(st_in, input.as_ptr().cast(), input_bytes, stream) },
+                unsafe {
+                    (api.cu_memcpy_h_to_d_async)(st_in, input.as_ptr().cast(), input_bytes, stream)
+                },
                 "cuMemcpyHtoDAsync",
             )?;
             self.execute(st_in, st_out, stream)?;
             umzi_cuda::check_cuda(
-                unsafe { (api.cu_memcpy_d_to_h_async)(output.as_mut_ptr().cast(), st_out, output_bytes, stream) },
+                unsafe {
+                    (api.cu_memcpy_d_to_h_async)(
+                        output.as_mut_ptr().cast(),
+                        st_out,
+                        output_bytes,
+                        stream,
+                    )
+                },
                 "cuMemcpyDtoHAsync",
             )?;
             self.stream.synchronize()?;
@@ -2615,7 +2838,10 @@ impl KernelSession for MosrSession {
         vec![
             ("timed_plans", i64::from(self.timed_plans)),
             ("plan_workspace_bytes", self.workspace_bytes as i64),
-            ("peak_plan_workspace_bytes", self.peak_workspace_bytes as i64),
+            (
+                "peak_plan_workspace_bytes",
+                self.peak_workspace_bytes as i64,
+            ),
             ("fp16_fallback_plans", i64::from(self.fp16_fallback_plans)),
         ]
     }

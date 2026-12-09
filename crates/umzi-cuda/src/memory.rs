@@ -4,7 +4,7 @@ use std::ptr;
 use crate::context::{ContextScope, check_cuda};
 use crate::error::{CudaError, Result};
 use crate::loader::CudaRuntime;
-use crate::sys::cuda::{CUcontext, CUdevice, CUdeviceptr, CUstream, CUuuid, CUDA_SUCCESS};
+use crate::sys::cuda::{CUDA_SUCCESS, CUcontext, CUdevice, CUdeviceptr, CUstream, CUuuid};
 use crate::sys::nvml::NvmlMemory;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -87,7 +87,12 @@ impl DeviceBuffer {
         }
     }
 
-    pub fn alloc(context: CUcontext, device: CUdevice, bytes: usize, what: &'static str) -> Result<Self> {
+    pub fn alloc(
+        context: CUcontext,
+        device: CUdevice,
+        bytes: usize,
+        what: &'static str,
+    ) -> Result<Self> {
         if bytes == 0 {
             return Ok(Self::empty(context));
         }
@@ -174,16 +179,25 @@ impl DeviceBuffer {
         }
         let api = CudaRuntime::driver()?;
         let mut owner: CUcontext = ptr::null_mut();
-        check_cuda(unsafe { (api.cu_stream_get_ctx)(stream, &mut owner) }, "cuStreamGetCtx")?;
+        check_cuda(
+            unsafe { (api.cu_stream_get_ctx)(stream, &mut owner) },
+            "cuStreamGetCtx",
+        )?;
         let _scope = ContextScope::push(owner)?;
-        check_cuda(unsafe { (api.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+        check_cuda(
+            unsafe { (api.cu_stream_synchronize)(stream) },
+            "cuStreamSynchronize",
+        )?;
         if self.ptr != 0 {
             check_cuda(unsafe { (api.cu_mem_free)(self.ptr) }, "cuMemFree")?;
             self.ptr = 0;
             self.bytes = 0;
         }
         let mut dev = 0;
-        check_cuda(unsafe { (api.cu_ctx_get_device)(&mut dev) }, "cuCtxGetDevice")?;
+        check_cuda(
+            unsafe { (api.cu_ctx_get_device)(&mut dev) },
+            "cuCtxGetDevice",
+        )?;
         if required > device_vram_info(dev)?.free_bytes {
             return Ok(false);
         }
@@ -225,7 +239,12 @@ impl Drop for DeviceBuffer {
     }
 }
 
-pub fn memcpy_d_to_d_async(dst: CUdeviceptr, src: CUdeviceptr, bytes: usize, stream: CUstream) -> Result<()> {
+pub fn memcpy_d_to_d_async(
+    dst: CUdeviceptr,
+    src: CUdeviceptr,
+    bytes: usize,
+    stream: CUstream,
+) -> Result<()> {
     if bytes == 0 {
         return Ok(());
     }
@@ -247,7 +266,12 @@ pub fn memset_d8_async(dst: CUdeviceptr, value: u8, count: usize, stream: CUstre
     )
 }
 
-pub fn memset_d16_async(dst: CUdeviceptr, value: u16, count: usize, stream: CUstream) -> Result<()> {
+pub fn memset_d16_async(
+    dst: CUdeviceptr,
+    value: u16,
+    count: usize,
+    stream: CUstream,
+) -> Result<()> {
     if count == 0 {
         return Ok(());
     }
@@ -258,7 +282,12 @@ pub fn memset_d16_async(dst: CUdeviceptr, value: u16, count: usize, stream: CUst
     )
 }
 
-pub fn memset_d32_async(dst: CUdeviceptr, value: u32, count: usize, stream: CUstream) -> Result<()> {
+pub fn memset_d32_async(
+    dst: CUdeviceptr,
+    value: u32,
+    count: usize,
+    stream: CUstream,
+) -> Result<()> {
     if count == 0 {
         return Ok(());
     }

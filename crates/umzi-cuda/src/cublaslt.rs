@@ -190,15 +190,39 @@ impl CublasLtGemmPlan {
             }
         }
         check_cublas(
-            unsafe { (api.matrix_layout_create)(&mut plan.weight, CUDA_R_16F, weight_rows, weight_cols, weight_ld) },
+            unsafe {
+                (api.matrix_layout_create)(
+                    &mut plan.weight,
+                    CUDA_R_16F,
+                    weight_rows,
+                    weight_cols,
+                    weight_ld,
+                )
+            },
             "cublasLtMatrixLayoutCreate",
         )?;
         check_cublas(
-            unsafe { (api.matrix_layout_create)(&mut plan.input, CUDA_R_16F, input_rows, input_cols, input_ld) },
+            unsafe {
+                (api.matrix_layout_create)(
+                    &mut plan.input,
+                    CUDA_R_16F,
+                    input_rows,
+                    input_cols,
+                    input_ld,
+                )
+            },
             "cublasLtMatrixLayoutCreate",
         )?;
         check_cublas(
-            unsafe { (api.matrix_layout_create)(&mut plan.output, output_type, output_rows, output_cols, output_ld) },
+            unsafe {
+                (api.matrix_layout_create)(
+                    &mut plan.output,
+                    output_type,
+                    output_rows,
+                    output_cols,
+                    output_ld,
+                )
+            },
             "cublasLtMatrixLayoutCreate",
         )?;
         Ok(plan)
@@ -314,7 +338,12 @@ impl CublasLtGemmPlan {
             (&one as *const f32).cast()
         };
         let beta: *const c_void = if self.half_compute {
-            if accumulate { &half_one as *const u16 } else { &half_zero as *const u16 }.cast()
+            if accumulate {
+                &half_one as *const u16
+            } else {
+                &half_zero as *const u16
+            }
+            .cast()
         } else if accumulate {
             (&one as *const f32).cast()
         } else {

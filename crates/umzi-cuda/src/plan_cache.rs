@@ -73,7 +73,11 @@ impl CudaPlanCache {
     }
 
     const fn file_limit(&self) -> usize {
-        if self.store_json { 1024 * 1024 } else { 256 * 1024 }
+        if self.store_json {
+            1024 * 1024
+        } else {
+            256 * 1024
+        }
     }
 
     pub fn unavailable(&mut self, msg: impl Into<String>) {
@@ -128,18 +132,19 @@ impl CudaPlanCache {
             return;
         }
 
-        let bytes = match PlanCacheFile::read(&path, self.family, self.schema, key, self.file_limit()) {
-            Ok(b) => b,
-            Err(umzi_common::CommonError::Io(e)) => {
-                self.unavailable(e.to_string());
-                return;
-            }
-            Err(e) => {
-                self.status = PlanCacheStatus::Rebuilt;
-                self.diagnostic = e.to_string();
-                return;
-            }
-        };
+        let bytes =
+            match PlanCacheFile::read(&path, self.family, self.schema, key, self.file_limit()) {
+                Ok(b) => b,
+                Err(umzi_common::CommonError::Io(e)) => {
+                    self.unavailable(e.to_string());
+                    return;
+                }
+                Err(e) => {
+                    self.status = PlanCacheStatus::Rebuilt;
+                    self.diagnostic = e.to_string();
+                    return;
+                }
+            };
 
         let parse = (|| -> Result<(), String> {
             let mut reader = BinaryReader::new(&bytes);
@@ -174,7 +179,13 @@ impl CudaPlanCache {
                         algo_size,
                     );
                 }
-                self.gemms.insert(k, GemmChoice { algorithm, workspace });
+                self.gemms.insert(
+                    k,
+                    GemmChoice {
+                        algorithm,
+                        workspace,
+                    },
+                );
                 prev = k;
             }
 
@@ -264,7 +275,8 @@ impl CudaPlanCache {
         let mut payload = Vec::new();
         payload.extend_from_slice(&(self.gemms.len() as u32).to_le_bytes());
         payload.extend_from_slice(&(self.convolutions.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&(std::mem::size_of::<CublasLtMatmulAlgo>() as u32).to_le_bytes());
+        payload
+            .extend_from_slice(&(std::mem::size_of::<CublasLtMatmulAlgo>() as u32).to_le_bytes());
         if self.store_json {
             payload.extend_from_slice(&(self.json_plans.len() as u32).to_le_bytes());
         }
@@ -302,7 +314,14 @@ impl CudaPlanCache {
             }
         }
 
-        if let Err(e) = PlanCacheFile::write(path, self.family, self.schema, key, &payload, self.file_limit()) {
+        if let Err(e) = PlanCacheFile::write(
+            path,
+            self.family,
+            self.schema,
+            key,
+            &payload,
+            self.file_limit(),
+        ) {
             self.unavailable(e.to_string());
         }
     }

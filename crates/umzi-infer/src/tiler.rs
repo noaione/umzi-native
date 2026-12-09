@@ -498,11 +498,17 @@ where
         }
         let in_sz = checked_mul(
             checked_mul(dims[2] as usize, dims[3] as usize)?,
-            checked_mul(dims[0] as usize, checked_mul(channels as usize, input_elem)?)?,
+            checked_mul(
+                dims[0] as usize,
+                checked_mul(channels as usize, input_elem)?,
+            )?,
         )?;
         let out_sz = checked_mul(
             checked_mul(out_h as usize, out_w as usize)?,
-            checked_mul(dims[0] as usize, checked_mul(output_channels as usize, output_elem)?)?,
+            checked_mul(
+                dims[0] as usize,
+                checked_mul(output_channels as usize, output_elem)?,
+            )?,
         )?;
         if group.io.input.bytes != in_sz as u64 || out_t.bytes != out_sz as u64 {
             return Err(InferError::InvalidArgument(
@@ -518,7 +524,10 @@ where
     let num_pixels = checked_mul(out_width as usize, out_height as usize)?;
     let num_values = checked_mul(num_pixels, output_channels as usize)?;
     let raw = options.output_format == PageFormat::Float32;
-    let source_size = checked_mul(checked_mul(width as usize, height as usize)?, channels as usize)?;
+    let source_size = checked_mul(
+        checked_mul(width as usize, height as usize)?,
+        channels as usize,
+    )?;
     let result_size = checked_mul(num_values, if raw { 4 } else { 1 })?;
     if input.len() < source_size || output.len() < result_size {
         return Err(InferError::InvalidArgument(
@@ -528,9 +537,17 @@ where
 
     let tile_h = plan.groups[0].shape.dimensions[2] as i32;
     let tile_w = plan.groups[0].shape.dimensions[3] as i32;
-    let core_h = (if even { tile_h } else { options.tile_size as i32 }) - 2 * (model.context as i32);
+    let core_h = (if even {
+        tile_h
+    } else {
+        options.tile_size as i32
+    }) - 2 * (model.context as i32);
     let step_y = 1.max(core_h - (overlap as i32));
-    let core_w = (if even { tile_w } else { options.tile_size as i32 }) - 2 * (model.context as i32);
+    let core_w = (if even {
+        tile_w
+    } else {
+        options.tile_size as i32
+    }) - 2 * (model.context as i32);
     let step_x = 1.max(core_w - (overlap as i32));
     let output_step = step_y * (model.scale as i32);
 
@@ -554,12 +571,15 @@ where
             } else {
                 0
             };
-            strip_h = out_height.min(((max_batch_rows as i64) * (output_step as i64) + (tile_out_h as i64)) as i32);
+            strip_h = out_height
+                .min(((max_batch_rows as i64) * (output_step as i64) + (tile_out_h as i64)) as i32);
         } else {
             let mut b_start = 0usize;
             while b_start < plan.groups.len() {
                 let mut b_end = b_start + 1;
-                while b_end < plan.groups.len() && plan.groups[b_end].row == plan.groups[b_start].row {
+                while b_end < plan.groups.len()
+                    && plan.groups[b_end].row == plan.groups[b_start].row
+                {
                     b_end += 1;
                 }
                 let band_tile_h = plan.groups[b_start].shape.dimensions[2] as i32;
@@ -568,7 +588,8 @@ where
                     let g = &plan.groups[b_start];
                     let g_batch = g.shape.dimensions[0] as i32;
                     let max_batch_rows = (g_batch - 1 + g.columns - 1) / g.columns;
-                    strip_h = strip_h.max(out_height.min(max_batch_rows * output_step + band_out_h));
+                    strip_h =
+                        strip_h.max(out_height.min(max_batch_rows * output_step + band_out_h));
                 } else {
                     let mut chunk_rows = 1i32;
                     for g in &plan.groups[b_start..b_end] {
@@ -582,7 +603,8 @@ where
                     if cycle <= 4 {
                         chunk_rows = chunk_rows.max(cycle);
                     }
-                    strip_h = strip_h.max(out_height.min((chunk_rows - 1) * output_step + band_out_h));
+                    strip_h =
+                        strip_h.max(out_height.min((chunk_rows - 1) * output_step + band_out_h));
                 }
                 b_start = b_end;
             }
@@ -690,7 +712,11 @@ where
     let output_offset = reserve(max_output)?;
     let sums_offset = reserve(sum_size)?;
     let weights_offset = reserve(weight_size)?;
-    let result_offset = if reuse_sums { sums_offset } else { reserve(result_size)? };
+    let result_offset = if reuse_sums {
+        sums_offset
+    } else {
+        reserve(result_size)?
+    };
 
     let ctx = tiler.primary.context;
     let dev = tiler.primary.device;
@@ -908,7 +934,9 @@ where
             let mut b_start = 0usize;
             while b_start < plan.groups.len() {
                 let mut b_end = b_start + 1;
-                while b_end < plan.groups.len() && plan.groups[b_end].row == plan.groups[b_start].row {
+                while b_end < plan.groups.len()
+                    && plan.groups[b_end].row == plan.groups[b_start].row
+                {
                     b_end += 1;
                 }
                 let band_rows = plan.groups[b_start].rows;
@@ -1082,7 +1110,9 @@ where
         }
 
         umzi_cuda::check_cuda(
-            unsafe { (driver.cu_memcpy_d_to_h_async)(host_ptr.cast(), destination, result_size, stream) },
+            unsafe {
+                (driver.cu_memcpy_d_to_h_async)(host_ptr.cast(), destination, result_size, stream)
+            },
             "Download result page",
         )?;
         tiler.stream.synchronize()?;

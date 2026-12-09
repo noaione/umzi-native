@@ -8,16 +8,20 @@ use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_common::binary::BinaryReader;
 use umzi_common::model::{Dtype, IoDesc, TensorDesc};
 use umzi_common::plan_cache::{PlanCacheFile, plan_path};
-use umzi_common::{Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints};
+use umzi_common::{
+    Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints,
+};
 use umzi_cuda::kernels::kernel_images;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUstream};
-use umzi_cuda::sys::cudnn::{CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC};
+use umzi_cuda::sys::cudnn::{
+    CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC,
+};
 use umzi_cuda::{
-    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaRuntime, CudaStream,
-    CudnnBackendPlan, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, DeviceBuffer,
-    PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, finalize_cudnn_plan_json, float_to_half, hash_plan_environment, launch_kernel,
-    memset_d8_async, memset_d16_async, memcpy_d_to_d_async, require_device_memory,
+    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaRuntime, CudaStream, CudnnBackendPlan,
+    CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, DeviceBuffer, PrimaryContext,
+    bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info, drain_failure,
+    finalize_cudnn_plan_json, float_to_half, hash_plan_environment, launch_kernel,
+    memcpy_d_to_d_async, memset_d8_async, memset_d16_async, require_device_memory,
     run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
 
@@ -32,7 +36,16 @@ const HALF_VALUES: usize = 1 << 16;
 const TABLE_BYTES: usize = 2 * HALF_VALUES * std::mem::size_of::<u16>();
 const FUSED_PLAN_SCHEMA: u32 = 1;
 const FUSED_PLAN_FILE_LIMIT: usize = 256 * 1024;
-const CONFIGURATION: [u32; 8] = [3, 3, SCALE as u32, CONTEXT_PIXELS as u32, FEATURES as u32, 2, 3, 1];
+const CONFIGURATION: [u32; 8] = [
+    3,
+    3,
+    SCALE as u32,
+    CONTEXT_PIXELS as u32,
+    FEATURES as u32,
+    2,
+    3,
+    1,
+];
 
 const RGB_OFFSET: usize = 0;
 const SAVED_OFFSET: usize = 16;
@@ -42,14 +55,14 @@ const PROJECTION_OFFSET: usize = ACTIVATED_OFFSET + FEATURES as usize;
 const ARENA_CHANNELS: usize = PROJECTION_OFFSET + 2 * (FEATURES as usize);
 
 const BUFFER_OFFSETS: [usize; 8] = [
-    ACTIVATED_OFFSET, // RgbInput
-    RGB_OFFSET,       // RgbSkip
-    SAVED_OFFSET,     // Saved
-    STATE_OFFSET,     // State
-    PROJECTION_OFFSET,// Hidden
-    ACTIVATED_OFFSET, // Activated
-    PROJECTION_OFFSET,// Projection
-    SAVED_OFFSET,     // Joined
+    ACTIVATED_OFFSET,  // RgbInput
+    RGB_OFFSET,        // RgbSkip
+    SAVED_OFFSET,      // Saved
+    STATE_OFFSET,      // State
+    PROJECTION_OFFSET, // Hidden
+    ACTIVATED_OFFSET,  // Activated
+    PROJECTION_OFFSET, // Projection
+    SAVED_OFFSET,      // Joined
 ];
 
 #[derive(Clone, Copy)]
@@ -177,11 +190,31 @@ struct Network {
 impl Network {
     fn new(element_bytes: usize) -> Self {
         let mut net = Self {
-            rgb: Filter { cin: 8, cout: 16, k: 1, ..Default::default() },
-            first_skip: Filter { cin: 8, cout: FEATURES, k: 1, ..Default::default() },
+            rgb: Filter {
+                cin: 8,
+                cout: 16,
+                k: 1,
+                ..Default::default()
+            },
+            first_skip: Filter {
+                cin: 8,
+                cout: FEATURES,
+                k: 1,
+                ..Default::default()
+            },
             blocks: [[Filter::default(); 3]; 6],
-            end: Filter { cin: FEATURES, cout: FEATURES, k: 3, ..Default::default() },
-            tail: Filter { cin: 64, cout: 16, k: 3, ..Default::default() },
+            end: Filter {
+                cin: FEATURES,
+                cout: FEATURES,
+                k: 3,
+                ..Default::default()
+            },
+            tail: Filter {
+                cin: 64,
+                cout: 16,
+                k: 3,
+                ..Default::default()
+            },
             bytes: 0,
         };
         let mut pack = |f: &mut Filter| {
@@ -195,9 +228,24 @@ impl Network {
         for (i, block) in net.blocks.iter_mut().enumerate() {
             let cin0 = if i != 0 { FEATURES } else { 8 };
             *block = [
-                Filter { cin: cin0, cout: FEATURES, k: 3, ..Default::default() },
-                Filter { cin: FEATURES, cout: FEATURES, k: 3, ..Default::default() },
-                Filter { cin: FEATURES, cout: 2 * FEATURES, k: 3, ..Default::default() },
+                Filter {
+                    cin: cin0,
+                    cout: FEATURES,
+                    k: 3,
+                    ..Default::default()
+                },
+                Filter {
+                    cin: FEATURES,
+                    cout: FEATURES,
+                    k: 3,
+                    ..Default::default()
+                },
+                Filter {
+                    cin: FEATURES,
+                    cout: 2 * FEATURES,
+                    k: 3,
+                    ..Default::default()
+                },
             ];
             for filter in block.iter_mut() {
                 pack(filter);
@@ -222,7 +270,8 @@ impl Network {
                             let dst = (out * cin + in_c) * taps + tap;
                             let src_off = from.weight + src * 4;
                             let dst_off = to.weight + dst * 4;
-                            result[dst_off..dst_off + 4].copy_from_slice(&data[src_off..src_off + 4]);
+                            result[dst_off..dst_off + 4]
+                                .copy_from_slice(&data[src_off..src_off + 4]);
                         }
                     }
                 }
@@ -378,7 +427,8 @@ impl SmosrSession {
 
         let mut warnings = Vec::new();
         if fp32 && tune_convolutions {
-            warnings.push("Disabled SMoSR tune_convolutions: requires mixed or FP16 precision".into());
+            warnings
+                .push("Disabled SMoSR tune_convolutions: requires mixed or FP16 precision".into());
             tune_convolutions = false;
         }
         if (fp16 || fp32) && fp16_accumulation {
@@ -453,7 +503,8 @@ impl SmosrSession {
             } else {
                 0
             };
-        let weights = DeviceBuffer::alloc_unchecked(primary.context, persistent_bytes, "SMoSR weights")?;
+        let weights =
+            DeviceBuffer::alloc_unchecked(primary.context, persistent_bytes, "SMoSR weights")?;
         if package.schema == 2 {
             let packed = net.device_weights(&source, data, fp32)?;
             weights.upload(&packed)?;
@@ -538,10 +589,7 @@ impl SmosrSession {
     }
 
     fn cudnn_raw(&self) -> umzi_cuda::sys::cudnn::CudnnHandle {
-        self.cudnn
-            .as_ref()
-            .unwrap_or(&self.shared._cudnn)
-            .raw()
+        self.cudnn.as_ref().unwrap_or(&self.shared._cudnn).raw()
     }
 
     const fn rgb_bytes(&self, shape: SmosrShape) -> usize {
@@ -566,7 +614,8 @@ impl SmosrSession {
         if !self.fp16 {
             return base + self.net.blocks[block][convolution].bias as u64;
         }
-        base + (self.net.bytes + TABLE_BYTES + (block * 2 + convolution) * (FEATURES as usize) * 2) as u64
+        base + (self.net.bytes + TABLE_BYTES + (block * 2 + convolution) * (FEATURES as usize) * 2)
+            as u64
     }
 
     fn wait(&mut self) -> Result<()> {
@@ -602,8 +651,11 @@ impl SmosrSession {
         }
         let bytes = self.rgb_bytes(self.shape);
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
-        let needed = (if self.stage_out.is_empty() { out_bytes } else { 0 })
-            + (if self.stage_in.is_empty() { bytes } else { 0 });
+        let needed = (if self.stage_out.is_empty() {
+            out_bytes
+        } else {
+            0
+        }) + (if self.stage_in.is_empty() { bytes } else { 0 });
         require_device_memory(needed, "SMoSR staging buffers", self.shared.primary.device)?;
         let ctx = self.shared.primary.context;
         let dev = self.shared.primary.device;
@@ -654,9 +706,11 @@ impl SmosrSession {
             self.cache_diagnostic = "Invalid cached SMoSR plan JSON".into();
             return None;
         };
-        let Some((plan, workspace)) = finalize_cudnn_plan_json(self.cudnn_raw(), json, limit) else {
+        let Some((plan, workspace)) = finalize_cudnn_plan_json(self.cudnn_raw(), json, limit)
+        else {
             self.cache_status = CacheStatus::Rebuilt;
-            self.cache_diagnostic = "Cached SMoSR plan could not be finalized within workspace limit".into();
+            self.cache_diagnostic =
+                "Cached SMoSR plan could not be finalized within workspace limit".into();
             return None;
         };
         let mut scratch = DeviceBuffer::empty(self.shared.primary.context);
@@ -691,7 +745,8 @@ impl SmosrSession {
         if self.plans.contains_key(&key) {
             return Ok(());
         }
-        let tuned_unfused = bias == 0 && self.tune_convolutions && filter.cin == FEATURES && filter.k == 3;
+        let tuned_unfused =
+            bias == 0 && self.tune_convolutions && filter.cin == FEATURES && filter.k == 3;
         let plan_limit = if bias != 0 { 0 } else { limit };
         let mut cache_path = None;
         let mut cache_key = [0u8; 32];
@@ -702,7 +757,14 @@ impl SmosrSession {
         {
             let mut hasher = Sha256::new();
             hasher.update(self.cache_environment);
-            for v in [padded.n, padded.h, padded.w, filter.cin, filter.cout, filter.k] {
+            for v in [
+                padded.n,
+                padded.h,
+                padded.w,
+                filter.cin,
+                filter.cout,
+                filter.k,
+            ] {
                 hasher.update(v.to_le_bytes());
             }
             if !self.fp16 {
@@ -711,10 +773,16 @@ impl SmosrSession {
             cache_key = hasher.finalize().into();
             let path = plan_path(
                 dir,
-                if bias != 0 { "smosr-silu" } else { "smosr-conv" },
+                if bias != 0 {
+                    "smosr-silu"
+                } else {
+                    "smosr-conv"
+                },
                 &cache_key,
             );
-            if let Some((plan, workspace)) = self.load_cached_plan(&path, &cache_key, filter, plan_limit, bias) {
+            if let Some((plan, workspace)) =
+                self.load_cached_plan(&path, &cache_key, filter, plan_limit, bias)
+            {
                 self.workspace_bytes = self.workspace_bytes.max(workspace);
                 self.plans.insert(
                     key,
@@ -741,17 +809,35 @@ impl SmosrSession {
             filter.k,
             filter.k,
             1,
-            if self.fp32 { CUDNN_DATA_FLOAT } else { CUDNN_DATA_HALF },
+            if self.fp32 {
+                CUDNN_DATA_FLOAT
+            } else {
+                CUDNN_DATA_HALF
+            },
             self.fp16 || body_accumulates_in_fp16,
-            if self.fp32 { CUDNN_TENSOR_NCHW } else { CUDNN_TENSOR_NHWC },
+            if self.fp32 {
+                CUDNN_TENSOR_NCHW
+            } else {
+                CUDNN_TENSOR_NHWC
+            },
             bias != 0,
             !self.fp16,
         )?;
 
         let mut tune = bias != 0 || tuned_unfused;
         let mut candidates = if tune {
-            let max_candidates = if bias == 0 && filter.cout == 2 * FEATURES { 4 } else { 0 };
-            let found = graph.candidates_matching(self.cudnn_raw(), 0, max_candidates, |_, _| true, true)?;
+            let max_candidates = if bias == 0 && filter.cout == 2 * FEATURES {
+                4
+            } else {
+                0
+            };
+            let found = graph.candidates_matching(
+                self.cudnn_raw(),
+                0,
+                max_candidates,
+                |_, _| true,
+                true,
+            )?;
             if found.is_empty() && bias == 0 {
                 tune = false;
                 graph.candidates(self.cudnn_raw(), limit, true, false)?
@@ -763,9 +849,10 @@ impl SmosrSession {
         };
 
         let selected = if tune {
-            let timing = self.timing.as_ref().ok_or_else(|| {
-                InferError::InvalidArgument("Missing SMoSR timing events".into())
-            })?;
+            let timing = self
+                .timing
+                .as_ref()
+                .ok_or_else(|| InferError::InvalidArgument("Missing SMoSR timing events".into()))?;
             let mut scratch = DeviceBuffer::empty(self.shared.primary.context);
             let mut fastest = f32::INFINITY;
             let mut best_idx = candidates.len();
@@ -841,7 +928,13 @@ impl SmosrSession {
         Ok(())
     }
 
-    fn launch(&self, target: CUstream, kernel: KernelFn, count: i32, params: &mut [*mut c_void]) -> Result<()> {
+    fn launch(
+        &self,
+        target: CUstream,
+        kernel: KernelFn,
+        count: i32,
+        params: &mut [*mut c_void],
+    ) -> Result<()> {
         let threads = if self.fp16 && matches!(kernel, KernelFn::Silu | KernelFn::Gate) {
             128u32
         } else {
@@ -859,10 +952,18 @@ impl SmosrSession {
         Ok(())
     }
 
-    fn conv(&mut self, out: CUdeviceptr, input: CUdeviceptr, filter: Filter, bias: CUdeviceptr) -> Result<bool> {
+    fn conv(
+        &mut self,
+        out: CUdeviceptr,
+        input: CUdeviceptr,
+        filter: Filter,
+        bias: CUdeviceptr,
+    ) -> Result<bool> {
         let fused_key = [filter.cin, filter.cout, filter.k, 1];
         let unfused_key = [filter.cin, filter.cout, filter.k, 0];
-        let (activated, plan_raw) = if bias != 0 && let Some(p) = self.plans.get(&fused_key) {
+        let (activated, plan_raw) = if bias != 0
+            && let Some(p) = self.plans.get(&fused_key)
+        {
             (true, p.plan.raw())
         } else {
             let p = self.plans.get(&unfused_key).ok_or_else(|| {
@@ -961,7 +1062,11 @@ impl SmosrSession {
                 ],
             )?;
         } else {
-            let fn_kind = if self.fp16 { KernelFn::PackF16 } else { KernelFn::PackF32 };
+            let fn_kind = if self.fp16 {
+                KernelFn::PackF16
+            } else {
+                KernelFn::PackF32
+            };
             self.launch(
                 target,
                 fn_kind,
@@ -1023,7 +1128,11 @@ impl SmosrSession {
             let mut shortcut = if i != 0 { state } else { saved };
             let mut proj_buf = projection;
             let mut bias = w_base + block[2].bias as u64;
-            let mut shortcut_bias = if i != 0 { 0 } else { w_base + self.net.first_skip.bias as u64 };
+            let mut shortcut_bias = if i != 0 {
+                0
+            } else {
+                w_base + self.net.first_skip.bias as u64
+            };
             let mut middle = if ends_middle { saved } else { 0 };
             if self.fp32 {
                 self.launch(
@@ -1109,7 +1218,8 @@ impl SmosrSession {
 
         let mut out_ptr = output;
         let mut tail_bias = w_base + self.net.tail.bias as u64;
-        let mut shuffle_count = (self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize)) as i32;
+        let mut shuffle_count =
+            (self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize)) as i32;
         let shuffle_fn = if self.fp32 {
             KernelFn::ShuffleFull
         } else if self.fp16 {
@@ -1152,7 +1262,11 @@ impl SmosrSession {
         };
         let ctx = self.shared.primary.context;
         let dev = self.shared.primary.device;
-        require_device_memory(self.activation_bytes + stage_bytes, "SMoSR shape buffers", dev)?;
+        require_device_memory(
+            self.activation_bytes + stage_bytes,
+            "SMoSR shape buffers",
+            dev,
+        )?;
         self.arena = DeviceBuffer::alloc_unchecked(ctx, self.activation_bytes, "SMoSR arena")?;
         for (i, &off) in BUFFER_OFFSETS.iter().enumerate() {
             self.buffers[i] = self.arena.as_ptr() + (lane_bytes * off) as u64;
@@ -1164,7 +1278,10 @@ impl SmosrSession {
         let available = device_vram_info(dev)?.free_bytes;
         let limit = (available / 2).min(256usize << 20);
         let api = CudaRuntime::cudnn()?;
-        check_cudnn(unsafe { (api.set_stream)(self.cudnn_raw(), self.stream.raw()) }, "cudnnSetStream")?;
+        check_cudnn(
+            unsafe { (api.set_stream)(self.cudnn_raw(), self.stream.raw()) },
+            "cudnnSetStream",
+        )?;
         if self.cache_dir.is_some() && self.cache_status != CacheStatus::Unavailable {
             self.cache_status = CacheStatus::Hit;
             self.cache_diagnostic.clear();
@@ -1192,7 +1309,8 @@ impl SmosrSession {
         self.prepare_plan(self.net.end, padded, limit, 0)?;
         self.prepare_plan(self.net.tail, padded, limit, 0)?;
         if self.workspace_bytes > 0 {
-            self.workspace = DeviceBuffer::alloc(ctx, dev, self.workspace_bytes, "SMoSR workspace")?;
+            self.workspace =
+                DeviceBuffer::alloc(ctx, dev, self.workspace_bytes, "SMoSR workspace")?;
         }
         self.device_used[2] = device_used_bytes()?;
         self.setup_ms[1] = t1.elapsed().as_secs_f64() * 1000.0;
@@ -1269,7 +1387,10 @@ impl SmosrSession {
             return Ok(());
         }
         let api = CudaRuntime::cudnn()?;
-        check_cudnn(unsafe { (api.set_stream)(self.cudnn_raw(), target) }, "cudnnSetStream")?;
+        check_cudnn(
+            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
+            "cudnnSetStream",
+        )?;
         self.forward(input, output, target)
     }
 
@@ -1309,7 +1430,11 @@ impl KernelSession for SmosrSession {
     }
 
     fn tensors(&self) -> IoDesc {
-        let dtype = if self.fp16 { Dtype::Float16 } else { Dtype::Float32 };
+        let dtype = if self.fp16 {
+            Dtype::Float16
+        } else {
+            Dtype::Float32
+        };
         IoDesc {
             input: TensorDesc {
                 name: "input",
@@ -1390,12 +1515,14 @@ impl KernelSession for SmosrSession {
         let bytes = self.rgb_bytes(self.shape);
         let out_bytes = bytes * (SCALE as usize) * (SCALE as usize);
         let run = (|| -> Result<()> {
-            self.stage_in.upload_async(&input[..bytes], self.stream.raw())?;
+            self.stage_in
+                .upload_async(&input[..bytes], self.stream.raw())?;
             let st_in = self.stage_in.as_ptr();
             let st_out = self.stage_out.as_ptr();
             let stream_raw = self.stream.raw();
             self.execute(st_in, st_out, stream_raw)?;
-            self.stage_out.download_async(&mut output[..out_bytes], self.stream.raw())?;
+            self.stage_out
+                .download_async(&mut output[..out_bytes], self.stream.raw())?;
             self.stream.synchronize()?;
             Ok(())
         })();
@@ -1443,17 +1570,33 @@ impl KernelSession for SmosrSession {
             prepared_input: (self.shape.n != 0).then(|| self.shape.padded().nchw()),
             buffer_bytes: [
                 self.persistent_bytes() as u64,
-                if self.shape.n != 0 { self.activation_bytes as u64 } else { 0 },
-                if self.shape.n != 0 { self.workspace_bytes as u64 } else { 0 },
+                if self.shape.n != 0 {
+                    self.activation_bytes as u64
+                } else {
+                    0
+                },
+                if self.shape.n != 0 {
+                    self.workspace_bytes as u64
+                } else {
+                    0
+                },
                 if self.shape.n != 0 && !self.stage_in.is_empty() {
                     (self.rgb_bytes(self.shape) * (1 + (SCALE as usize) * (SCALE as usize))) as u64
                 } else {
                     0
                 },
             ],
-            startup_device_used_bytes: if self.shape.n != 0 { self.device_used } else { [0; 4] },
+            startup_device_used_bytes: if self.shape.n != 0 {
+                self.device_used
+            } else {
+                [0; 4]
+            },
             model_load_ms: 0.0,
-            shape_setup_ms: if self.shape.n != 0 { self.setup_ms } else { [0.0; 4] },
+            shape_setup_ms: if self.shape.n != 0 {
+                self.setup_ms
+            } else {
+                [0.0; 4]
+            },
         }
     }
 

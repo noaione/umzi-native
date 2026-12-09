@@ -46,11 +46,8 @@ struct NvrtcApi {
         *const *const std::ffi::c_char,
     ) -> NvrtcResult,
     destroy_program: unsafe extern "C" fn(*mut NvrtcProgram) -> NvrtcResult,
-    compile_program: unsafe extern "C" fn(
-        NvrtcProgram,
-        i32,
-        *const *const std::ffi::c_char,
-    ) -> NvrtcResult,
+    compile_program:
+        unsafe extern "C" fn(NvrtcProgram, i32, *const *const std::ffi::c_char) -> NvrtcResult,
     get_program_log_size: unsafe extern "C" fn(NvrtcProgram, *mut usize) -> NvrtcResult,
     get_program_log: unsafe extern "C" fn(NvrtcProgram, *mut std::ffi::c_char) -> NvrtcResult,
     get_cubin_size: unsafe extern "C" fn(NvrtcProgram, *mut usize) -> NvrtcResult,
@@ -113,10 +110,8 @@ impl NvrtcApi {
                     .collect();
                 candidates.sort_by_key(|p| p.file_name().map_or(usize::MAX, |n| n.len()));
                 if let Some(first) = candidates.into_iter().next() {
-                    let lib = unsafe {
-                        UnixLibrary::open(Some(&first), libc_rtld_global_now())
-                    }
-                    .map_err(|e| format!("Failed to preload {}: {e}", first.display()))?;
+                    let lib = unsafe { UnixLibrary::open(Some(&first), libc_rtld_global_now()) }
+                        .map_err(|e| format!("Failed to preload {}: {e}", first.display()))?;
                     found = Some(Library::from(lib));
                 }
             }
@@ -129,11 +124,21 @@ impl NvrtcApi {
         unsafe {
             let api = Self {
                 version: *lib.get(b"nvrtcVersion\0").map_err(|e| e.to_string())?,
-                create_program: *lib.get(b"nvrtcCreateProgram\0").map_err(|e| e.to_string())?,
-                destroy_program: *lib.get(b"nvrtcDestroyProgram\0").map_err(|e| e.to_string())?,
-                compile_program: *lib.get(b"nvrtcCompileProgram\0").map_err(|e| e.to_string())?,
-                get_program_log_size: *lib.get(b"nvrtcGetProgramLogSize\0").map_err(|e| e.to_string())?,
-                get_program_log: *lib.get(b"nvrtcGetProgramLog\0").map_err(|e| e.to_string())?,
+                create_program: *lib
+                    .get(b"nvrtcCreateProgram\0")
+                    .map_err(|e| e.to_string())?,
+                destroy_program: *lib
+                    .get(b"nvrtcDestroyProgram\0")
+                    .map_err(|e| e.to_string())?,
+                compile_program: *lib
+                    .get(b"nvrtcCompileProgram\0")
+                    .map_err(|e| e.to_string())?,
+                get_program_log_size: *lib
+                    .get(b"nvrtcGetProgramLogSize\0")
+                    .map_err(|e| e.to_string())?,
+                get_program_log: *lib
+                    .get(b"nvrtcGetProgramLog\0")
+                    .map_err(|e| e.to_string())?,
                 get_cubin_size: *lib.get(b"nvrtcGetCUBINSize\0").map_err(|e| e.to_string())?,
                 get_cubin: *lib.get(b"nvrtcGetCUBIN\0").map_err(|e| e.to_string())?,
                 get_ptx_size: *lib.get(b"nvrtcGetPTXSize\0").map_err(|e| e.to_string())?,
@@ -161,8 +166,8 @@ impl NvrtcApi {
         fast_math: bool,
     ) -> Result<Vec<u8>, String> {
         let cu_path = source_dir.join("kernels.cu");
-        let code = fs::read(&cu_path)
-            .map_err(|e| format!("Failed to read {}: {e}", cu_path.display()))?;
+        let code =
+            fs::read(&cu_path).map_err(|e| format!("Failed to read {}: {e}", cu_path.display()))?;
         let code_c = CString::new(code).map_err(|_| "NUL byte in CUDA source".to_string())?;
         let name_c = CString::new("kernels.cu").unwrap();
 
@@ -170,7 +175,10 @@ impl NvrtcApi {
             CString::new(format!("--gpu-architecture={arch}")).unwrap(),
             CString::new("--std=c++17").unwrap(),
         ];
-        for inc in includes.iter().chain(std::iter::once(&source_dir.to_path_buf())) {
+        for inc in includes
+            .iter()
+            .chain(std::iter::once(&source_dir.to_path_buf()))
+        {
             opt_strings.push(
                 CString::new(format!("--include-path={}", inc.display()))
                     .map_err(|_| "Invalid include path".to_string())?,
@@ -179,20 +187,29 @@ impl NvrtcApi {
         if fast_math {
             opt_strings.push(CString::new("--use_fast_math").unwrap());
         }
-        let opt_ptrs: Vec<*const std::ffi::c_char> = opt_strings.iter().map(|s| s.as_ptr()).collect();
+        let opt_ptrs: Vec<*const std::ffi::c_char> =
+            opt_strings.iter().map(|s| s.as_ptr()).collect();
 
         let mut prog: NvrtcProgram = ptr::null_mut();
         let create_status = unsafe {
-            (self.create_program)(&mut prog, code_c.as_ptr(), name_c.as_ptr(), 0, ptr::null(), ptr::null())
+            (self.create_program)(
+                &mut prog,
+                code_c.as_ptr(),
+                name_c.as_ptr(),
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
         };
         if create_status != 0 {
-            return Err(format!("nvrtcCreateProgram failed with status {create_status}"));
+            return Err(format!(
+                "nvrtcCreateProgram failed with status {create_status}"
+            ));
         }
 
         let result = (|| {
-            let status = unsafe {
-                (self.compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr())
-            };
+            let status =
+                unsafe { (self.compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr()) };
             let mut log_size = 0usize;
             unsafe { (self.get_program_log_size)(prog, &mut log_size) };
             if log_size > 1 {
@@ -342,7 +359,10 @@ fn find_nvrtc(cuda_root: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
         if candidate.is_file() {
             return Ok(candidate);
         }
-        return Err(format!("UMZI_NVRTC_ROOT did not contain {}", candidate.display()));
+        return Err(format!(
+            "UMZI_NVRTC_ROOT did not contain {}",
+            candidate.display()
+        ));
     }
     for root in std::iter::once(cuda_root).chain(roots.iter().map(PathBuf::as_path)) {
         let candidate = root.join(NVRTC_REL);
@@ -397,7 +417,10 @@ fn main() {
 
     for (family, _) in KERNEL_FAMILIES {
         let dir = native_dir.join("kernels").join(family);
-        println!("cargo:rerun-if-changed={}", dir.join("kernels.cu").display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            dir.join("kernels.cu").display()
+        );
         if dir.join("fp16.cuh").is_file() {
             println!("cargo:rerun-if-changed={}", dir.join("fp16.cuh").display());
         }
@@ -433,7 +456,10 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| headers.clone());
     if !crt.join("crt/mma.h").is_file() {
-        panic!("CUDA CRT headers (crt/mma.h) not found under {}", crt.display());
+        panic!(
+            "CUDA CRT headers (crt/mma.h) not found under {}",
+            crt.display()
+        );
     }
 
     let cccl = env::var_os("UMZI_CCCL_INCLUDE")
@@ -459,7 +485,10 @@ fn main() {
             .split_whitespace()
             .map(ToString::to_string)
             .collect(),
-        _ => DEFAULT_CUBIN_TARGETS.iter().map(|s| (*s).to_string()).collect(),
+        _ => DEFAULT_CUBIN_TARGETS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
     };
 
     let nvrtc = NvrtcApi::load(&nvrtc_path).unwrap_or_else(|e| panic!("{e}"));

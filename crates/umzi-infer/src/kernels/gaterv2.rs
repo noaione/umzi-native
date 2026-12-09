@@ -7,7 +7,9 @@ use std::time::Instant;
 use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_common::binary::BinaryReader;
 use umzi_common::model::{Dtype, IoDesc, TensorDesc};
-use umzi_common::{Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints};
+use umzi_common::{
+    Digest, ModelFamily, ModelInfo, ModelPackage, Precision, Shape, TilingConstraints,
+};
 use umzi_cuda::kernels::kernel_images;
 use umzi_cuda::sys::cublaslt::{CUBLAS_STATUS_SUCCESS, CUDA_R_16F, CUDA_R_32F};
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUstream};
@@ -18,9 +20,9 @@ use umzi_cuda::sys::cudnn::{
 use umzi_cuda::{
     ConvChoice, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent, CudaGraphExec,
     CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnHandleGuard, CudnnLegacyConv,
-    DeviceBuffer, GemmChoice, KernelImage, PlanCacheStatus, PlanShape, PrimaryContext,
-    check_cudnn, cublaslt_version, device_used_bytes, device_vram_info, drain_failure,
-    float_to_half, hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    DeviceBuffer, GemmChoice, KernelImage, PlanCacheStatus, PlanShape, PrimaryContext, check_cudnn,
+    cublaslt_version, device_used_bytes, device_vram_info, drain_failure, float_to_half,
+    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
     require_device_memory,
 };
 
@@ -510,7 +512,13 @@ impl Gaterv2Session {
         let blas_shared = CublasLtHandleGuard::create()?;
 
         let (weights32, weights16, offsets32, offsets16, weight32_bytes, weight16_bytes) =
-            Self::upload_weights(primary.context, primary.device, &network, data, &package_offsets)?;
+            Self::upload_weights(
+                primary.context,
+                primary.device,
+                &network,
+                data,
+                &package_offsets,
+            )?;
         let w32_ptr = weights32.as_ptr();
         let w16_ptr = weights16.as_ptr();
 
@@ -597,7 +605,10 @@ impl Gaterv2Session {
             setup_ms: [0.0; 4],
             startup_used: [0; 4],
             timed_plans: 0,
-            cache_dir: options.cache_dir.clone().filter(|p| !p.as_os_str().is_empty()),
+            cache_dir: options
+                .cache_dir
+                .clone()
+                .filter(|p| !p.as_os_str().is_empty()),
             cache_environment,
             plan_key: [0u8; 32],
             cache_environment_error,
@@ -654,7 +665,13 @@ impl Gaterv2Session {
         tune_plans: bool,
         workspace_limit: u64,
     ) -> Result<Digest> {
-        let base = hash_plan_environment(ModelFamily::GateRV2.id(), PLAN_SCHEMA, digest, image, device)?;
+        let base = hash_plan_environment(
+            ModelFamily::GateRV2.id(),
+            PLAN_SCHEMA,
+            digest,
+            image,
+            device,
+        )?;
         let algo_size = std::mem::size_of::<umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo>() as u64;
         let blas_ver = cublaslt_version()? as u64;
         let mut hasher = Sha256::new();
@@ -681,12 +698,31 @@ impl Gaterv2Session {
         };
         fp32(&mut use_mask, &[net.in_w, net.in_b, net.out_w, net.out_b]);
         let mark_meta = |mask: &mut [u8], m: &Meta| {
-            fp32(mask, &[
-                m.norm_scale, m.norm_offset, m.local_w, m.local_b, m.sca_w, m.sca_b, m.gamma0,
-                m.glob_scale, m.glob_offset, m.square_w, m.square_b, m.row_w, m.row_b,
-                m.column_w, m.column_b, m.gamma1,
-            ]);
-            fp16(mask, &[m.expand_w, m.expand_b, m.fc1_w, m.fc1_b, m.fc2_w, m.fc2_b]);
+            fp32(
+                mask,
+                &[
+                    m.norm_scale,
+                    m.norm_offset,
+                    m.local_w,
+                    m.local_b,
+                    m.sca_w,
+                    m.sca_b,
+                    m.gamma0,
+                    m.glob_scale,
+                    m.glob_offset,
+                    m.square_w,
+                    m.square_b,
+                    m.row_w,
+                    m.row_b,
+                    m.column_w,
+                    m.column_b,
+                    m.gamma1,
+                ],
+            );
+            fp16(
+                mask,
+                &[m.expand_w, m.expand_b, m.fc1_w, m.fc1_b, m.fc2_w, m.fc2_b],
+            );
         };
         for level in &net.encoder {
             for m in &level.blocks {
@@ -696,7 +732,16 @@ impl Gaterv2Session {
         }
         for block in &net.latent {
             fp32(&mut use_mask, &[block.scale, block.offset, block.qkv_b]);
-            fp16(&mut use_mask, &[block.fc1_w, block.fc1_b, block.qkv_w, block.fc2_w, block.fc2_b]);
+            fp16(
+                &mut use_mask,
+                &[
+                    block.fc1_w,
+                    block.fc1_b,
+                    block.qkv_w,
+                    block.fc2_w,
+                    block.fc2_b,
+                ],
+            );
         }
         for level in &net.decoder {
             fp16(&mut use_mask, &[level.scale_w, level.shor_w, level.shor_b]);
@@ -720,7 +765,11 @@ impl Gaterv2Session {
             values[idx] = f32::from_le_bytes(chunk.try_into().unwrap());
         }
 
-        let to_krsc = |values: &mut [f32], index: usize, outputs: usize, inputs: usize, row_fn: &dyn Fn(usize) -> usize| {
+        let to_krsc = |values: &mut [f32],
+                       index: usize,
+                       outputs: usize,
+                       inputs: usize,
+                       row_fn: &dyn Fn(usize) -> usize| {
             let base = (package_offsets[index] as usize) / 4;
             let original = values[base..base + outputs * inputs * 9].to_vec();
             for o in 0..outputs {
@@ -760,7 +809,9 @@ impl Gaterv2Session {
         for level in &net.decoder {
             let half = level.dim;
             let dim = 2 * half;
-            to_krsc(&mut values, level.scale_w, 2 * dim, dim, &|o| (o % 4) * half + o / 4);
+            to_krsc(&mut values, level.scale_w, 2 * dim, dim, &|o| {
+                (o % 4) * half + o / 4
+            });
             pack_local_weights(&mut values, level);
         }
 
@@ -897,7 +948,11 @@ impl Gaterv2Session {
 
     const fn gate_grid(channels: i32, h: i32, w: i32, n: i32) -> (u32, u32, u32) {
         let columns = THREADS / (channels / 2);
-        (((w + columns - 1) / columns) as u32, ((h + 3) / 4) as u32, n as u32)
+        (
+            ((w + columns - 1) / columns) as u32,
+            ((h + 3) / 4) as u32,
+            n as u32,
+        )
     }
 
     fn io_bytes_for(&self, s: GaterShape) -> u64 {
@@ -909,7 +964,8 @@ impl Gaterv2Session {
         let pixels = (s.h as u64) * (s.w as u64);
         let levels = self.arch.levels as usize;
         let aligned = |b: u64| (b + 255) & !255;
-        let features = |level: usize| n * (self.arch.dim(level) as u64) * (pixels >> (2 * level)) * 2;
+        let features =
+            |level: usize| n * (self.arch.dim(level) as u64) * (pixels >> (2 * level)) * 2;
         let mut prefix = 0u64;
         let mut skip_ends = [0u64; MAX_LEVELS + 1];
         for (level, slot) in skip_ends.iter_mut().enumerate().take(levels + 1) {
@@ -962,7 +1018,8 @@ impl Gaterv2Session {
         let pixels = (s.h as u64) * (s.w as u64);
         let levels = self.arch.levels as usize;
         let aligned = |b: u64| (b + 255) & !255;
-        let features = |level: usize| n * (self.arch.dim(level) as u64) * (pixels >> (2 * level)) * 2;
+        let features =
+            |level: usize| n * (self.arch.dim(level) as u64) * (pixels >> (2 * level)) * 2;
         let mut prefix = 0u64;
         let mut skip_offsets = [0u64; MAX_LEVELS + 1];
         let mut skip_ends = [0u64; MAX_LEVELS + 1];
@@ -1005,7 +1062,8 @@ impl Gaterv2Session {
 
         let ctx = self.shared.primary.context;
         let dev = self.shared.primary.device;
-        self.arena = DeviceBuffer::alloc(ctx, dev, (arena_bytes as usize).max(256), "GateRV2 arena")?;
+        self.arena =
+            DeviceBuffer::alloc(ctx, dev, (arena_bytes as usize).max(256), "GateRV2 arena")?;
         self.activation_bytes += arena_bytes as usize;
         let arena_ptr = self.arena.as_ptr();
         memset_d8_async(arena_ptr, 0, arena_bytes as usize, stream)?;
@@ -1024,9 +1082,21 @@ impl Gaterv2Session {
         self.key_sum = arena_ptr + key_offset;
         self.value_sum = arena_ptr + value_offset;
         self.matrix = arena_ptr + matrix_offset;
-        self.key_part = if c > 1 { arena_ptr + key_part_offset } else { 0 };
-        self.value_part = if c > 1 { arena_ptr + value_part_offset } else { 0 };
-        self.matrix_part = if c > 1 { arena_ptr + matrix_part_offset } else { 0 };
+        self.key_part = if c > 1 {
+            arena_ptr + key_part_offset
+        } else {
+            0
+        };
+        self.value_part = if c > 1 {
+            arena_ptr + value_part_offset
+        } else {
+            0
+        };
+        self.matrix_part = if c > 1 {
+            arena_ptr + matrix_part_offset
+        } else {
+            0
+        };
         Ok(())
     }
 
@@ -1069,12 +1139,8 @@ impl Gaterv2Session {
         self.stream.synchronize()?;
         self.scratch = DeviceBuffer::empty(ctx);
         if bytes > 0 {
-            self.scratch = DeviceBuffer::alloc(
-                ctx,
-                self.shared.primary.device,
-                bytes,
-                "GateRV2 workspace",
-            )?;
+            self.scratch =
+                DeviceBuffer::alloc(ctx, self.shared.primary.device, bytes, "GateRV2 workspace")?;
             self.peak_workspace_bytes = self.peak_workspace_bytes.max(bytes);
             self.startup_used[1] = self.startup_used[1].max(device_used_bytes()?);
         }
@@ -1108,7 +1174,10 @@ impl Gaterv2Session {
 
     fn bind_stream(&self, target: CUstream) -> Result<()> {
         let api = CudaRuntime::cudnn()?;
-        check_cudnn(unsafe { (api.set_stream)(self.cudnn_raw(), target) }, "cudnnSetStream")?;
+        check_cudnn(
+            unsafe { (api.set_stream)(self.cudnn_raw(), target) },
+            "cudnnSetStream",
+        )?;
         Ok(())
     }
 
@@ -1148,15 +1217,25 @@ impl Gaterv2Session {
         let stream_raw = self.stream.raw();
         self.allocate_activations(p, stream_raw)?;
         self.prepared = p;
-        self.local_part =
-            DeviceBuffer::alloc(ctx, dev, (local_bytes as usize).max(256), "GateRV2 local_part")?;
+        self.local_part = DeviceBuffer::alloc(
+            ctx,
+            dev,
+            (local_bytes as usize).max(256),
+            "GateRV2 local_part",
+        )?;
         self.activation_bytes += local_bytes as usize;
-        self.multiplier =
-            DeviceBuffer::alloc(ctx, dev, (mult_bytes as usize).max(256), "GateRV2 multiplier")?;
+        self.multiplier = DeviceBuffer::alloc(
+            ctx,
+            dev,
+            (mult_bytes as usize).max(256),
+            "GateRV2 multiplier",
+        )?;
         self.activation_bytes += mult_bytes as usize;
         self.io_bytes = stage_bytes;
-        self.stage_in = DeviceBuffer::alloc(ctx, dev, stage_bytes as usize, "GateRV2 staging input")?;
-        self.stage_out = DeviceBuffer::alloc(ctx, dev, stage_bytes as usize, "GateRV2 staging output")?;
+        self.stage_in =
+            DeviceBuffer::alloc(ctx, dev, stage_bytes as usize, "GateRV2 staging input")?;
+        self.stage_out =
+            DeviceBuffer::alloc(ctx, dev, stage_bytes as usize, "GateRV2 staging output")?;
         memset_d8_async(self.stage_in.as_ptr(), 0, stage_bytes as usize, stream_raw)?;
         self.request = p;
         self.startup_used[1] = device_used_bytes()?;
@@ -1358,7 +1437,8 @@ impl Gaterv2Session {
                     ));
                 }
                 let mut best = BAD_TIMING;
-                let mut chosen: Option<(umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo, usize)> = None;
+                let mut chosen: Option<(umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo, usize)> =
+                    None;
                 for cand in &results {
                     if cand.state != CUBLAS_STATUS_SUCCESS
                         || (cand.workspace_size as u64) > self.workspace_limit
@@ -1592,14 +1672,23 @@ impl Gaterv2Session {
             )));
         }
         let mut total = self.prepared.n * pixels;
-        let mut scale_ptr = if out_norm != 0 { self.param(scale_idx)? } else { 0 };
-        let mut offset_ptr = if out_norm != 0 { self.param(offset_idx)? } else { 0 };
+        let mut scale_ptr = if out_norm != 0 {
+            self.param(scale_idx)?
+        } else {
+            0
+        };
+        let mut offset_ptr = if out_norm != 0 {
+            self.param(offset_idx)?
+        } else {
+            0
+        };
         let mut ch = channels;
         let mut l_arg = lanes;
         let mut px = pixels;
         let mut w_arg = width;
         let mut inv_sqrt = (1.0f64 / (f64::from(channels).sqrt())) as f32;
-        let grid_x = (u64::from(total as u32) * u64::from(lanes as u32)).div_ceil(THREADS as u64) as u32;
+        let grid_x =
+            (u64::from(total as u32) * u64::from(lanes as u32)).div_ceil(THREADS as u64) as u32;
         self.launch3(
             stream,
             mode,
@@ -1651,7 +1740,18 @@ impl Gaterv2Session {
         let hidden = 3 * dim / 2;
         let full_tile = dim == 32 && h == 128 && w == 128;
 
-        self.gemm(stream, expanded, self.norm, dim, dim, 2 * dim, rows, m.expand_w, m.expand_b, false)?;
+        self.gemm(
+            stream,
+            expanded,
+            self.norm,
+            dim,
+            dim,
+            2 * dim,
+            rows,
+            m.expand_w,
+            m.expand_b,
+            false,
+        )?;
 
         let grid = Self::gate_grid(dim, h, w, n);
         let mut tiles = (grid.0 * grid.1) as i32;
@@ -1666,7 +1766,11 @@ impl Gaterv2Session {
             let mut w_arg = w;
             self.launch3(
                 stream,
-                if full_tile { KernelFn::LocalGate32 } else { KernelFn::LocalGate },
+                if full_tile {
+                    KernelFn::LocalGate32
+                } else {
+                    KernelFn::LocalGate
+                },
                 grid,
                 THREADS as u32,
                 &mut [
@@ -1708,7 +1812,11 @@ impl Gaterv2Session {
         }
         self.pixel_norm(
             stream,
-            if full_tile { KernelFn::NormScaled32 } else { KernelFn::NormScaled },
+            if full_tile {
+                KernelFn::NormScaled32
+            } else {
+                KernelFn::NormScaled
+            },
             x,
             self.norm,
             self.gated,
@@ -1721,7 +1829,18 @@ impl Gaterv2Session {
             w,
         )?;
 
-        self.gemm(stream, expanded, self.norm, dim, dim, 2 * hidden, rows, m.fc1_w, m.fc1_b, false)?;
+        self.gemm(
+            stream,
+            expanded,
+            self.norm,
+            dim,
+            dim,
+            2 * hidden,
+            rows,
+            m.fc1_w,
+            m.fc1_b,
+            false,
+        )?;
 
         let gate_vectors = rows * (hidden / 8);
         let mut g_ptr = self.gated;
@@ -1733,16 +1852,21 @@ impl Gaterv2Session {
         let mut cl_w = self.param(m.column_w)?;
         let mut cl_b = self.param(m.column_b)?;
         if full_tile {
-            self.elementwise(stream, KernelFn::InceptionGate32, gate_vectors, &mut [
-                (&mut g_ptr as *mut u64).cast(),
-                (&mut ex_ptr as *mut u64).cast(),
-                (&mut sq_w as *mut u64).cast(),
-                (&mut sq_b as *mut u64).cast(),
-                (&mut rw_w as *mut u64).cast(),
-                (&mut rw_b as *mut u64).cast(),
-                (&mut cl_w as *mut u64).cast(),
-                (&mut cl_b as *mut u64).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::InceptionGate32,
+                gate_vectors,
+                &mut [
+                    (&mut g_ptr as *mut u64).cast(),
+                    (&mut ex_ptr as *mut u64).cast(),
+                    (&mut sq_w as *mut u64).cast(),
+                    (&mut sq_b as *mut u64).cast(),
+                    (&mut rw_w as *mut u64).cast(),
+                    (&mut rw_b as *mut u64).cast(),
+                    (&mut cl_w as *mut u64).cast(),
+                    (&mut cl_b as *mut u64).cast(),
+                ],
+            )?;
         } else if dim % 64 == 0 {
             let branch_vectors = u64::from(rows as u32) * u64::from((dim / 64) as u32);
             let mut direct = (9 * branch_vectors).div_ceil(THREADS as u64) as u32;
@@ -1777,24 +1901,35 @@ impl Gaterv2Session {
             let mut dim_arg = dim;
             let mut h_arg = h;
             let mut w_arg = w;
-            self.elementwise(stream, KernelFn::InceptionGate, gate_vectors, &mut [
-                (&mut g_ptr as *mut u64).cast(),
-                (&mut ex_ptr as *mut u64).cast(),
-                (&mut sq_w as *mut u64).cast(),
-                (&mut sq_b as *mut u64).cast(),
-                (&mut rw_w as *mut u64).cast(),
-                (&mut rw_b as *mut u64).cast(),
-                (&mut cl_w as *mut u64).cast(),
-                (&mut cl_b as *mut u64).cast(),
-                (&mut dim_arg as *mut i32).cast(),
-                (&mut h_arg as *mut i32).cast(),
-                (&mut w_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::InceptionGate,
+                gate_vectors,
+                &mut [
+                    (&mut g_ptr as *mut u64).cast(),
+                    (&mut ex_ptr as *mut u64).cast(),
+                    (&mut sq_w as *mut u64).cast(),
+                    (&mut sq_b as *mut u64).cast(),
+                    (&mut rw_w as *mut u64).cast(),
+                    (&mut rw_b as *mut u64).cast(),
+                    (&mut cl_w as *mut u64).cast(),
+                    (&mut cl_b as *mut u64).cast(),
+                    (&mut dim_arg as *mut i32).cast(),
+                    (&mut h_arg as *mut i32).cast(),
+                    (&mut w_arg as *mut i32).cast(),
+                ],
+            )?;
         }
 
-        self.gemm(stream, expanded, self.gated, hidden, hidden, dim, rows, m.fc2_w, m.fc2_b, false)?;
+        self.gemm(
+            stream, expanded, self.gated, hidden, hidden, dim, rows, m.fc2_w, m.fc2_b, false,
+        )?;
         let finish = if full_tile {
-            if next.present { KernelFn::NormMish32 } else { KernelFn::Mish32 }
+            if next.present {
+                KernelFn::NormMish32
+            } else {
+                KernelFn::Mish32
+            }
         } else {
             KernelFn::NormMish
         };
@@ -1825,7 +1960,18 @@ impl Gaterv2Session {
         let hidden = 3 * dim / 2;
         let stride = 2 * keys + dim;
 
-        self.gemm(stream, expanded, self.norm, dim, dim, 2 * hidden, rows, block.fc1_w, block.fc1_b, false)?;
+        self.gemm(
+            stream,
+            expanded,
+            self.norm,
+            dim,
+            dim,
+            2 * hidden,
+            rows,
+            block.fc1_w,
+            block.fc1_b,
+            false,
+        )?;
         self.gemm(
             stream,
             self.qkv,
@@ -1937,20 +2083,36 @@ impl Gaterv2Session {
             let mut k_arg = keys;
             let mut v_arg = dim;
             let mut t_arg = t;
-            self.elementwise(stream, KernelFn::AttentionGate, rows * (hidden / 8), &mut [
-                (&mut g as *mut u64).cast(),
-                (&mut ex as *mut u64).cast(),
-                (&mut qkv as *mut u64).cast(),
-                (&mut ks as *mut u64).cast(),
-                (&mut vs as *mut u64).cast(),
-                (&mut mat as *mut u64).cast(),
-                (&mut k_arg as *mut i32).cast(),
-                (&mut v_arg as *mut i32).cast(),
-                (&mut t_arg as *mut i32).cast(),
-            ])?;
+            self.elementwise(
+                stream,
+                KernelFn::AttentionGate,
+                rows * (hidden / 8),
+                &mut [
+                    (&mut g as *mut u64).cast(),
+                    (&mut ex as *mut u64).cast(),
+                    (&mut qkv as *mut u64).cast(),
+                    (&mut ks as *mut u64).cast(),
+                    (&mut vs as *mut u64).cast(),
+                    (&mut mat as *mut u64).cast(),
+                    (&mut k_arg as *mut i32).cast(),
+                    (&mut v_arg as *mut i32).cast(),
+                    (&mut t_arg as *mut i32).cast(),
+                ],
+            )?;
         }
 
-        self.gemm(stream, expanded, self.gated, hidden, hidden, dim, rows, block.fc2_w, block.fc2_b, false)?;
+        self.gemm(
+            stream,
+            expanded,
+            self.gated,
+            hidden,
+            hidden,
+            dim,
+            rows,
+            block.fc2_w,
+            block.fc2_b,
+            false,
+        )?;
         self.pixel_norm(
             stream,
             KernelFn::NormMish,
@@ -2009,12 +2171,24 @@ impl Gaterv2Session {
             let mut in_ptr = self.input_rgb;
             let mut iw = self.param(self.network.in_w)?;
             let mut ib = self.param(self.network.in_b)?;
-            let mut l0s = if level0.present { self.param(level0.scale)? } else { 0 };
-            let mut l0o = if level0.present { self.param(level0.offset)? } else { 0 };
+            let mut l0s = if level0.present {
+                self.param(level0.scale)?
+            } else {
+                0
+            };
+            let mut l0o = if level0.present {
+                self.param(level0.offset)?
+            } else {
+                0
+            };
             let mut inv_sqrt = (1.0f64 / f64::from(base).sqrt()) as f32;
             self.elementwise(
                 stream,
-                if self.fp16 { KernelFn::InputF16 } else { KernelFn::InputF32 },
+                if self.fp16 {
+                    KernelFn::InputF16
+                } else {
+                    KernelFn::InputF32
+                },
                 n * height * width,
                 &mut [
                     (&mut s0 as *mut u64).cast(),
@@ -2040,8 +2214,25 @@ impl Gaterv2Session {
             let h = height >> level;
             let w = width >> level;
             let dim = item.dim as i32;
-            self.run_blocks(stream, &item.blocks, self.skips[level], self.projected[level], h, w, NextNorm::default())?;
-            self.conv3x3(stream, self.downsampled[level], self.skips[level], dim, dim / 2, h, w, item.scale_w)?;
+            self.run_blocks(
+                stream,
+                &item.blocks,
+                self.skips[level],
+                self.projected[level],
+                h,
+                w,
+                NextNorm::default(),
+            )?;
+            self.conv3x3(
+                stream,
+                self.downsampled[level],
+                self.skips[level],
+                dim,
+                dim / 2,
+                h,
+                w,
+                item.scale_w,
+            )?;
             let deepest = level + 1 == levels;
             let next = if deepest {
                 NextNorm {
@@ -2055,7 +2246,11 @@ impl Gaterv2Session {
             self.pixel_norm(
                 stream,
                 KernelFn::NormUnshuffle,
-                if deepest { self.latent_x } else { self.skips[level + 1] },
+                if deepest {
+                    self.latent_x
+                } else {
+                    self.skips[level + 1]
+                },
                 if next.present { self.norm } else { 0 },
                 self.downsampled[level],
                 0,
@@ -2092,7 +2287,11 @@ impl Gaterv2Session {
             let dim = 2 * half;
             let h = low_h << i;
             let w = low_w << i;
-            let source = if i > 0 { self.skips[level + 1] } else { self.latent_x };
+            let source = if i > 0 {
+                self.skips[level + 1]
+            } else {
+                self.latent_x
+            };
             let skip = self.skips[level];
             let up = self.upsampled[level];
             let concat = self.projected[level];
@@ -2105,16 +2304,32 @@ impl Gaterv2Session {
                 let mut half_arg = half;
                 let mut h2 = 2 * h;
                 let mut w2 = 2 * w;
-                self.elementwise(stream, KernelFn::ShuffleConcat, n * pixels * (dim / 8), &mut [
-                    (&mut c_ptr as *mut u64).cast(),
-                    (&mut u_ptr as *mut u64).cast(),
-                    (&mut s_ptr as *mut u64).cast(),
-                    (&mut half_arg as *mut i32).cast(),
-                    (&mut h2 as *mut i32).cast(),
-                    (&mut w2 as *mut i32).cast(),
-                ])?;
+                self.elementwise(
+                    stream,
+                    KernelFn::ShuffleConcat,
+                    n * pixels * (dim / 8),
+                    &mut [
+                        (&mut c_ptr as *mut u64).cast(),
+                        (&mut u_ptr as *mut u64).cast(),
+                        (&mut s_ptr as *mut u64).cast(),
+                        (&mut half_arg as *mut i32).cast(),
+                        (&mut h2 as *mut i32).cast(),
+                        (&mut w2 as *mut i32).cast(),
+                    ],
+                )?;
             }
-            self.gemm(stream, skip, concat, dim, dim, half, n * pixels, item.shor_w, item.shor_b, false)?;
+            self.gemm(
+                stream,
+                skip,
+                concat,
+                dim,
+                dim,
+                half,
+                n * pixels,
+                item.shor_w,
+                item.shor_b,
+                false,
+            )?;
             let first = Self::first_norm(&item);
             if first.present {
                 self.pixel_norm(
@@ -2132,7 +2347,15 @@ impl Gaterv2Session {
                     2 * w,
                 )?;
             }
-            self.run_blocks(stream, &item.blocks, skip, concat, 2 * h, 2 * w, NextNorm::default())?;
+            self.run_blocks(
+                stream,
+                &item.blocks,
+                skip,
+                concat,
+                2 * h,
+                2 * w,
+                NextNorm::default(),
+            )?;
         }
 
         let mut out_ptr = self.output_rgb;
@@ -2142,7 +2365,11 @@ impl Gaterv2Session {
         let mut in_ptr = self.input_rgb;
         self.elementwise(
             stream,
-            if self.fp16 { KernelFn::OutputF16 } else { KernelFn::OutputF32 },
+            if self.fp16 {
+                KernelFn::OutputF16
+            } else {
+                KernelFn::OutputF32
+            },
             n * h0 * w0,
             &mut [
                 (&mut out_ptr as *mut u64).cast(),
@@ -2193,8 +2420,15 @@ impl Gaterv2Session {
         let ctx = self.shared.primary.context;
         let dev = self.shared.primary.device;
         let bytes = self.io_bytes as usize;
-        let needed = (if self.stage_out.as_ptr() == 0 { bytes } else { 0 })
-            + (if self.stage_in.as_ptr() == 0 { bytes } else { 0 });
+        let needed = (if self.stage_out.as_ptr() == 0 {
+            bytes
+        } else {
+            0
+        }) + (if self.stage_in.as_ptr() == 0 {
+            bytes
+        } else {
+            0
+        });
         require_device_memory(needed, "GateRV2 staging buffers", dev)?;
         if self.stage_out.as_ptr() == 0 {
             self.stage_out = DeviceBuffer::alloc(ctx, dev, bytes, "GateRV2 staging output")?;
@@ -2320,12 +2554,16 @@ impl KernelSession for Gaterv2Session {
         let st_out = self.stage_out.as_ptr();
         let res = (|| -> Result<()> {
             umzi_cuda::check_cuda(
-                unsafe { (api.cu_memcpy_h_to_d_async)(st_in, input.as_ptr().cast(), bytes, stream) },
+                unsafe {
+                    (api.cu_memcpy_h_to_d_async)(st_in, input.as_ptr().cast(), bytes, stream)
+                },
                 "cuMemcpyHtoDAsync",
             )?;
             self.enqueue_shape(concrete, st_in, st_out, stream)?;
             umzi_cuda::check_cuda(
-                unsafe { (api.cu_memcpy_d_to_h_async)(output.as_mut_ptr().cast(), st_out, bytes, stream) },
+                unsafe {
+                    (api.cu_memcpy_d_to_h_async)(output.as_mut_ptr().cast(), st_out, bytes, stream)
+                },
                 "cuMemcpyDtoHAsync",
             )?;
             self.stream.synchronize()?;
@@ -2429,7 +2667,10 @@ impl KernelSession for Gaterv2Session {
             ("plan_workspace_bytes", self.workspace_bytes as i64),
             ("fp32_weight_bytes", self.weight32_bytes as i64),
             ("fp16_weight_bytes", self.weight16_bytes as i64),
-            ("peak_plan_workspace_bytes", self.peak_workspace_bytes as i64),
+            (
+                "peak_plan_workspace_bytes",
+                self.peak_workspace_bytes as i64,
+            ),
         ]
     }
 

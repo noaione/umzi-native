@@ -175,7 +175,12 @@ impl GateRV2Model {
     fn __repr__(&self) -> String {
         format!(
             "GateRV2Model(base_channels={}, scale={}, alignment={}, latent_blocks={}, parameters={}, weight_bytes={})",
-            self.base_channels, self.scale, self.alignment, self.latent_blocks, self.parameters, self.weight_bytes
+            self.base_channels,
+            self.scale,
+            self.alignment,
+            self.latent_blocks,
+            self.parameters,
+            self.weight_bytes
         )
     }
 }
@@ -230,7 +235,12 @@ impl MoESRModel {
     fn __repr__(&self) -> String {
         format!(
             "MoESRModel(scale={}, base_channels={}, groups={}, full_blocks={}, reduced_blocks={}, weight_bytes={})",
-            self.scale, self.base_channels, self.groups, self.full_blocks, self.reduced_blocks, self.weight_bytes
+            self.scale,
+            self.base_channels,
+            self.groups,
+            self.full_blocks,
+            self.reduced_blocks,
+            self.weight_bytes
         )
     }
 }
@@ -276,7 +286,12 @@ impl GFISRv2Model {
     fn __repr__(&self) -> String {
         format!(
             "GFISRv2Model(scale={}, base_channels={}, blocks={}, hidden_channels={}, fourier_channels={}, weight_bytes={})",
-            self.scale, self.base_channels, self.blocks, self.hidden_channels, self.fourier_channels, self.weight_bytes
+            self.scale,
+            self.base_channels,
+            self.blocks,
+            self.hidden_channels,
+            self.fourier_channels,
+            self.weight_bytes
         )
     }
 }
@@ -325,7 +340,12 @@ impl SMoSRModel {
     fn __repr__(&self) -> String {
         format!(
             "SMoSRModel(scale={}, base_channels={}, first_blocks={}, middle_blocks={}, end_blocks={}, weight_bytes={})",
-            self.scale, self.base_channels, self.first_blocks, self.middle_blocks, self.end_blocks, self.weight_bytes
+            self.scale,
+            self.base_channels,
+            self.first_blocks,
+            self.middle_blocks,
+            self.end_blocks,
+            self.weight_bytes
         )
     }
 }
@@ -383,7 +403,11 @@ impl FiGSRModel {
     fn __repr__(&self) -> String {
         format!(
             "FiGSRModel(scale={}, base_channels={}, blocks_per_group={}, hidden_channels={}, weight_bytes={})",
-            self.scale, self.base_channels, self.blocks_per_group, self.hidden_channels, self.weight_bytes
+            self.scale,
+            self.base_channels,
+            self.blocks_per_group,
+            self.hidden_channels,
+            self.weight_bytes
         )
     }
 }
@@ -438,7 +462,13 @@ impl MoSRModel {
     fn __repr__(&self) -> String {
         format!(
             "MoSRModel(scale={}, blocks={}, dim={}, hidden={}, kernel_size={}, upsampler={:?}, weight_bytes={})",
-            self.scale, self.blocks, self.dim, self.hidden, self.kernel_size, self.upsampler, self.weight_bytes
+            self.scale,
+            self.blocks,
+            self.dim,
+            self.hidden,
+            self.kernel_size,
+            self.upsampler,
+            self.weight_bytes
         )
     }
 }

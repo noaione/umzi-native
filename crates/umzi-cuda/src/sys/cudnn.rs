@@ -153,7 +153,8 @@ pub struct CudnnApi {
     pub set_stream: unsafe extern "system" fn(CudnnHandle, CUstream) -> CudnnStatus,
 
     // Legacy 2D convolution descriptors (used by GateRV3/GateRV2/etc.)
-    pub create_tensor_descriptor: unsafe extern "system" fn(*mut CudnnTensorDescriptor) -> CudnnStatus,
+    pub create_tensor_descriptor:
+        unsafe extern "system" fn(*mut CudnnTensorDescriptor) -> CudnnStatus,
     pub destroy_tensor_descriptor: unsafe extern "system" fn(CudnnTensorDescriptor) -> CudnnStatus,
     pub set_tensor4d_descriptor: unsafe extern "system" fn(
         CudnnTensorDescriptor,
@@ -164,7 +165,8 @@ pub struct CudnnApi {
         c_int,
         c_int,
     ) -> CudnnStatus,
-    pub create_filter_descriptor: unsafe extern "system" fn(*mut CudnnFilterDescriptor) -> CudnnStatus,
+    pub create_filter_descriptor:
+        unsafe extern "system" fn(*mut CudnnFilterDescriptor) -> CudnnStatus,
     pub destroy_filter_descriptor: unsafe extern "system" fn(CudnnFilterDescriptor) -> CudnnStatus,
     pub set_filter4d_descriptor: unsafe extern "system" fn(
         CudnnFilterDescriptor,
@@ -230,7 +232,8 @@ pub struct CudnnApi {
     // cuDNN 9 Backend Graph API
     pub backend_create_descriptor:
         unsafe extern "system" fn(c_int, *mut CudnnBackendDescriptor) -> CudnnStatus,
-    pub backend_destroy_descriptor: unsafe extern "system" fn(CudnnBackendDescriptor) -> CudnnStatus,
+    pub backend_destroy_descriptor:
+        unsafe extern "system" fn(CudnnBackendDescriptor) -> CudnnStatus,
     pub backend_set_attribute: unsafe extern "system" fn(
         CudnnBackendDescriptor,
         c_int,

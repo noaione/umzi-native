@@ -15,8 +15,8 @@ use pyo3::types::{PyDict, PyTuple};
 use umzi_common::model::Dtype;
 use umzi_common::tiling::{OverlapMethod, PageFormat, TileLayout, TilingOptions};
 use umzi_infer::{
-    CacheStatus, InferError, InferenceSession as RustSession, Precision, SessionOptions as RustOptions,
-    Shape,
+    CacheStatus, InferError, InferenceSession as RustSession, Precision,
+    SessionOptions as RustOptions, Shape,
 };
 
 fn to_py_err(err: InferError) -> PyErr {
@@ -183,7 +183,11 @@ impl InferenceSession {
             "mixed" => Precision::Mixed,
             "fp16" => Precision::Fp16,
             "fp32" => Precision::Fp32,
-            _ => return Err(PyValueError::new_err("precision must be 'mixed', 'fp16', or 'fp32'")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "precision must be 'mixed', 'fp16', or 'fp32'",
+                ));
+            }
         };
         let rust_opts = RustOptions {
             device_id: opts.device_id,
@@ -268,11 +272,17 @@ impl InferenceSession {
         open_mut(&mut guard)?.prepare(shape).map_err(to_py_err)
     }
 
-    fn estimate_memory<'py>(&self, py: Python<'py>, shape: Vec<u32>) -> PyResult<Bound<'py, PyDict>> {
+    fn estimate_memory<'py>(
+        &self,
+        py: Python<'py>,
+        shape: Vec<u32>,
+    ) -> PyResult<Bound<'py, PyDict>> {
         let shape = Shape::from_dims(&shape).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let mem = {
             let guard = self.lock_session()?;
-            open_ref(&guard)?.estimate_memory(shape).map_err(to_py_err)?
+            open_ref(&guard)?
+                .estimate_memory(shape)
+                .map_err(to_py_err)?
         };
         let buffers = PyDict::new(py);
         buffers.set_item("weights", mem.buffer_bytes[0])?;
@@ -372,16 +382,22 @@ impl InferenceSession {
 
         match io_meta.input.dtype {
             Dtype::Float32 => {
-                let arr = sample
-                    .cast::<PyArray4<f32>>()
-                    .map_err(|_| PyTypeError::new_err("input must be a 4D float32 NumPy ndarray"))?;
+                let arr = sample.cast::<PyArray4<f32>>().map_err(|_| {
+                    PyTypeError::new_err("input must be a 4D float32 NumPy ndarray")
+                })?;
                 let ro = arr.readonly();
                 let dims: Vec<u32> = ro.shape().iter().map(|&d| d as u32).collect();
-                let shape = Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
+                let shape =
+                    Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
                 let io = sess.describe(shape).map_err(to_py_err)?;
-                let in_slice = ro.as_slice().map_err(|_| PyValueError::new_err("input must be contiguous"))?;
+                let in_slice = ro
+                    .as_slice()
+                    .map_err(|_| PyValueError::new_err("input must be contiguous"))?;
                 let in_bytes: &[u8] = unsafe {
-                    std::slice::from_raw_parts(in_slice.as_ptr().cast(), std::mem::size_of_val(in_slice))
+                    std::slice::from_raw_parts(
+                        in_slice.as_ptr().cast(),
+                        std::mem::size_of_val(in_slice),
+                    )
                 };
                 let od = io.output.shape.dimensions;
                 let mut out_vec = vec![0f32; (od[0] * od[1] * od[2] * od[3]) as usize];
@@ -390,7 +406,12 @@ impl InferenceSession {
                 };
                 sess.run(shape, in_bytes, out_bytes).map_err(to_py_err)?;
                 let out_arr = ndarray::Array4::from_shape_vec(
-                    (od[0] as usize, od[1] as usize, od[2] as usize, od[3] as usize),
+                    (
+                        od[0] as usize,
+                        od[1] as usize,
+                        od[2] as usize,
+                        od[3] as usize,
+                    ),
                     out_vec,
                 )
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
@@ -400,16 +421,22 @@ impl InferenceSession {
                 Ok(vec![out_arr])
             }
             Dtype::Float16 => {
-                let arr = sample
-                    .cast::<PyArray4<half::f16>>()
-                    .map_err(|_| PyTypeError::new_err("input must be a 4D float16 NumPy ndarray"))?;
+                let arr = sample.cast::<PyArray4<half::f16>>().map_err(|_| {
+                    PyTypeError::new_err("input must be a 4D float16 NumPy ndarray")
+                })?;
                 let ro = arr.readonly();
                 let dims: Vec<u32> = ro.shape().iter().map(|&d| d as u32).collect();
-                let shape = Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
+                let shape =
+                    Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
                 let io = sess.describe(shape).map_err(to_py_err)?;
-                let in_slice = ro.as_slice().map_err(|_| PyValueError::new_err("input must be contiguous"))?;
+                let in_slice = ro
+                    .as_slice()
+                    .map_err(|_| PyValueError::new_err("input must be contiguous"))?;
                 let in_bytes: &[u8] = unsafe {
-                    std::slice::from_raw_parts(in_slice.as_ptr().cast(), std::mem::size_of_val(in_slice))
+                    std::slice::from_raw_parts(
+                        in_slice.as_ptr().cast(),
+                        std::mem::size_of_val(in_slice),
+                    )
                 };
                 let od = io.output.shape.dimensions;
                 let mut out_vec = vec![half::f16::ZERO; (od[0] * od[1] * od[2] * od[3]) as usize];
@@ -418,7 +445,12 @@ impl InferenceSession {
                 };
                 sess.run(shape, in_bytes, out_bytes).map_err(to_py_err)?;
                 let out_arr = ndarray::Array4::from_shape_vec(
-                    (od[0] as usize, od[1] as usize, od[2] as usize, od[3] as usize),
+                    (
+                        od[0] as usize,
+                        od[1] as usize,
+                        od[2] as usize,
+                        od[3] as usize,
+                    ),
                     out_vec,
                 )
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
@@ -468,12 +500,20 @@ impl InferenceSession {
         let ov_method = match overlap_method.as_str() {
             "centered" => OverlapMethod::Centered,
             "linear" => OverlapMethod::Linear,
-            _ => return Err(PyValueError::new_err("overlap_method must be 'centered' or 'linear'")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "overlap_method must be 'centered' or 'linear'",
+                ));
+            }
         };
         let bg = match background.as_str() {
             "white" => 255u32,
             "black" => 0u32,
-            _ => return Err(PyValueError::new_err("background must be 'white' or 'black'")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "background must be 'white' or 'black'",
+                ));
+            }
         };
         let np = py.import("numpy")?;
         let raw_out = if let Some(dt) = output_dtype {
@@ -485,7 +525,9 @@ impl InferenceSession {
             } else if dtype.eq(&u8_dt)? {
                 false
             } else {
-                return Err(PyValueError::new_err("output_dtype must be uint8 or float32"));
+                return Err(PyValueError::new_err(
+                    "output_dtype must be uint8 or float32",
+                ));
             }
         } else {
             false
@@ -517,9 +559,12 @@ impl InferenceSession {
             || overlap < 0
             || height == 0
             || width == 0
-            || (ov_method == OverlapMethod::Linear && overlap >= tile_size - 2 * (info.context as i64))
+            || (ov_method == OverlapMethod::Linear
+                && overlap >= tile_size - 2 * (info.context as i64))
         {
-            return Err(PyValueError::new_err("Invalid GPU tiling dimensions or overlap"));
+            return Err(PyValueError::new_err(
+                "Invalid GPU tiling dimensions or overlap",
+            ));
         }
 
         let opts = TilingOptions {
@@ -527,7 +572,11 @@ impl InferenceSession {
             batch_size: batch_size as u32,
             overlap: overlap as u32,
             background: bg,
-            output_format: if raw_out { PageFormat::Float32 } else { PageFormat::U8 },
+            output_format: if raw_out {
+                PageFormat::Float32
+            } else {
+                PageFormat::U8
+            },
             overlap_method: ov_method,
             layout,
         };
@@ -583,13 +632,18 @@ impl InferenceSession {
         overlap_method: String,
         output_dtype: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        if !matches!(tiling.as_str(), "fixed" | "variable" | "even" | "fewest-even") {
+        if !matches!(
+            tiling.as_str(),
+            "fixed" | "variable" | "even" | "fewest-even"
+        ) {
             return Err(PyValueError::new_err(
                 "tiling must be 'fixed', 'variable', 'even', or 'fewest-even'",
             ));
         }
         if !matches!(overlap_method.as_str(), "centered" | "linear") {
-            return Err(PyValueError::new_err("overlap_method must be 'centered' or 'linear'"));
+            return Err(PyValueError::new_err(
+                "overlap_method must be 'centered' or 'linear'",
+            ));
         }
         let raw = if let Some(dt) = output_dtype {
             let np = py.import("numpy")?;
@@ -601,7 +655,9 @@ impl InferenceSession {
             } else if dtype.eq(&u8_dt)? {
                 false
             } else {
-                return Err(PyValueError::new_err("output_dtype must be uint8 or float32"));
+                return Err(PyValueError::new_err(
+                    "output_dtype must be uint8 or float32",
+                ));
             }
         } else {
             false
@@ -618,7 +674,9 @@ impl InferenceSession {
             || overlap < 0
             || (overlap_method == "linear" && overlap >= tile_size - 2 * context)
         {
-            return Err(PyValueError::new_err("Invalid GPU tiling dimensions or overlap"));
+            return Err(PyValueError::new_err(
+                "Invalid GPU tiling dimensions or overlap",
+            ));
         }
 
         let io = sess.tensors();
@@ -633,21 +691,42 @@ impl InferenceSession {
             overlap
         };
         let step = 1.max(core - eff_overlap);
-        let cols = if width <= eff_overlap { 1 } else { 1 + (width - eff_overlap - 1) / step };
-        let rows = if height <= eff_overlap { 1 } else { 1 + (height - eff_overlap - 1) / step };
+        let cols = if width <= eff_overlap {
+            1
+        } else {
+            1 + (width - eff_overlap - 1) / step
+        };
+        let rows = if height <= eff_overlap {
+            1
+        } else {
+            1 + (height - eff_overlap - 1) / step
+        };
 
         let (tile_h, tile_w, actual_batch) = if matches!(tiling.as_str(), "even" | "fewest-even") {
-            let minimum = if info.kernel == "gaterv3" { tile_size.min(128) } else { 1 };
+            let minimum = if info.kernel == "gaterv3" {
+                tile_size.min(128)
+            } else {
+                1
+            };
             let even_edge = |length: i64, count: i64| -> i64 {
-                let needed = minimum.max((length + (count - 1) * eff_overlap + count - 1) / count + 2 * context);
+                let needed = minimum
+                    .max((length + (count - 1) * eff_overlap + count - 1) / count + 2 * context);
                 if tiling == "even" {
                     let aligned = ((needed + 15) / 16) * 16;
-                    if aligned <= tile_size { aligned } else { needed }
+                    if aligned <= tile_size {
+                        aligned
+                    } else {
+                        needed
+                    }
                 } else {
                     needed
                 }
             };
-            (even_edge(height, rows), even_edge(width, cols), batch_size.min(rows * cols))
+            (
+                even_edge(height, rows),
+                even_edge(width, cols),
+                batch_size.min(rows * cols),
+            )
         } else {
             (tile_size, tile_size, batch_size)
         };
@@ -668,7 +747,8 @@ impl InferenceSession {
         let out_tile_w = core_w * scale;
         let source_size = (width * height * in_channels) as u64;
         let max_input = (actual_batch * in_channels * tile_h * tile_w * elem_bytes) as u64;
-        let max_output = (actual_batch * out_channels * out_tile_h * out_tile_w * elem_bytes) as u64;
+        let max_output =
+            (actual_batch * out_channels * out_tile_h * out_tile_w * elem_bytes) as u64;
         let out_width = width * scale;
         let out_height = height * scale;
         let num_pixels = (out_width * out_height) as u64;
@@ -677,7 +757,11 @@ impl InferenceSession {
         let (sum_size, weight_size) = if eff_overlap > 0 {
             let accum_pixels = if !raw {
                 let out_step_y = 1.max(core_h - eff_overlap) * scale;
-                let max_batch_rows = if actual_batch > 1 { 1 + (actual_batch - 2) / cols } else { 0 };
+                let max_batch_rows = if actual_batch > 1 {
+                    1 + (actual_batch - 2) / cols
+                } else {
+                    0
+                };
                 let strip_h = out_height.min(max_batch_rows * out_step_y + out_tile_h);
                 (out_width * strip_h) as u64
             } else {
@@ -695,7 +779,11 @@ impl InferenceSession {
             max_output,
             sum_size,
             weight_size,
-            if raw && eff_overlap > 0 { 0 } else { result_size },
+            if raw && eff_overlap > 0 {
+                0
+            } else {
+                result_size
+            },
         ] {
             if sz > 0 {
                 arena_bytes += align_up(sz);
@@ -780,7 +868,10 @@ impl InferenceSession {
                 }
             }
         }
-        let mut filtered: Vec<i64> = candidates.into_iter().filter(|&t| t > default_tile).collect();
+        let mut filtered: Vec<i64> = candidates
+            .into_iter()
+            .filter(|&t| t > default_tile)
+            .collect();
         filtered.sort_unstable_by(|a, b| b.cmp(a));
         for candidate in filtered {
             if let Ok(est) = self.estimate_tiled_memory(
