@@ -84,10 +84,9 @@ impl NvrtcApi {
                         && p.file_name()
                             .and_then(|n| n.to_str())
                             .is_some_and(|n| n.starts_with("nvrtc-builtins") && n.ends_with(".dll"))
+                        && let Ok(lib) = unsafe { Library::new(&p) }
                     {
-                        if let Ok(lib) = unsafe { Library::new(&p) } {
-                            preloaded.push(lib);
-                        }
+                        preloaded.push(lib);
                     }
                 }
             }

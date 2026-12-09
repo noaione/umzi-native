@@ -17,12 +17,12 @@ use umzi_cuda::sys::cudnn::{
     CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC,
 };
 use umzi_cuda::{
-    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaRuntime, CudaStream, CudnnBackendPlan,
-    CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, DeviceBuffer, PrimaryContext,
-    bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info, drain_failure,
-    finalize_cudnn_plan_json, float_to_half, hash_plan_environment, launch_kernel,
-    memcpy_d_to_d_async, memset_d8_async, memset_d16_async, require_device_memory,
-    run_cudnn_backend_plan, time_cudnn_backend_plan,
+    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaRuntime,
+    CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor, CudnnHandleGuard,
+    DeviceBuffer, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes,
+    device_vram_info, drain_failure, finalize_cudnn_plan_json, float_to_half,
+    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async, memset_d16_async,
+    require_device_memory, run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
 
 use crate::error::{InferError, Result};
@@ -444,7 +444,7 @@ impl SmosrSession {
         let _scope = primary.scope()?;
         let (cubins, ptx) = kernel_images(ModelFamily::SMoSR);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let mut functions = [std::ptr::null_mut(); 13];
+        let mut functions = [CUfunction::NULL; 13];
         for (idx, name) in KERNEL_NAMES.iter().enumerate() {
             functions[idx] = module.function(name)?;
         }
@@ -715,15 +715,17 @@ impl SmosrSession {
         };
         let mut scratch = DeviceBuffer::empty(self.shared.primary.context);
         let ok = run_cudnn_backend_plan(
-            self.cudnn_raw(),
-            self.stream.raw(),
+            &CudnnConvRun {
+                cudnn: self.cudnn_raw(),
+                stream: self.stream.raw(),
+                input: self.buffers[Buffer::Activated as usize],
+                weight: self.shared.weights.as_ptr() + filter.weight as u64,
+                output: self.buffers[Buffer::Projection as usize],
+                bias,
+            },
             &plan,
             workspace,
-            self.buffers[Buffer::Activated as usize],
-            self.shared.weights.as_ptr() + filter.weight as u64,
-            self.buffers[Buffer::Projection as usize],
             &mut scratch,
-            bias,
         )
         .unwrap_or(false);
         if !ok {
@@ -801,27 +803,31 @@ impl SmosrSession {
             self.fp16_accumulation && filter.cin == FEATURES && filter.k == 3;
         let graph = CudnnConvGraph::new(
             self.cudnn_raw(),
-            padded.n,
-            padded.h,
-            padded.w,
-            filter.cin,
-            filter.cout,
-            filter.k,
-            filter.k,
-            1,
-            if self.fp32 {
-                CUDNN_DATA_FLOAT
-            } else {
-                CUDNN_DATA_HALF
+            &ConvGraphSpec {
+                shape: ConvShape {
+                    n: padded.n,
+                    h: padded.h,
+                    w: padded.w,
+                    cin: filter.cin,
+                    cout: filter.cout,
+                    kh: filter.k,
+                    kw: filter.k,
+                },
+                groups: 1,
+                io_type: if self.fp32 {
+                    CUDNN_DATA_FLOAT
+                } else {
+                    CUDNN_DATA_HALF
+                },
+                fp16_compute: self.fp16 || body_accumulates_in_fp16,
+                layout: if self.fp32 {
+                    CUDNN_TENSOR_NCHW
+                } else {
+                    CUDNN_TENSOR_NHWC
+                },
+                fused_silu: bias != 0,
+                float_silu_bias: !self.fp16,
             },
-            self.fp16 || body_accumulates_in_fp16,
-            if self.fp32 {
-                CUDNN_TENSOR_NCHW
-            } else {
-                CUDNN_TENSOR_NHWC
-            },
-            bias != 0,
-            !self.fp16,
         )?;
 
         let mut tune = bias != 0 || tuned_unfused;
@@ -858,17 +864,19 @@ impl SmosrSession {
             let mut best_idx = candidates.len();
             for (i, cand) in candidates.iter().enumerate() {
                 let elapsed = time_cudnn_backend_plan(
-                    self.cudnn_raw(),
-                    self.stream.raw(),
+                    &CudnnConvRun {
+                        cudnn: self.cudnn_raw(),
+                        stream: self.stream.raw(),
+                        input: self.buffers[Buffer::Activated as usize],
+                        weight: self.shared.weights.as_ptr() + filter.weight as u64,
+                        output: self.buffers[Buffer::Projection as usize],
+                        bias,
+                    },
                     timing,
                     &cand.plan,
                     cand.workspace,
-                    self.buffers[Buffer::Activated as usize],
-                    self.shared.weights.as_ptr() + filter.weight as u64,
-                    self.buffers[Buffer::Projection as usize],
                     &mut scratch,
                     fastest,
-                    bias,
                 )?;
                 self.timed_candidates += 1;
                 if elapsed < fastest {
@@ -1537,7 +1545,7 @@ impl KernelSession for SmosrSession {
         request: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let _scope = self.shared.primary.scope()?;
         let shape = checked_shape(request)?;

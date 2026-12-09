@@ -19,12 +19,12 @@ use umzi_cuda::sys::cudnn::{
     CUDNN_STATUS_SUCCESS, CUDNN_TENSOR_NHWC, CUDNN_TENSOR_OP_MATH,
 };
 use umzi_cuda::{
-    ConvChoice, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent, CudaGraphExec,
-    CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnDescriptor, CudnnHandleGuard,
-    CudnnLegacyConv, CudnnSiluPlan, DeviceBuffer, GemmChoice, PinnedBuffer, PlanCacheStatus,
-    PlanShape, PrimaryContext, check_cublas, check_cudnn, cublaslt_version, device_used_bytes,
-    device_vram_info, drain_failure, func_num_regs, hash_driver_version, launch_kernel,
-    memcpy_d_to_d_async, memset_d8_async,
+    ConvChoice, ConvShape, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent,
+    CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnDescriptor,
+    CudnnHandleGuard, CudnnLegacyConv, CudnnSiluPlan, DeviceBuffer, GemmChoice, GemmDesc, GemmIo,
+    MatrixShape, PinnedBuffer, PlanCacheStatus, PlanShape, PrimaryContext, check_cublas,
+    check_cudnn, cublaslt_version, device_used_bytes, device_vram_info, drain_failure,
+    func_num_regs, hash_driver_version, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
 };
 
 use crate::error::{InferError, Result};
@@ -1056,8 +1056,8 @@ impl ActiveRunner {
             gemm_algorithms: BTreeMap::new(),
             kernels: HashMap::new(),
             kernel_by_op: Vec::new(),
-            add_bias: std::ptr::null_mut(),
-            mean_project: std::ptr::null_mut(),
+            add_bias: CUfunction::NULL,
+            mean_project: CUfunction::NULL,
             dynamic_mean_project: None,
             gate_pool_kernel: None,
             apply_channel_attention: None,
@@ -1196,7 +1196,7 @@ impl ActiveRunner {
         let api = CudaRuntime::driver()?;
         let cname = std::ffi::CString::new(name)
             .map_err(|_| InferError::InvalidArgument(format!("Invalid kernel name: {name}")))?;
-        let mut func: CUfunction = std::ptr::null_mut();
+        let mut func: CUfunction = CUfunction::NULL;
         umzi_cuda::check_cuda(
             unsafe { (api.cu_module_get_function)(&mut func, self.module, cname.as_ptr()) },
             "cuModuleGetFunction",
@@ -1352,21 +1352,27 @@ impl ActiveRunner {
             self.optimization_stats[STAT_FP16_QKV_PROJECTIONS] += 1;
         }
         let half_compute = self.fp16 || selective;
-        let mut plan = CublasLtGemmPlan::new(
+        let mut plan = CublasLtGemmPlan::new(&GemmDesc {
             half_compute,
-            bias_offset >= 0,
-            None,
-            cin as u64,
-            cout as u64,
-            i64::from(ld_w),
-            cin as u64,
-            count as u64,
-            i64::from(ld_in),
-            CUDA_R_16F,
-            cout as u64,
-            count as u64,
-            i64::from(cout),
-        )?;
+            with_bias: bias_offset >= 0,
+            bias_type: None,
+            weight: MatrixShape {
+                rows: cin as u64,
+                cols: cout as u64,
+                ld: i64::from(ld_w),
+            },
+            input: MatrixShape {
+                rows: cin as u64,
+                cols: count as u64,
+                ld: i64::from(ld_in),
+            },
+            output_type: CUDA_R_16F,
+            output: MatrixShape {
+                rows: cout as u64,
+                cols: count as u64,
+                ld: i64::from(cout),
+            },
+        })?;
         if bias_offset >= 0 {
             plan.set_bias_pointer(self.weight_ptr(bias_offset))?;
         }
@@ -1428,18 +1434,15 @@ impl ActiveRunner {
                     let algo = cand.algo;
                     let ws = cand.workspace_size;
                     let run = || {
-                        let st = plan.matmul_status_with_accum(
-                            blas,
-                            &algo,
-                            scratch_ptr,
-                            ws,
-                            out_ptr,
-                            in_ptr,
-                            weight_ptr,
-                            None,
+                        let io = GemmIo {
+                            out: out_ptr,
+                            input: in_ptr,
+                            weight: weight_ptr,
+                            bias: None,
                             accumulate,
-                            stream_raw,
-                        )?;
+                        };
+                        let st =
+                            plan.matmul_status(blas, &algo, scratch_ptr, ws, io, stream_raw)?;
                         Ok(st == CUBLAS_STATUS_SUCCESS)
                     };
                     let elapsed = if graph_replay {
@@ -1583,13 +1586,15 @@ impl ActiveRunner {
                 CUDNN_DATA_FLOAT
             };
             let mut conv = CudnnLegacyConv::new_unselected(
-                self.batch,
-                in_t.h,
-                in_t.w,
-                in_t.c,
-                out_t.c,
-                op.x,
-                op.x,
+                ConvShape {
+                    n: self.batch,
+                    h: in_t.h,
+                    w: in_t.w,
+                    cin: in_t.c,
+                    cout: out_t.c,
+                    kh: op.x,
+                    kw: op.x,
+                },
                 CUDNN_DATA_HALF,
                 compute_type,
                 CUDNN_TENSOR_NHWC,
@@ -2120,16 +2125,19 @@ impl ActiveRunner {
                             let in_ptr =
                                 self.tensor_ptr(m.input_tensor as i32) + ((2 * op.y) as u64);
                             let wt_ptr = self.weight_ptr(op.weight[0]) + (m.weight_offset as u64);
-                            let st = m.plan.matmul_status_with_accum(
+                            let io = GemmIo {
+                                out: y,
+                                input: in_ptr,
+                                weight: wt_ptr,
+                                bias: None,
+                                accumulate: m.accumulate,
+                            };
+                            let st = m.plan.matmul_status(
                                 self.blas,
                                 &m.plan.algorithm,
                                 self.scratch.as_ptr(),
                                 m.plan.workspace,
-                                y,
-                                in_ptr,
-                                wt_ptr,
-                                None,
-                                m.accumulate,
+                                io,
                                 target,
                             )?;
                             check_cublas(st, "cublasLtMatmul")?;
@@ -3366,12 +3374,12 @@ impl KernelSession for Gaterv3Session {
         shape: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let concrete = Self::checked_shape(shape)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare(concrete)?;
-        let target = stream as CUstream;
+        let target = stream;
         let dev = self.shared.primary.device;
         let api = CudaRuntime::driver()?;
         let res = (|| -> Result<()> {

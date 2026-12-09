@@ -3,7 +3,7 @@ use std::ffi::{c_int, c_void};
 use crate::sys::cuda::CUstream;
 
 pub type CublasStatus = c_int;
-pub type CublasLtHandle = *mut c_void;
+crate::opaque_handle!(CublasLtHandle);
 pub type CublasLtMatmulDesc = *mut c_void;
 pub type CublasLtMatrixLayout = *mut c_void;
 pub type CublasLtMatmulPreference = *mut c_void;

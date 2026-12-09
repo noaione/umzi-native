@@ -16,12 +16,12 @@ use umzi_cuda::sys::cudnn::{
     CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC,
 };
 use umzi_cuda::{
-    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream,
-    CudnnBackendPlan, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, DeviceBuffer,
-    JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape, PrimaryContext, bind_conv_variant,
-    check_cudnn, device_used_bytes, device_vram_info, drain_failure, float_to_half,
-    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
-    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
+    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
+    CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
+    CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape,
+    PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
+    drain_failure, float_to_half, hash_plan_environment, launch_kernel, memcpy_d_to_d_async,
+    memset_d8_async, require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
     set_func_max_shared_carveout,
 };
 
@@ -828,7 +828,7 @@ impl MosrSession {
         let _scope = primary.scope()?;
         let (cubins, ptx) = kernel_images(ModelFamily::MoSR);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let mut functions = [std::ptr::null_mut(); 51];
+        let mut functions = [CUfunction::NULL; 51];
         for (i, name) in KERNEL_NAMES.iter().enumerate() {
             functions[i] = module.function(name)?;
         }
@@ -1175,16 +1175,18 @@ impl MosrSession {
         {
             let before = self.scratch.len();
             if let Some((plan, workspace)) = restore_cudnn_plan_json(
-                cudnn,
-                stream,
+                &CudnnConvRun {
+                    cudnn,
+                    stream,
+                    input: in_buf,
+                    weight: weight_buf,
+                    output: out_buf,
+                    bias: 0,
+                },
                 &choice.json,
                 choice.workspace,
                 limit,
-                in_buf,
-                weight_buf,
-                out_buf,
                 &mut self.scratch,
-                0,
             )? {
                 self.peak_workspace_bytes = self.peak_workspace_bytes.max(self.scratch.len());
                 if self.scratch.len() > before {
@@ -1219,38 +1221,46 @@ impl MosrSession {
         let mut half_compute = self.fp16;
         let mut graph = CudnnConvGraph::new(
             cudnn,
-            self.shape.n,
-            h,
-            w,
-            cin as i32,
-            cout as i32,
-            k as i32,
-            k as i32,
-            1,
-            io_type,
-            half_compute,
-            layout,
-            false,
-            false,
+            &ConvGraphSpec {
+                shape: ConvShape {
+                    n: self.shape.n,
+                    h,
+                    w,
+                    cin: cin as i32,
+                    cout: cout as i32,
+                    kh: k as i32,
+                    kw: k as i32,
+                },
+                groups: 1,
+                io_type,
+                fp16_compute: half_compute,
+                layout,
+                fused_silu: false,
+                float_silu_bias: false,
+            },
         )?;
         let mut candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;
         if candidates.is_empty() && half_compute {
             half_compute = false;
             graph = CudnnConvGraph::new(
                 cudnn,
-                self.shape.n,
-                h,
-                w,
-                cin as i32,
-                cout as i32,
-                k as i32,
-                k as i32,
-                1,
-                io_type,
-                false,
-                layout,
-                false,
-                false,
+                &ConvGraphSpec {
+                    shape: ConvShape {
+                        n: self.shape.n,
+                        h,
+                        w,
+                        cin: cin as i32,
+                        cout: cout as i32,
+                        kh: k as i32,
+                        kw: k as i32,
+                    },
+                    groups: 1,
+                    io_type,
+                    fp16_compute: false,
+                    layout,
+                    fused_silu: false,
+                    float_silu_bias: false,
+                },
             )?;
             candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;
             self.fp16_fallback_plans += 1;
@@ -1259,15 +1269,17 @@ impl MosrSession {
 
         let before = self.scratch.len();
         let selected = select_fastest_cudnn_plan(
-            cudnn,
-            stream,
+            &CudnnConvRun {
+                cudnn,
+                stream,
+                input: in_buf,
+                weight: weight_buf,
+                output: out_buf,
+                bias: 0,
+            },
             &self.timing,
             &mut candidates,
-            in_buf,
-            weight_buf,
-            out_buf,
             &mut self.scratch,
-            0,
         )?;
         self.peak_workspace_bytes = self.peak_workspace_bytes.max(self.scratch.len());
         if self.scratch.len() > before {
@@ -2749,12 +2761,12 @@ impl KernelSession for MosrSession {
         request: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let concrete = self.checked_shape(request)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare(concrete)?;
-        let target = stream as CUstream;
+        let target = stream;
         let api = CudaRuntime::driver()?;
         let res = (|| -> Result<()> {
             if self.pending {

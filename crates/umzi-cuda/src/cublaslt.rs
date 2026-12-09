@@ -33,7 +33,7 @@ unsafe impl Send for CublasLtHandleGuard {}
 impl CublasLtHandleGuard {
     pub fn create() -> Result<Self> {
         let api = CudaRuntime::cublaslt()?;
-        let mut handle: CublasLtHandle = ptr::null_mut();
+        let mut handle: CublasLtHandle = CublasLtHandle::NULL;
         check_cublas(unsafe { (api.create)(&mut handle) }, "cublasLtCreate")?;
         Ok(Self { handle })
     }
@@ -45,11 +45,11 @@ impl CublasLtHandleGuard {
 
 impl Drop for CublasLtHandleGuard {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            if let Ok(api) = CudaRuntime::cublaslt() {
-                unsafe {
-                    (api.destroy)(self.handle);
-                }
+        if !self.handle.is_null()
+            && let Ok(api) = CudaRuntime::cublaslt()
+        {
+            unsafe {
+                (api.destroy)(self.handle);
             }
         }
     }
@@ -91,14 +91,45 @@ impl CublasLtPreferenceGuard {
 
 impl Drop for CublasLtPreferenceGuard {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            if let Ok(api) = CudaRuntime::cublaslt() {
-                unsafe {
-                    (api.matmul_preference_destroy)(self.handle);
-                }
+        if !self.handle.is_null()
+            && let Ok(api) = CudaRuntime::cublaslt()
+        {
+            unsafe {
+                (api.matmul_preference_destroy)(self.handle);
             }
         }
     }
+}
+
+/// Row/column extents and leading dimension of one cuBLASLt matrix layout.
+#[derive(Debug, Clone, Copy)]
+pub struct MatrixShape {
+    pub rows: u64,
+    pub cols: u64,
+    pub ld: i64,
+}
+
+/// Construction parameters for [`CublasLtGemmPlan`]; weight and input are FP16.
+#[derive(Debug, Clone, Copy)]
+pub struct GemmDesc {
+    pub half_compute: bool,
+    pub with_bias: bool,
+    pub bias_type: Option<c_int>,
+    pub weight: MatrixShape,
+    pub input: MatrixShape,
+    pub output_type: c_int,
+    pub output: MatrixShape,
+}
+
+/// Device operands of one matmul launch.
+#[derive(Debug, Clone, Copy)]
+pub struct GemmIo {
+    pub out: CUdeviceptr,
+    pub input: CUdeviceptr,
+    pub weight: CUdeviceptr,
+    pub bias: Option<CUdeviceptr>,
+    /// Adds into `out` (beta = 1) instead of overwriting it.
+    pub accumulate: bool,
 }
 
 pub struct CublasLtGemmPlan {
@@ -114,22 +145,16 @@ pub struct CublasLtGemmPlan {
 unsafe impl Send for CublasLtGemmPlan {}
 
 impl CublasLtGemmPlan {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        half_compute: bool,
-        with_bias: bool,
-        bias_type: Option<c_int>,
-        weight_rows: u64,
-        weight_cols: u64,
-        weight_ld: i64,
-        input_rows: u64,
-        input_cols: u64,
-        input_ld: i64,
-        output_type: c_int,
-        output_rows: u64,
-        output_cols: u64,
-        output_ld: i64,
-    ) -> Result<Self> {
+    pub fn new(desc: &GemmDesc) -> Result<Self> {
+        let GemmDesc {
+            half_compute,
+            with_bias,
+            bias_type,
+            weight,
+            input,
+            output_type,
+            output,
+        } = *desc;
         let api = CudaRuntime::cublaslt()?;
         let mut plan = Self {
             desc: ptr::null_mut(),
@@ -194,9 +219,9 @@ impl CublasLtGemmPlan {
                 (api.matrix_layout_create)(
                     &mut plan.weight,
                     CUDA_R_16F,
-                    weight_rows,
-                    weight_cols,
-                    weight_ld,
+                    weight.rows,
+                    weight.cols,
+                    weight.ld,
                 )
             },
             "cublasLtMatrixLayoutCreate",
@@ -206,9 +231,9 @@ impl CublasLtGemmPlan {
                 (api.matrix_layout_create)(
                     &mut plan.input,
                     CUDA_R_16F,
-                    input_rows,
-                    input_cols,
-                    input_ld,
+                    input.rows,
+                    input.cols,
+                    input.ld,
                 )
             },
             "cublasLtMatrixLayoutCreate",
@@ -218,9 +243,9 @@ impl CublasLtGemmPlan {
                 (api.matrix_layout_create)(
                     &mut plan.output,
                     output_type,
-                    output_rows,
-                    output_cols,
-                    output_ld,
+                    output.rows,
+                    output.cols,
+                    output.ld,
                 )
             },
             "cublasLtMatrixLayoutCreate",
@@ -300,20 +325,22 @@ impl CublasLtGemmPlan {
         Ok(results)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn matmul_status_with_accum(
+    pub fn matmul_status(
         &self,
         blas: CublasLtHandle,
         algo: &CublasLtMatmulAlgo,
         workspace: CUdeviceptr,
         workspace_bytes: usize,
-        out: CUdeviceptr,
-        input: CUdeviceptr,
-        weight: CUdeviceptr,
-        bias: Option<CUdeviceptr>,
-        accumulate: bool,
+        io: GemmIo,
         stream: CUstream,
     ) -> Result<CublasStatus> {
+        let GemmIo {
+            out,
+            input,
+            weight,
+            bias,
+            accumulate,
+        } = io;
         let api = CudaRuntime::cublaslt()?;
         if let Some(bias_ptr) = bias {
             let status = unsafe {
@@ -376,55 +403,15 @@ impl CublasLtGemmPlan {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn matmul_status(
-        &self,
-        blas: CublasLtHandle,
-        algo: &CublasLtMatmulAlgo,
-        workspace: CUdeviceptr,
-        workspace_bytes: usize,
-        out: CUdeviceptr,
-        input: CUdeviceptr,
-        weight: CUdeviceptr,
-        bias: Option<CUdeviceptr>,
-        stream: CUstream,
-    ) -> Result<CublasStatus> {
-        self.matmul_status_with_accum(
-            blas,
-            algo,
-            workspace,
-            workspace_bytes,
-            out,
-            input,
-            weight,
-            bias,
-            false,
-            stream,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn execute(
         &self,
         blas: CublasLtHandle,
-        out: CUdeviceptr,
-        input: CUdeviceptr,
-        weight: CUdeviceptr,
-        bias: Option<CUdeviceptr>,
+        io: GemmIo,
         scratch: CUdeviceptr,
         stream: CUstream,
     ) -> Result<()> {
-        let status = self.matmul_status(
-            blas,
-            &self.algorithm,
-            scratch,
-            self.workspace,
-            out,
-            input,
-            weight,
-            bias,
-            stream,
-        )?;
+        let status =
+            self.matmul_status(blas, &self.algorithm, scratch, self.workspace, io, stream)?;
         check_cublas(status, "cublasLtMatmul")
     }
 }

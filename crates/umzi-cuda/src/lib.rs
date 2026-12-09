@@ -15,13 +15,14 @@ pub use context::{
     launch_kernel, set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
 };
 pub use cublaslt::{
-    CublasLtGemmPlan, CublasLtHandleGuard, CublasLtPreferenceGuard, check_cublas, cublaslt_version,
+    CublasLtGemmPlan, CublasLtHandleGuard, CublasLtPreferenceGuard, GemmDesc, GemmIo, MatrixShape,
+    check_cublas, cublaslt_version,
 };
 pub use cudnn_graph::{
-    CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard,
-    CudnnLegacyConv, CudnnSiluPlan, bind_conv_variant, check_cudnn, finalize_cudnn_plan_json,
-    restore_cudnn_plan_json, run_cudnn_backend_plan, select_fastest_cudnn_plan,
-    time_cudnn_backend_plan,
+    ConvGraphSpec, ConvShape, CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnConvRun,
+    CudnnDescriptor, CudnnHandleGuard, CudnnLegacyConv, CudnnSiluPlan, bind_conv_variant,
+    check_cudnn, finalize_cudnn_plan_json, restore_cudnn_plan_json, run_cudnn_backend_plan,
+    select_fastest_cudnn_plan, time_cudnn_backend_plan,
 };
 pub use cufft::{CufftPlan, check_cufft, cufft_version, estimate_many_2d};
 pub use error::{CudaError, Result};

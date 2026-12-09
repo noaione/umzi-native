@@ -65,7 +65,7 @@ pub struct ContextScope {
 impl ContextScope {
     pub fn push(context: CUcontext) -> Result<Self> {
         let api = CudaRuntime::driver()?;
-        let mut current: CUcontext = ptr::null_mut();
+        let mut current: CUcontext = CUcontext::NULL;
         check_cuda(
             unsafe { (api.cu_ctx_get_current)(&mut current) },
             "cuCtxGetCurrent",
@@ -84,12 +84,12 @@ impl ContextScope {
 
 impl Drop for ContextScope {
     fn drop(&mut self) {
-        if self.pushed {
-            if let Ok(api) = CudaRuntime::driver() {
-                let mut previous: CUcontext = ptr::null_mut();
-                unsafe {
-                    (api.cu_ctx_pop_current)(&mut previous);
-                }
+        if self.pushed
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            let mut previous: CUcontext = CUcontext::NULL;
+            unsafe {
+                (api.cu_ctx_pop_current)(&mut previous);
             }
         }
     }
@@ -110,7 +110,7 @@ impl PrimaryContext {
             unsafe { (api.cu_device_get)(&mut device, device_index) },
             "cuDeviceGet",
         )?;
-        let mut context: CUcontext = ptr::null_mut();
+        let mut context: CUcontext = CUcontext::NULL;
         check_cuda(
             unsafe { (api.cu_device_primary_ctx_retain)(&mut context, device) },
             "cuDevicePrimaryCtxRetain",
@@ -176,7 +176,7 @@ impl PrimaryContext {
             }
         }
         let mut image = selected.unwrap_or(ptx);
-        let mut module: CUmodule = ptr::null_mut();
+        let mut module: CUmodule = CUmodule::NULL;
         let mut status =
             unsafe { (api.cu_module_load_data)(&mut module, image.data.as_ptr().cast()) };
         if status == CUDA_ERROR_NO_BINARY_FOR_GPU && !ptr::eq(image, ptx) {
@@ -230,7 +230,7 @@ impl CudaModule {
         let api = CudaRuntime::driver()?;
         let cname = CString::new(name)
             .map_err(|_| CudaError::Unsupported(format!("Invalid kernel name: {name}")))?;
-        let mut func: CUfunction = ptr::null_mut();
+        let mut func: CUfunction = CUfunction::NULL;
         check_cuda(
             unsafe { (api.cu_module_get_function)(&mut func, self.module, cname.as_ptr()) },
             "cuModuleGetFunction",
@@ -241,12 +241,12 @@ impl CudaModule {
 
 impl Drop for CudaModule {
     fn drop(&mut self) {
-        if !self.module.is_null() {
-            if let Ok(api) = CudaRuntime::driver() {
-                let _scope = ContextScope::push(self.context);
-                unsafe {
-                    (api.cu_module_unload)(self.module);
-                }
+        if !self.module.is_null()
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            let _scope = ContextScope::push(self.context);
+            unsafe {
+                (api.cu_module_unload)(self.module);
             }
         }
     }
@@ -263,7 +263,7 @@ impl CudaStream {
     pub fn new_non_blocking(context: CUcontext) -> Result<Self> {
         let _scope = ContextScope::push(context)?;
         let api = CudaRuntime::driver()?;
-        let mut stream: CUstream = ptr::null_mut();
+        let mut stream: CUstream = CUstream::NULL;
         check_cuda(
             unsafe { (api.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) },
             "cuStreamCreate",
@@ -294,12 +294,12 @@ impl CudaStream {
 
 impl Drop for CudaStream {
     fn drop(&mut self) {
-        if !self.stream.is_null() {
-            if let Ok(api) = CudaRuntime::driver() {
-                let _scope = ContextScope::push(self.context);
-                unsafe {
-                    (api.cu_stream_destroy)(self.stream);
-                }
+        if !self.stream.is_null()
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            let _scope = ContextScope::push(self.context);
+            unsafe {
+                (api.cu_stream_destroy)(self.stream);
             }
         }
     }
@@ -316,7 +316,7 @@ impl CudaEvent {
     pub fn new(context: CUcontext, disable_timing: bool) -> Result<Self> {
         let _scope = ContextScope::push(context)?;
         let api = CudaRuntime::driver()?;
-        let mut event: CUevent = ptr::null_mut();
+        let mut event: CUevent = CUevent::NULL;
         let flags = if disable_timing {
             CU_EVENT_DISABLE_TIMING
         } else {
@@ -362,12 +362,12 @@ impl CudaEvent {
 
 impl Drop for CudaEvent {
     fn drop(&mut self) {
-        if !self.event.is_null() {
-            if let Ok(api) = CudaRuntime::driver() {
-                let _scope = ContextScope::push(self.context);
-                unsafe {
-                    (api.cu_event_destroy)(self.event);
-                }
+        if !self.event.is_null()
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            let _scope = ContextScope::push(self.context);
+            unsafe {
+                (api.cu_event_destroy)(self.event);
             }
         }
     }
@@ -392,7 +392,7 @@ impl CudaGraphExec {
             "cuStreamBeginCapture",
         )?;
         if let Err(err) = forward() {
-            let mut graph: CUgraph = ptr::null_mut();
+            let mut graph: CUgraph = CUgraph::NULL;
             unsafe {
                 (api.cu_stream_end_capture)(stream, &mut graph);
                 if !graph.is_null() {
@@ -401,13 +401,13 @@ impl CudaGraphExec {
             }
             return Err(err);
         }
-        let mut graph: CUgraph = ptr::null_mut();
+        let mut graph: CUgraph = CUgraph::NULL;
         check_cuda(
             unsafe { (api.cu_stream_end_capture)(stream, &mut graph) },
             "cuStreamEndCapture",
         )?;
 
-        let mut executable: CUgraphExec = ptr::null_mut();
+        let mut executable: CUgraphExec = CUgraphExec::NULL;
         let build = (|| -> Result<()> {
             check_cuda(
                 unsafe { (api.cu_graph_instantiate)(&mut executable, graph, 0) },
@@ -450,12 +450,12 @@ impl CudaGraphExec {
 
 impl Drop for CudaGraphExec {
     fn drop(&mut self) {
-        if !self.executable.is_null() {
-            if let Ok(api) = CudaRuntime::driver() {
-                let _scope = ContextScope::push(self.context);
-                unsafe {
-                    (api.cu_graph_exec_destroy)(self.executable);
-                }
+        if !self.executable.is_null()
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            let _scope = ContextScope::push(self.context);
+            unsafe {
+                (api.cu_graph_exec_destroy)(self.executable);
             }
         }
     }

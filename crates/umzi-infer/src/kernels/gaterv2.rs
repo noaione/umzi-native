@@ -18,12 +18,12 @@ use umzi_cuda::sys::cudnn::{
     CUDNN_STATUS_SUCCESS, CUDNN_TENSOR_NHWC, CUDNN_TENSOR_OP_MATH,
 };
 use umzi_cuda::{
-    ConvChoice, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent, CudaGraphExec,
-    CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnHandleGuard, CudnnLegacyConv,
-    DeviceBuffer, GemmChoice, KernelImage, PlanCacheStatus, PlanShape, PrimaryContext, check_cudnn,
-    cublaslt_version, device_used_bytes, device_vram_info, drain_failure, float_to_half,
-    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
-    require_device_memory,
+    ConvChoice, ConvShape, CublasLtGemmPlan, CublasLtHandleGuard, CudaError, CudaEvent,
+    CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream, CudnnHandleGuard,
+    CudnnLegacyConv, DeviceBuffer, GemmChoice, GemmDesc, GemmIo, KernelImage, MatrixShape,
+    PlanCacheStatus, PlanShape, PrimaryContext, check_cudnn, cublaslt_version, device_used_bytes,
+    device_vram_info, drain_failure, float_to_half, hash_plan_environment, launch_kernel,
+    memcpy_d_to_d_async, memset_d8_async, require_device_memory,
 };
 
 use crate::error::{InferError, Result};
@@ -498,7 +498,7 @@ impl Gaterv2Session {
         let _scope = primary.scope()?;
         let (cubins, ptx) = kernel_images(ModelFamily::GateRV2);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let mut functions = [std::ptr::null_mut(); 22];
+        let mut functions = [CUfunction::NULL; 22];
         for (i, name) in KERNEL_NAMES.iter().enumerate() {
             functions[i] = module.function(name)?;
         }
@@ -1376,26 +1376,39 @@ impl Gaterv2Session {
         };
         let weight_ptr = self.filter(weight_idx)?;
         let blas = self.blas_raw();
+        let io = GemmIo {
+            out,
+            input,
+            weight: weight_ptr,
+            bias: Some(bias_ptr),
+            accumulate: false,
+        };
 
         if !self.gemms.contains_key(&key) {
             let half_compute = self.fp16 && !fp32_output;
             let bias_type = if fp32_output { CUDA_R_32F } else { CUDA_R_16F };
             let out_type = if fp32_output { CUDA_R_32F } else { CUDA_R_16F };
-            let mut plan = CublasLtGemmPlan::new(
+            let mut plan = CublasLtGemmPlan::new(&GemmDesc {
                 half_compute,
-                true,
-                Some(bias_type),
-                cin as u64,
-                cout as u64,
-                i64::from(cin),
-                cin as u64,
-                rows as u64,
-                i64::from(input_stride),
-                out_type,
-                cout as u64,
-                rows as u64,
-                i64::from(cout),
-            )?;
+                with_bias: true,
+                bias_type: Some(bias_type),
+                weight: MatrixShape {
+                    rows: cin as u64,
+                    cols: cout as u64,
+                    ld: i64::from(cin),
+                },
+                input: MatrixShape {
+                    rows: cin as u64,
+                    cols: rows as u64,
+                    ld: i64::from(input_stride),
+                },
+                output_type: out_type,
+                output: MatrixShape {
+                    rows: cout as u64,
+                    cols: rows as u64,
+                    ld: i64::from(cout),
+                },
+            })?;
 
             let mut restored = false;
             if let Some(&choice) = self.plan_cache.gemms.get(&key) {
@@ -1412,10 +1425,7 @@ impl Gaterv2Session {
                         &plan.algorithm,
                         self.scratch.as_ptr(),
                         plan.workspace,
-                        out,
-                        input,
-                        weight_ptr,
-                        Some(bias_ptr),
+                        io,
                         stream,
                     )? == CUBLAS_STATUS_SUCCESS
                     {
@@ -1454,17 +1464,7 @@ impl Gaterv2Session {
                     let ws = cand.workspace_size;
                     let algo = cand.algo;
                     let elapsed = self.measure_candidate(stream, || {
-                        let st = plan.matmul_status(
-                            blas,
-                            &algo,
-                            scratch_ptr,
-                            ws,
-                            out,
-                            input,
-                            weight_ptr,
-                            Some(bias_ptr),
-                            stream,
-                        )?;
+                        let st = plan.matmul_status(blas, &algo, scratch_ptr, ws, io, stream)?;
                         Ok(st == CUBLAS_STATUS_SUCCESS)
                     })?;
                     if elapsed < best {
@@ -1495,15 +1495,7 @@ impl Gaterv2Session {
             self.gemms.insert(key, plan);
         }
 
-        self.gemms[&key].execute(
-            blas,
-            out,
-            input,
-            weight_ptr,
-            Some(bias_ptr),
-            self.scratch.as_ptr(),
-            stream,
-        )?;
+        self.gemms[&key].execute(blas, io, self.scratch.as_ptr(), stream)?;
         Ok(())
     }
 
@@ -1530,13 +1522,15 @@ impl Gaterv2Session {
                 CUDNN_DATA_FLOAT
             };
             let mut conv = CudnnLegacyConv::new_unselected(
-                self.prepared.n,
-                h,
-                w,
-                cin,
-                cout,
-                3,
-                3,
+                ConvShape {
+                    n: self.prepared.n,
+                    h,
+                    w,
+                    cin,
+                    cout,
+                    kh: 3,
+                    kw: 3,
+                },
                 CUDNN_DATA_HALF,
                 compute_type,
                 CUDNN_TENSOR_NHWC,
@@ -2580,12 +2574,12 @@ impl KernelSession for Gaterv2Session {
         shape: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let concrete = self.checked(shape)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare_exact(concrete)?;
-        let target = stream as CUstream;
+        let target = stream;
         let api = CudaRuntime::driver()?;
         let res = (|| -> Result<()> {
             if self.pending {

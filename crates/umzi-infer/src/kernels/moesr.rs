@@ -14,12 +14,13 @@ use umzi_cuda::kernels::kernel_images;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUstream};
 use umzi_cuda::sys::cudnn::{CUDNN_DATA_HALF, CUDNN_TENSOR_NHWC};
 use umzi_cuda::{
-    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream,
-    CudnnBackendPlan, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, DeviceBuffer,
-    JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape, PrimaryContext, bind_conv_variant,
-    check_cudnn, device_used_bytes, device_vram_info, drain_failure, hash_plan_environment,
-    launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
-    restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_dynamic_shared_size,
+    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
+    CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
+    CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape,
+    PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
+    drain_failure, hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
+    set_func_max_dynamic_shared_size,
 };
 
 use crate::error::{InferError, Result};
@@ -732,7 +733,7 @@ impl MoesrSession {
         let _scope = primary.scope()?;
         let (cubins, ptx) = kernel_images(ModelFamily::MoESR);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let mut functions = [std::ptr::null_mut(); 27];
+        let mut functions = [CUfunction::NULL; 27];
         for (i, name) in KERNEL_NAMES.iter().enumerate() {
             functions[i] = module.function(name)?;
         }
@@ -966,16 +967,18 @@ impl MoesrSession {
         {
             let before = self.scratch.len();
             if let Some((plan, workspace)) = restore_cudnn_plan_json(
-                cudnn,
-                stream,
+                &CudnnConvRun {
+                    cudnn,
+                    stream,
+                    input: in_buf,
+                    weight: weight_buf,
+                    output: out_buf,
+                    bias: 0,
+                },
                 &choice.json,
                 choice.workspace,
                 limit,
-                in_buf,
-                weight_buf,
-                out_buf,
                 &mut self.scratch,
-                0,
             )? {
                 self.peak_workspace_bytes = self.peak_workspace_bytes.max(self.scratch.len());
                 if self.scratch.len() > before {
@@ -996,34 +999,40 @@ impl MoesrSession {
 
         let graph = CudnnConvGraph::new(
             cudnn,
-            self.padded.n,
-            h,
-            w,
-            cin as i32,
-            cout as i32,
-            3,
-            3,
-            1,
-            CUDNN_DATA_HALF,
-            self.accumulate_fp16,
-            CUDNN_TENSOR_NHWC,
-            false,
-            false,
+            &ConvGraphSpec {
+                shape: ConvShape {
+                    n: self.padded.n,
+                    h,
+                    w,
+                    cin: cin as i32,
+                    cout: cout as i32,
+                    kh: 3,
+                    kw: 3,
+                },
+                groups: 1,
+                io_type: CUDNN_DATA_HALF,
+                fp16_compute: self.accumulate_fp16,
+                layout: CUDNN_TENSOR_NHWC,
+                fused_silu: false,
+                float_silu_bias: false,
+            },
         )?;
         let mut candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;
         self.plan_cache.record_tuning();
 
         let before = self.scratch.len();
         let selected = select_fastest_cudnn_plan(
-            cudnn,
-            stream,
+            &CudnnConvRun {
+                cudnn,
+                stream,
+                input: in_buf,
+                weight: weight_buf,
+                output: out_buf,
+                bias: 0,
+            },
             &self.timing,
             &mut candidates,
-            in_buf,
-            weight_buf,
-            out_buf,
             &mut self.scratch,
-            0,
         )?;
         self.peak_workspace_bytes = self.peak_workspace_bytes.max(self.scratch.len());
         if self.scratch.len() > before {
@@ -1983,12 +1992,12 @@ impl KernelSession for MoesrSession {
         request: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let concrete = checked_shape(request)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare_with_fallback(concrete)?;
-        let target = stream as CUstream;
+        let target = stream;
         let api = CudaRuntime::driver()?;
         let res = (|| -> Result<()> {
             if self.pending {

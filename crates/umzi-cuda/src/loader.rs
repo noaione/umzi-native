@@ -158,35 +158,35 @@ pub fn load_cuda_libraries(directories: &[&Path], include_cufft: bool) -> Result
     };
 
     let mut to_load = Vec::new();
-    if let Some(cublas_dir) = cublaslt.parent() {
-        if let Ok(entries) = std::fs::read_dir(cublas_dir) {
-            let mut optional: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && is_optional_cuda_component(p))
-                .collect();
-            optional.sort();
-            to_load.extend(optional);
-        }
+    if let Some(cublas_dir) = cublaslt.parent()
+        && let Ok(entries) = std::fs::read_dir(cublas_dir)
+    {
+        let mut optional: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && is_optional_cuda_component(p))
+            .collect();
+        optional.sort();
+        to_load.extend(optional);
     }
     to_load.push(cublaslt);
 
-    if let Some(cudnn_dir) = cudnn.parent() {
-        if let Ok(entries) = std::fs::read_dir(cudnn_dir) {
-            let mut components: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && is_cudnn_component(p))
-                .collect();
-            components.sort();
-            // cuDNN's engine libraries import the graph library, so load it first.
-            components.sort_by_key(|p| {
-                !p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("graph"))
-            });
-            to_load.extend(components);
-        }
+    if let Some(cudnn_dir) = cudnn.parent()
+        && let Ok(entries) = std::fs::read_dir(cudnn_dir)
+    {
+        let mut components: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && is_cudnn_component(p))
+            .collect();
+        components.sort();
+        // cuDNN's engine libraries import the graph library, so load it first.
+        components.sort_by_key(|p| {
+            !p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("graph"))
+        });
+        to_load.extend(components);
     }
     to_load.push(cudnn);
     if let Some(fft) = cufft {

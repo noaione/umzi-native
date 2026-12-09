@@ -3,7 +3,7 @@ use std::ffi::{c_char, c_int, c_void};
 use crate::sys::cuda::CUstream;
 
 pub type CudnnStatus = c_int;
-pub type CudnnHandle = *mut c_void;
+crate::opaque_handle!(CudnnHandle);
 pub type CudnnTensorDescriptor = *mut c_void;
 pub type CudnnFilterDescriptor = *mut c_void;
 pub type CudnnConvolutionDescriptor = *mut c_void;

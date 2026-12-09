@@ -18,14 +18,14 @@ use umzi_cuda::sys::cudnn::{
 };
 use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
-    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream,
-    CudnnBackendPlan, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, CudnnLegacyConv,
-    CufftPlan, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape,
-    PrimaryContext, bind_conv_variant, check_cudnn, cufft_version, device_used_bytes,
-    device_vram_info, drain_failure, estimate_many_2d, float_to_half, hash_plan_environment,
-    launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
-    restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_dynamic_shared_size,
-    set_func_max_shared_carveout,
+    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
+    CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
+    CudnnHandleGuard, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, KernelImage,
+    PlanCacheStatus, PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, cufft_version,
+    device_used_bytes, device_vram_info, drain_failure, estimate_many_2d, float_to_half,
+    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
+    set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
 };
 
 use crate::error::{InferError, Result};
@@ -991,7 +991,7 @@ impl Gfisrv2Session {
         let _scope = primary.scope()?;
         let (cubins, ptx) = kernel_images(ModelFamily::GFISRv2);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let mut functions = [std::ptr::null_mut(); 47];
+        let mut functions = [CUfunction::NULL; 47];
         for (i, base_name) in KERNEL_NAMES.iter().enumerate() {
             let name = if unexact_erf && i == KernelFn::Unpack as usize {
                 "unpack_fft_unexact"
@@ -1335,13 +1335,15 @@ impl Gfisrv2Session {
         };
         let conv = CudnnLegacyConv::new(
             self.cudnn_raw(),
-            self.shape.n,
-            h,
-            w,
-            cin as i32,
-            cout as i32,
-            k as i32,
-            k as i32,
+            ConvShape {
+                n: self.shape.n,
+                h,
+                w,
+                cin: cin as i32,
+                cout: cout as i32,
+                kh: k as i32,
+                kw: k as i32,
+            },
             CUDNN_DATA_FLOAT,
             CUDNN_TENSOR_NCHW,
             CUDNN_FMA_MATH,
@@ -1377,16 +1379,18 @@ impl Gfisrv2Session {
         {
             let before = self.cudnn_scratch.len();
             if let Some((plan, workspace)) = restore_cudnn_plan_json(
-                cudnn,
-                stream,
+                &CudnnConvRun {
+                    cudnn,
+                    stream,
+                    input: in_buf,
+                    weight: weight_buf,
+                    output: out_buf,
+                    bias: 0,
+                },
                 &choice.json,
                 choice.workspace,
                 limit,
-                in_buf,
-                weight_buf,
-                out_buf,
                 &mut self.cudnn_scratch,
-                0,
             )? {
                 self.peak_workspace_bytes = self.peak_workspace_bytes.max(self.cudnn_scratch.len());
                 if self.cudnn_scratch.len() > before {
@@ -1407,34 +1411,40 @@ impl Gfisrv2Session {
 
         let graph = CudnnConvGraph::new(
             cudnn,
-            self.shape.n,
-            h,
-            w,
-            cin as i32,
-            cout as i32,
-            k as i32,
-            k as i32,
-            1,
-            io_type,
-            fp16_compute,
-            umzi_cuda::sys::cudnn::CUDNN_TENSOR_NHWC,
-            false,
-            false,
+            &ConvGraphSpec {
+                shape: ConvShape {
+                    n: self.shape.n,
+                    h,
+                    w,
+                    cin: cin as i32,
+                    cout: cout as i32,
+                    kh: k as i32,
+                    kw: k as i32,
+                },
+                groups: 1,
+                io_type,
+                fp16_compute,
+                layout: umzi_cuda::sys::cudnn::CUDNN_TENSOR_NHWC,
+                fused_silu: false,
+                float_silu_bias: false,
+            },
         )?;
         let mut candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;
         self.plan_cache.record_tuning();
 
         let before = self.cudnn_scratch.len();
         let selected = select_fastest_cudnn_plan(
-            cudnn,
-            stream,
+            &CudnnConvRun {
+                cudnn,
+                stream,
+                input: in_buf,
+                weight: weight_buf,
+                output: out_buf,
+                bias: 0,
+            },
             &self.timing,
             &mut candidates,
-            in_buf,
-            weight_buf,
-            out_buf,
             &mut self.cudnn_scratch,
-            0,
         )?;
         self.peak_workspace_bytes = self.peak_workspace_bytes.max(self.cudnn_scratch.len());
         if self.cudnn_scratch.len() > before {
@@ -3116,12 +3126,12 @@ impl KernelSession for Gfisrv2Session {
         request: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let concrete = checked_shape(request)?;
         let _scope = self.shared.primary.scope()?;
         self.prepare_with_fallback(concrete)?;
-        let target = stream as CUstream;
+        let target = stream;
         let api = CudaRuntime::driver()?;
         let res = (|| -> Result<()> {
             if self.pending {

@@ -20,7 +20,7 @@ pub trait KernelSession: Send {
         shape: Shape,
         input: u64,
         output: u64,
-        stream: *mut std::ffi::c_void,
+        stream: umzi_cuda::sys::cuda::CUstream,
     ) -> Result<()>;
     fn session_info(&self) -> SessionInfo;
     fn cache_message(&self) -> &str {

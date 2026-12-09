@@ -17,11 +17,12 @@ use umzi_cuda::sys::cudnn::{
 };
 use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
-    CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache, CudaRuntime, CudaStream,
-    CudnnBackendPlan, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard, CufftPlan, DeviceBuffer,
-    JsonPlanChoice, PlanCacheStatus, PlanShape, PrimaryContext, bind_conv_variant, check_cudnn,
-    device_used_bytes, device_vram_info, drain_failure, estimate_many_2d, finalize_cudnn_plan_json,
-    float_to_half, hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
+    CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
+    CudnnHandleGuard, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanShape,
+    PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
+    drain_failure, estimate_many_2d, finalize_cudnn_plan_json, float_to_half,
+    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
     require_device_memory, run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
 
@@ -548,7 +549,7 @@ impl FigsrSession {
         let _ = CudaRuntime::cufft()?;
         let (cubins, ptx) = kernel_images(ModelFamily::FiGSR);
         let (module, image) = primary.load_kernel_module(cubins, ptx)?;
-        let mut functions = [std::ptr::null_mut(); 23];
+        let mut functions = [CUfunction::NULL; 23];
         for (idx, name) in KERNEL_NAMES.iter().enumerate() {
             functions[idx] = module.function(name)?;
         }
@@ -860,23 +861,27 @@ impl FigsrSession {
             }
             let graph = CudnnConvGraph::new(
                 self.cudnn_raw(),
-                shape.n,
-                shape.h,
-                shape.w,
-                filter.cin,
-                filter.cout,
-                filter.kh,
-                filter.kw,
-                filter.groups,
-                if self.fp32 {
-                    CUDNN_DATA_FLOAT
-                } else {
-                    CUDNN_DATA_HALF
+                &ConvGraphSpec {
+                    shape: ConvShape {
+                        n: shape.n,
+                        h: shape.h,
+                        w: shape.w,
+                        cin: filter.cin,
+                        cout: filter.cout,
+                        kh: filter.kh,
+                        kw: filter.kw,
+                    },
+                    groups: filter.groups,
+                    io_type: if self.fp32 {
+                        CUDNN_DATA_FLOAT
+                    } else {
+                        CUDNN_DATA_HALF
+                    },
+                    fp16_compute: half_compute,
+                    layout,
+                    fused_silu: false,
+                    float_silu_bias: false,
                 },
-                half_compute,
-                layout,
-                false,
-                false,
             )?;
             let mut candidates = graph.candidates(self.cudnn_raw(), limit, true, false)?;
             if candidates.is_empty() {
@@ -946,15 +951,17 @@ impl FigsrSession {
         if self.plans[&key].graph.is_none() {
             let plan_ref = &self.plans[&key];
             let ok = run_cudnn_backend_plan(
-                self.cudnn_raw(),
-                self.stream.raw(),
+                &CudnnConvRun {
+                    cudnn: self.cudnn_raw(),
+                    stream: self.stream.raw(),
+                    input: in_ptr,
+                    weight: weight_ptr,
+                    output: out_ptr,
+                    bias: 0,
+                },
                 &plan_ref.plan,
                 plan_ref.workspace,
-                in_ptr,
-                weight_ptr,
-                out_ptr,
                 &mut self.conv_workspace,
-                0,
             )?;
             self.conv_bytes = self.conv_bytes.max(self.conv_workspace.len());
             if ok {
@@ -991,17 +998,19 @@ impl FigsrSession {
                 let active = &self.plans[&key];
                 self.timed_candidates += 1;
                 time_cudnn_backend_plan(
-                    cudnn_raw,
-                    stream_raw,
+                    &CudnnConvRun {
+                        cudnn: cudnn_raw,
+                        stream: stream_raw,
+                        input: in_ptr,
+                        weight: weight_ptr,
+                        output: out_ptr,
+                        bias: 0,
+                    },
                     timing,
                     &active.plan,
                     active.workspace,
-                    in_ptr,
-                    weight_ptr,
-                    out_ptr,
                     &mut self.conv_workspace,
                     f32::INFINITY,
-                    0,
                 )?
             };
             let mut fastest = control;
@@ -1009,17 +1018,19 @@ impl FigsrSession {
             for (i, cand) in candidates.iter().enumerate() {
                 self.timed_candidates += 1;
                 let elapsed_ms = time_cudnn_backend_plan(
-                    cudnn_raw,
-                    stream_raw,
+                    &CudnnConvRun {
+                        cudnn: cudnn_raw,
+                        stream: stream_raw,
+                        input: in_ptr,
+                        weight: weight_ptr,
+                        output: out_ptr,
+                        bias: 0,
+                    },
                     timing,
                     &cand.plan,
                     cand.workspace,
-                    in_ptr,
-                    weight_ptr,
-                    out_ptr,
                     &mut self.conv_workspace,
                     fastest,
-                    0,
                 )?;
                 if elapsed_ms < fastest {
                     fastest = elapsed_ms;
@@ -2030,7 +2041,7 @@ impl KernelSession for FigsrSession {
         request: Shape,
         input: u64,
         output: u64,
-        stream: *mut c_void,
+        stream: CUstream,
     ) -> Result<()> {
         let _scope = self.shared.primary.scope()?;
         let shape = checked_shape(request)?;

@@ -178,7 +178,7 @@ impl DeviceBuffer {
             return Ok(true);
         }
         let api = CudaRuntime::driver()?;
-        let mut owner: CUcontext = ptr::null_mut();
+        let mut owner: CUcontext = CUcontext::NULL;
         check_cuda(
             unsafe { (api.cu_stream_get_ctx)(stream, &mut owner) },
             "cuStreamGetCtx",
@@ -228,12 +228,12 @@ impl DeviceBuffer {
 
 impl Drop for DeviceBuffer {
     fn drop(&mut self) {
-        if self.ptr != 0 {
-            if let Ok(api) = CudaRuntime::driver() {
-                let _scope = ContextScope::push(self.context);
-                unsafe {
-                    (api.cu_mem_free)(self.ptr);
-                }
+        if self.ptr != 0
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            let _scope = ContextScope::push(self.context);
+            unsafe {
+                (api.cu_mem_free)(self.ptr);
             }
         }
     }
@@ -358,11 +358,11 @@ impl PinnedBuffer {
 
 impl Drop for PinnedBuffer {
     fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            if let Ok(api) = CudaRuntime::driver() {
-                unsafe {
-                    (api.cu_mem_free_host)(self.ptr);
-                }
+        if !self.ptr.is_null()
+            && let Ok(api) = CudaRuntime::driver()
+        {
+            unsafe {
+                (api.cu_mem_free_host)(self.ptr);
             }
         }
     }

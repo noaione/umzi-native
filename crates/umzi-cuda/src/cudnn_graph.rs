@@ -46,7 +46,7 @@ unsafe impl Send for CudnnHandleGuard {}
 impl CudnnHandleGuard {
     pub fn create() -> Result<Self> {
         let api = CudaRuntime::cudnn()?;
-        let mut handle: CudnnHandle = ptr::null_mut();
+        let mut handle: CudnnHandle = CudnnHandle::NULL;
         check_cudnn(unsafe { (api.create)(&mut handle) }, "cudnnCreate")?;
         Ok(Self { handle })
     }
@@ -66,11 +66,11 @@ impl CudnnHandleGuard {
 
 impl Drop for CudnnHandleGuard {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            if let Ok(api) = CudaRuntime::cudnn() {
-                unsafe {
-                    (api.destroy)(self.handle);
-                }
+        if !self.handle.is_null()
+            && let Ok(api) = CudaRuntime::cudnn()
+        {
+            unsafe {
+                (api.destroy)(self.handle);
             }
         }
     }
@@ -97,6 +97,12 @@ impl CudnnDescriptor {
         self.handle
     }
 
+    /// Sets a backend descriptor attribute from a raw value array.
+    ///
+    /// # Safety
+    ///
+    /// `values` must point to `count` readable elements of the cuDNN type
+    /// named by `attr_type`, valid for the duration of the call.
     pub unsafe fn set_raw(
         &self,
         name: c_int,
@@ -136,11 +142,11 @@ impl CudnnDescriptor {
 
 impl Drop for CudnnDescriptor {
     fn drop(&mut self) {
-        if !self.handle.is_null() {
-            if let Ok(api) = CudaRuntime::cudnn() {
-                unsafe {
-                    (api.backend_destroy_descriptor)(self.handle);
-                }
+        if !self.handle.is_null()
+            && let Ok(api) = CudaRuntime::cudnn()
+        {
+            unsafe {
+                (api.backend_destroy_descriptor)(self.handle);
             }
         }
     }
@@ -165,24 +171,62 @@ pub struct CudnnConvGraph {
     format: c_int,
 }
 
+/// NCHW-style extents of one 2-D convolution: batch, spatial size, channels, kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConvShape {
+    pub n: i32,
+    pub h: i32,
+    pub w: i32,
+    pub cin: i32,
+    pub cout: i32,
+    pub kh: i32,
+    pub kw: i32,
+}
+
+/// Construction parameters for [`CudnnConvGraph`].
+#[derive(Debug, Clone, Copy)]
+pub struct ConvGraphSpec {
+    pub shape: ConvShape,
+    pub groups: i32,
+    pub io_type: c_int,
+    pub fp16_compute: bool,
+    pub layout: c_int,
+    pub fused_silu: bool,
+    pub float_silu_bias: bool,
+}
+
+/// Handle, stream and device operands for executing or timing a backend conv plan.
+#[derive(Debug, Clone, Copy)]
+pub struct CudnnConvRun {
+    pub cudnn: CudnnHandle,
+    pub stream: CUstream,
+    pub input: CUdeviceptr,
+    pub weight: CUdeviceptr,
+    pub output: CUdeviceptr,
+    /// Bias operand; 0 when the plan has no bias.
+    pub bias: CUdeviceptr,
+}
+
 impl CudnnConvGraph {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        handle: CudnnHandle,
-        n: i32,
-        h: i32,
-        w: i32,
-        cin: i32,
-        cout: i32,
-        kh: i32,
-        kw: i32,
-        groups: i32,
-        io_type: c_int,
-        fp16_compute: bool,
-        layout: c_int,
-        fused_silu: bool,
-        float_silu_bias: bool,
-    ) -> Result<Self> {
+    pub fn new(handle: CudnnHandle, spec: &ConvGraphSpec) -> Result<Self> {
+        let ConvGraphSpec {
+            shape,
+            groups,
+            io_type,
+            fp16_compute,
+            layout,
+            fused_silu,
+            float_silu_bias,
+        } = *spec;
+        let ConvShape {
+            n,
+            h,
+            w,
+            cin,
+            cout,
+            kh,
+            kw,
+        } = shape;
         let mut descriptors = Vec::new();
         let make_tensor = |descriptors: &mut Vec<CudnnDescriptor>,
                            uid: i64,
@@ -817,18 +861,20 @@ pub fn bind_conv_variant(
     Ok(variant)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn run_cudnn_backend_plan(
-    cudnn: CudnnHandle,
-    stream: CUstream,
+    run: &CudnnConvRun,
     plan: &CudnnDescriptor,
     workspace: usize,
-    in_buf: CUdeviceptr,
-    weight_buf: CUdeviceptr,
-    out_buf: CUdeviceptr,
     scratch: &mut DeviceBuffer,
-    bias: CUdeviceptr,
 ) -> Result<bool> {
+    let CudnnConvRun {
+        cudnn,
+        stream,
+        input: in_buf,
+        weight: weight_buf,
+        output: out_buf,
+        bias,
+    } = *run;
     if !scratch.ensure_scratch(stream, workspace)? {
         return Ok(false);
     }
@@ -845,23 +891,23 @@ pub fn run_cudnn_backend_plan(
     Ok(false)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn time_cudnn_backend_plan(
-    cudnn: CudnnHandle,
-    stream: CUstream,
+    run: &CudnnConvRun,
     timing: &[CudaEvent; 2],
     plan: &CudnnDescriptor,
     workspace: usize,
-    in_buf: CUdeviceptr,
-    weight_buf: CUdeviceptr,
-    out_buf: CUdeviceptr,
     scratch: &mut DeviceBuffer,
     best: f32,
-    bias: CUdeviceptr,
 ) -> Result<f32> {
-    if !run_cudnn_backend_plan(
-        cudnn, stream, plan, workspace, in_buf, weight_buf, out_buf, scratch, bias,
-    )? {
+    let CudnnConvRun {
+        cudnn,
+        stream,
+        input: in_buf,
+        weight: weight_buf,
+        output: out_buf,
+        bias,
+    } = *run;
+    if !run_cudnn_backend_plan(run, plan, workspace, scratch)? {
         return Ok(f32::INFINITY);
     }
     let variant = bind_conv_variant(in_buf, weight_buf, out_buf, scratch.as_ptr(), bias)?;
@@ -905,7 +951,8 @@ pub fn time_cudnn_backend_plan(
     let Some(first) = measure(1)? else {
         return Ok(f32::INFINITY);
     };
-    if !(first < 2.0 * best) {
+    // Also stops early when either value is NaN.
+    if first.partial_cmp(&(2.0 * best)) != Some(std::cmp::Ordering::Less) {
         return Ok(first);
     }
     let mut samples = [0.0f32; 3];
@@ -966,63 +1013,44 @@ pub fn finalize_cudnn_plan_json(
     Some((plan, bytes as usize))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn restore_cudnn_plan_json(
-    cudnn: CudnnHandle,
-    stream: CUstream,
+    run: &CudnnConvRun,
     json: &str,
     expected_workspace: u64,
     limit: usize,
-    in_buf: CUdeviceptr,
-    weight_buf: CUdeviceptr,
-    out_buf: CUdeviceptr,
     scratch: &mut DeviceBuffer,
-    bias: CUdeviceptr,
 ) -> Result<Option<(CudnnDescriptor, usize)>> {
     if expected_workspace > limit as u64 {
         return Ok(None);
     }
-    let Some((plan, workspace)) = finalize_cudnn_plan_json(cudnn, json, limit) else {
+    let Some((plan, workspace)) = finalize_cudnn_plan_json(run.cudnn, json, limit) else {
         return Ok(None);
     };
     if workspace as u64 != expected_workspace {
         return Ok(None);
     }
-    if !run_cudnn_backend_plan(
-        cudnn, stream, &plan, workspace, in_buf, weight_buf, out_buf, scratch, bias,
-    )? {
+    if !run_cudnn_backend_plan(run, &plan, workspace, scratch)? {
         return Ok(None);
     }
     Ok(Some((plan, workspace)))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn select_fastest_cudnn_plan(
-    cudnn: CudnnHandle,
-    stream: CUstream,
+    run: &CudnnConvRun,
     timing: &[CudaEvent; 2],
     candidates: &mut Vec<CudnnCandidate>,
-    in_buf: CUdeviceptr,
-    weight_buf: CUdeviceptr,
-    out_buf: CUdeviceptr,
     scratch: &mut DeviceBuffer,
-    bias: CUdeviceptr,
 ) -> Result<Option<(CudnnDescriptor, usize, f32)>> {
     let mut best = f32::INFINITY;
     let mut fastest = candidates.len();
     for (i, candidate) in candidates.iter().enumerate() {
         let elapsed = time_cudnn_backend_plan(
-            cudnn,
-            stream,
+            run,
             timing,
             &candidate.plan,
             candidate.workspace,
-            in_buf,
-            weight_buf,
-            out_buf,
             scratch,
             best,
-            bias,
         )?;
         if elapsed < best {
             best = elapsed;
@@ -1048,21 +1076,23 @@ pub struct CudnnLegacyConv {
 unsafe impl Send for CudnnLegacyConv {}
 
 impl CudnnLegacyConv {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cudnn: CudnnHandle,
-        n: i32,
-        h: i32,
-        w: i32,
-        cin: i32,
-        cout: i32,
-        kh: i32,
-        kw: i32,
+        shape: ConvShape,
         data_type: c_int,
         layout: c_int,
         math_type: c_int,
         preferred_algo: c_int,
     ) -> Result<Self> {
+        let ConvShape {
+            n,
+            h,
+            w,
+            cin,
+            cout,
+            kh,
+            kw,
+        } = shape;
         let api = CudaRuntime::cudnn()?;
         let mut conv = Self {
             input: ptr::null_mut(),
@@ -1155,19 +1185,21 @@ impl CudnnLegacyConv {
         Ok(conv)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn new_unselected(
-        n: i32,
-        h: i32,
-        w: i32,
-        cin: i32,
-        cout: i32,
-        kh: i32,
-        kw: i32,
+        shape: ConvShape,
         tensor_type: c_int,
         compute_type: c_int,
         layout: c_int,
     ) -> Result<Self> {
+        let ConvShape {
+            n,
+            h,
+            w,
+            cin,
+            cout,
+            kh,
+            kw,
+        } = shape;
         let api = CudaRuntime::cudnn()?;
         let mut conv = Self {
             input: ptr::null_mut(),

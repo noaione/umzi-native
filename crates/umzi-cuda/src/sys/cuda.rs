@@ -3,13 +3,41 @@ use std::ffi::{c_char, c_int, c_uint, c_void};
 pub type CUresult = c_int;
 pub type CUdevice = c_int;
 pub type CUdeviceptr = u64;
-pub type CUcontext = *mut c_void;
-pub type CUmodule = *mut c_void;
-pub type CUfunction = *mut c_void;
-pub type CUstream = *mut c_void;
-pub type CUevent = *mut c_void;
-pub type CUgraph = *mut c_void;
-pub type CUgraphExec = *mut c_void;
+/// Declares `#[repr(transparent)]` wrappers for opaque driver handles so safe
+/// APIs never take bare raw pointers.
+#[macro_export]
+macro_rules! opaque_handle {
+    ($($(#[$meta:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $name(pub *mut ::std::ffi::c_void);
+
+        impl $name {
+            pub const NULL: Self = Self(::std::ptr::null_mut());
+
+            pub fn is_null(self) -> bool {
+                self.0.is_null()
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::NULL
+            }
+        }
+    )*};
+}
+
+opaque_handle!(
+    CUcontext,
+    CUmodule,
+    CUfunction,
+    CUstream,
+    CUevent,
+    CUgraph,
+    CUgraphExec
+);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

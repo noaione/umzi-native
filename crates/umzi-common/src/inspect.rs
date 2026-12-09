@@ -589,12 +589,14 @@ pub fn inspect_model(path: impl AsRef<Path>) -> Result<PackageModelInfo, Inspect
 }
 
 fn read_u32s(bytes: &[u8]) -> Option<Vec<u32>> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     Some(
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
     )
@@ -638,18 +640,17 @@ fn read_gaterv3(
         .checked_mul(TENSOR_SPEC_SIZE as u64)
         .and_then(|s| s.checked_add((operations as u64) * (OPERATION_SIZE as u64)));
 
-    if !(2..=2000).contains(&operations)
-        || tensors != operations + 1
-        || schedule.is_none()
-        || Some(schedule.unwrap().len() as u64) != schedule_size
-        || !(1..=MAX_WEIGHT_BYTES).contains(&weight_bytes)
+    if let Some(sched) = schedule
+        && (2..=2000).contains(&operations)
+        && tensors == operations + 1
+        && Some(sched.len() as u64) == schedule_size
+        && (1..=MAX_WEIGHT_BYTES).contains(&weight_bytes)
     {
-        problems.push("Invalid GateRV3 execution data or weights".to_string());
-    } else {
-        let sched = schedule.unwrap();
         let split = (tensors as usize) * TENSOR_SPEC_SIZE;
         let specs: Vec<(i32, i32)> = sched[..split]
-            .chunks_exact(TENSOR_SPEC_SIZE)
+            .as_chunks::<TENSOR_SPEC_SIZE>()
+            .0
+            .iter()
             .map(|c| {
                 (
                     i32::from_le_bytes([c[0], c[1], c[2], c[3]]),
@@ -658,7 +659,9 @@ fn read_gaterv3(
             })
             .collect();
         let ops: Vec<[i32; 11]> = sched[split..]
-            .chunks_exact(OPERATION_SIZE)
+            .as_chunks::<OPERATION_SIZE>()
+            .0
+            .iter()
             .map(|c| {
                 let mut arr = [0i32; 11];
                 for (i, slot) in arr.iter_mut().enumerate() {
@@ -711,6 +714,8 @@ fn read_gaterv3(
                 op_kinds.push((name, 1));
             }
         }
+    } else {
+        problems.push("Invalid GateRV3 execution data or weights".to_string());
     }
 
     Some(GateRV3Metadata {
@@ -851,13 +856,11 @@ fn read_gaterv2(
     let encoder = encoder_all[..levels].to_vec();
     let decoder = decoder_all[..levels].to_vec();
     let counts = gaterv2_parameter_counts(base, &encoder, &decoder, latent);
-    if table.is_none()
-        || table.unwrap().len() != counts.len() * GATERV2_PARAMETER_SIZE
-        || !(1..=GATERV2_MAX_WEIGHT_BYTES).contains(&weight_bytes)
+    if let Some(table) = table
+        && table.len() == counts.len() * GATERV2_PARAMETER_SIZE
+        && (1..=GATERV2_MAX_WEIGHT_BYTES).contains(&weight_bytes)
     {
-        problems.push("Invalid GateRV2 parameter table or weights".to_string());
-    } else {
-        let mut tr = BinaryReader::new(table.unwrap());
+        let mut tr = BinaryReader::new(table);
         let mut end = 0u64;
         let mut bad = false;
         for (index, &count) in counts.iter().enumerate() {
@@ -884,6 +887,8 @@ fn read_gaterv2(
         if !bad && end != weight_bytes {
             problems.push("Unexpected trailing GateRV2 weight data".to_string());
         }
+    } else {
+        problems.push("Invalid GateRV2 parameter table or weights".to_string());
     }
 
     Some(GateRV2Metadata {
