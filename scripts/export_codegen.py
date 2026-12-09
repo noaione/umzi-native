@@ -180,6 +180,7 @@ LOWERED = {
         "InceptionConv2d",
         "RMSNorm",
     },
+    "moesr": {"GatedCNNBlock", "InceptionDWConv2d", "LayerNorm"},
 }
 # torch.nn leaf modules with a hand-written Rust counterpart in `nn.rs`.
 BUILTINS = {

@@ -15,3 +15,5 @@ pub mod smosr;
 pub mod mosr;
 #[allow(clippy::all, dead_code, non_snake_case, unused_variables, unused_mut)]
 pub mod figsr;
+#[allow(clippy::all, dead_code, non_snake_case, unused_imports, unused_variables, unused_mut)]
+pub mod moesr;
