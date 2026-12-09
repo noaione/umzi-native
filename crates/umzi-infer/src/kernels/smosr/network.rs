@@ -2,6 +2,7 @@
 
 use super::FEATURES;
 
+/// Dimensions are compile-time positive constants set in `Network::new`, so their `usize` casts are exact.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Filter {
     pub(super) cin: i32,

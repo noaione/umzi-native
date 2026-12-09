@@ -26,7 +26,7 @@ use umzi_cuda::{
 use self::forward::{KERNEL_NAMES, KernelFn};
 use self::memory::{ARENA_CHANNELS, SmosrShape, checked_shape};
 use self::network::Network;
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernel::KernelSession;
 use crate::kernels::drain_on_failure;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
@@ -271,7 +271,7 @@ impl SmosrSession {
         if fp16 {
             let mut table_ptr = weights.as_ptr() + net.bytes as u64;
             let threads = 256u32;
-            let blocks = (HALF_VALUES as u32).div_ceil(threads);
+            let blocks = narrow::<usize, u32>(HALF_VALUES, "SMoSR table size")?.div_ceil(threads);
             let mut params = [(&mut table_ptr as *mut CUdeviceptr).cast()];
             launch_kernel(
                 functions[KernelFn::InitActivations as usize],
@@ -572,7 +572,8 @@ impl KernelSession for SmosrSession {
     fn diagnostics(&self) -> Vec<(&'static str, i64)> {
         let mut out = vec![("timed_candidates", self.timed_candidates)];
         if self.fuse_silu {
-            let count = self.plans.keys().filter(|k| k[3] != 0).count() as i64;
+            let count =
+                i64::try_from(self.plans.keys().filter(|k| k[3] != 0).count()).unwrap_or(i64::MAX);
             out.push(("fused_silu_shapes", count));
         }
         out

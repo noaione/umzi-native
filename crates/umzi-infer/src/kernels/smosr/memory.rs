@@ -62,8 +62,20 @@ impl SmosrShape {
     }
 }
 
+/// Validates a request. On success `n`, `h` and `w` are positive, and the padded
+/// pixel count times `2 * FEATURES` fits in `i32`, so every `i32` kernel element
+/// count and every non-negative `i32` to unsigned conversion on this shape is exact.
 pub(super) fn checked_shape(input: Shape) -> Result<SmosrShape> {
     let d = input.dimensions;
+    let (Ok(n32), Ok(h32), Ok(w32)) = (
+        i32::try_from(d[0]),
+        i32::try_from(d[2]),
+        i32::try_from(d[3]),
+    ) else {
+        return Err(InferError::InvalidArgument(
+            "SMoSR expects a supported NCHW RGB shape with height and width at least 3".into(),
+        ));
+    };
     let n = u64::from(d[0]);
     let h = u64::from(d[2]);
     let w = u64::from(d[3]);
@@ -73,7 +85,6 @@ pub(super) fn checked_shape(input: Shape) -> Result<SmosrShape> {
         || d[1] != 3
         || h <= CONTEXT_PIXELS as u64
         || w <= CONTEXT_PIXELS as u64
-        || n > i32::MAX as u64
         || h > (i32::MAX / 2) as u64
         || w > (i32::MAX / 2) as u64
         || (h + 4) * (w + 4) > max_pixels / n
@@ -83,9 +94,9 @@ pub(super) fn checked_shape(input: Shape) -> Result<SmosrShape> {
         ));
     }
     Ok(SmosrShape {
-        n: n as i32,
-        h: h as i32,
-        w: w as i32,
+        n: n32,
+        h: h32,
+        w: w32,
     })
 }
 

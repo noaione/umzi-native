@@ -10,7 +10,7 @@ use umzi_cuda::{
 use super::memory::Buffer;
 use super::network::Filter;
 use super::{CONFIGURATION, FEATURES, SCALE, SmosrSession};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 
 #[derive(Clone, Copy)]
 pub(super) enum KernelFn {
@@ -58,7 +58,7 @@ impl SmosrSession {
         } else {
             256u32
         };
-        let blocks = (count as u32).div_ceil(threads);
+        let blocks = narrow::<i32, u32>(count, "SMoSR launch element count")?.div_ceil(threads);
         launch_kernel(
             self.shared.functions[kernel as usize],
             target,
@@ -159,7 +159,7 @@ impl SmosrSession {
         let mut area = padded.h * padded.w;
         let pixels = padded.pixels();
         let elements = pixels * (FEATURES as usize);
-        let mut elements_i32 = elements as i32;
+        let mut elements_i32 = narrow::<usize, i32>(elements, "SMoSR element count")?;
         let mut pairs = elements_i32 / 2;
         let mut table = if self.fp16 {
             self.shared.weights.as_ptr() + self.net.bytes as u64
@@ -170,7 +170,7 @@ impl SmosrSession {
 
         let mut h_in = self.shape.h;
         let mut w_in = self.shape.w;
-        let mut pack_count = (pixels * 8) as i32;
+        let mut pack_count = narrow::<usize, i32>(pixels * 8, "SMoSR pack element count")?;
         let mut rgb_in = self.buffers[Buffer::RgbInput as usize];
         let mut in_ptr = input;
         if self.fp32 {
@@ -309,7 +309,7 @@ impl SmosrSession {
         let mut hidden_ptr = hidden;
         let mut end_bias = w_base + self.net.end.bias as u64;
         if self.fp32 {
-            let mut concat_count = (pixels * 64) as i32;
+            let mut concat_count = narrow::<usize, i32>(pixels * 64, "SMoSR concat element count")?;
             self.launch(
                 target,
                 KernelFn::ConcatFull,
@@ -325,7 +325,7 @@ impl SmosrSession {
                 ],
             )?;
         } else {
-            let mut concat_count = (pixels * 32) as i32;
+            let mut concat_count = narrow::<usize, i32>(pixels * 32, "SMoSR concat element count")?;
             let mut fp16_flag = i32::from(self.fp16);
             self.launch(
                 target,
@@ -347,8 +347,10 @@ impl SmosrSession {
 
         let mut out_ptr = output;
         let mut tail_bias = w_base + self.net.tail.bias as u64;
-        let mut shuffle_count =
-            (self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize)) as i32;
+        let mut shuffle_count = narrow::<usize, i32>(
+            self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize),
+            "SMoSR shuffle element count",
+        )?;
         let shuffle_fn = if self.fp32 {
             KernelFn::ShuffleFull
         } else if self.fp16 {
