@@ -14,6 +14,15 @@ struct Cli {
 enum Command {
     /// Inspect an .ummodel package without initializing CUDA
     Read { model: PathBuf },
+    /// Convert a .safetensors, .pth, .pt or .ckpt checkpoint into an .ummodel package
+    Export {
+        checkpoint: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Fail unless the detected family matches
+        #[arg(long)]
+        kernel: Option<String>,
+    },
     /// Run synchronous tensor inference on raw binary input
     Run {
         #[arg(long)]
@@ -70,6 +79,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 pkg.schema,
                 pkg.sections().count()
             );
+        }
+        Command::Export {
+            checkpoint,
+            output,
+            kernel,
+        } => {
+            umzi_export::export_model(&checkpoint, &output, kernel.as_deref())?;
+            println!("Wrote {}", output.display());
         }
         Command::Run {
             model,

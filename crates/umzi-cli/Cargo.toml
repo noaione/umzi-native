@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 umzi-common.workspace = true
+umzi-export.workspace = true
 umzi-infer.workspace = true
 
 [lints]
