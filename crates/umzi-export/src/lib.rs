@@ -26,6 +26,19 @@ pub enum ExportError {
 
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+/// A family's exported sections, without the checkpoint digest (section 4).
+pub(crate) struct Model {
+    pub family: u32,
+    pub schema: u32,
+    pub sections: Vec<(u32, Vec<u8>)>,
+}
+
+type Exporter = fn(&checkpoint::State) -> Result<Model>;
+
+/// Native families: the Resselt architecture name, the top-level checkpoint
+/// module that identifies the family, and its exporter.
+const FAMILIES: [(&str, &str, Exporter); 1] = [("gaterv3", "gater_encode", gaterv3::export)];
+
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {
     ExportError::Unsupported(message.into())
 }
@@ -54,7 +67,18 @@ pub fn export_model(
     }
     let digest = Sha256::digest(std::fs::read(checkpoint)?);
     let state = checkpoint::load(checkpoint)?;
-    let family = "gaterv3";
+    let roots: std::collections::BTreeSet<&str> = state
+        .keys()
+        .map(|name| name.split('.').next().unwrap_or(name))
+        .collect();
+    let Some(&(family, _, export)) = FAMILIES.iter().find(|(_, root, _)| roots.contains(root))
+    else {
+        return Err(ExportError::Unsupported(format!(
+            "No native packer supports the checkpoint in {}. Available: {}",
+            checkpoint.display(),
+            FAMILIES.map(|(name, _, _)| name).join(", ")
+        )));
+    };
     if let Some(kernel) = kernel
         && !kernel.eq_ignore_ascii_case(family)
     {
@@ -62,22 +86,19 @@ pub fn export_model(
             "Requested native kernel {kernel:?}, but detected {family:?}"
         )));
     }
-    let sections = gaterv3::export(&state).map_err(|e| {
+    let mut model = export(&state).map_err(|e| {
         ExportError::Unsupported(format!(
-            "No native packer supports the checkpoint in {}: {e}",
+            "The {family} packer cannot export the checkpoint in {}: {e}",
             checkpoint.display()
         ))
     })?;
-    let package = package::write_package(
-        gaterv3::FAMILY,
-        gaterv3::SCHEMA,
-        &[
-            (1, &sections.architecture),
-            (2, &sections.schedule),
-            (3, &sections.weights),
-            (4, digest.as_slice()),
-        ],
-    )?;
+    model.sections.push((4, digest.to_vec()));
+    let sections: Vec<(u32, &[u8])> = model
+        .sections
+        .iter()
+        .map(|(kind, bytes)| (*kind, bytes.as_slice()))
+        .collect();
+    let package = package::write_package(model.family, model.schema, &sections)?;
 
     let parent = destination.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;

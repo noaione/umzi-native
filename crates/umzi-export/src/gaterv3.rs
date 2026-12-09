@@ -50,13 +50,7 @@ fn is_attention_flag(name: &str) -> bool {
         .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub struct Sections {
-    pub architecture: Vec<u8>,
-    pub schedule: Vec<u8>,
-    pub weights: Vec<u8>,
-}
-
-pub fn export(state: &State) -> Result<Sections> {
+pub(crate) fn export(state: &State) -> Result<crate::Model> {
     let mut loader = Loader::new(state, is_attention_flag);
     let model = GateRV3::load(&mut loader, "", &[])?;
     loader.finish()?;
@@ -98,10 +92,10 @@ pub fn export(state: &State) -> Result<Sections> {
     for op in &b.ops {
         schedule.extend(op.iter().flat_map(|v| v.to_le_bytes()));
     }
-    Ok(Sections {
-        architecture,
-        schedule,
-        weights: b.weights,
+    Ok(crate::Model {
+        family: FAMILY,
+        schema: SCHEMA,
+        sections: vec![(1, architecture), (2, schedule), (3, b.weights)],
     })
 }
 
