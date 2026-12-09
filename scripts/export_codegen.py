@@ -163,6 +163,7 @@ LOWERED = {
         "SPAB",
     },
     "smosr": {"ConvNXC", "DOConv2d", "SMB"},
+    "mosr": {"DySample", "GatedCNNBlock", "GPS", "LayerNorm"},
 }
 # torch.nn leaf modules with a hand-written Rust counterpart in `nn.rs`.
 BUILTINS = {
@@ -297,22 +298,23 @@ class Generator:
         return json.dumps([[n for n, _ in inst["kids"]], [p for p, _ in inst["params"]], graph])
 
     def class_type(self, cls: str) -> str:
-        if cls in self.types:
-            return cls
+        ty = cls[:1].upper() + cls[1:]  # Resselt names some classes in lowercase, such as mosr
+        if ty in self.types:
+            return ty
         groups: dict[str, list[dict]] = {}
         for inst in self.instances:
             if inst["class"] == cls:
                 groups.setdefault(self.variant_key(inst), []).append(inst)
         variants = list(groups.values())
         if len(variants) == 1:
-            self.struct(cls, variants[0])
+            self.struct(ty, variants[0])
         else:
-            self.add_type(cls, {"kind": "enum", "variants": []})
-            names = [f"{cls}V{i}" for i in range(len(variants))]
+            self.add_type(ty, {"kind": "enum", "variants": []})
+            names = [f"{ty}V{i}" for i in range(len(variants))]
             for name, insts in zip(names, variants, strict=True):
                 self.struct(name, insts)
-            self.types[cls]["variants"] = [(name, name, None) for name in names]
-        return cls
+            self.types[ty]["variants"] = [(name, name, None) for name in names]
+        return ty
 
     def field(self, owner: str, name: str, kids: list[dict]) -> dict:
         """Rust type and loader for one field, given its instances across the model."""
@@ -326,14 +328,19 @@ class Generator:
                 self.add_type(ty, {"kind": "enum", "variants": [(c, self.class_type(c), None) for c in classes]})
             return self.loaded(ty, attrs)
         if len(classes) != 1:
-            if not all(k["arch"] or k["class"] in BUILTINS for k in kids):
+            if not all(k["arch"] or k["class"] in BUILTINS | {"Sequential"} for k in kids):
                 raise ValueError(f"{owner}.{name} mixes module classes {classes}")
             # Each class loads with the settings its own instances share.
             ty = owner + camel(name)
             variants = []
             for c in classes:
                 group = [k for k in kids if k["class"] == c]
-                cty = self.class_type(c) if group[0]["arch"] else f"nn::{c}"
+                if group[0]["arch"]:
+                    cty = self.class_type(c)
+                elif c == "Sequential":
+                    cty = self.field(ty, c, group)["ty"]  # a typed tuple, or a Seq the enum cannot load
+                else:
+                    cty = f"nn::{c}"
                 variants.append((c, cty, rust_attrs(common_attrs(group))))
             self.add_type(ty, {"kind": "enum", "variants": variants})
             return self.loaded(ty, attrs)
@@ -682,7 +689,9 @@ class Generator:
                         "    fn forward(&self, b: &mut Lowering, args: Vec<Value>) -> Result<Value> {\n"
                         f"        match self {{\n{arms}        }}\n    }}\n}}\n"
                     )
-        return "\n".join(out)
+        code = "\n".join(out)
+        # Only families with a uniform nn.Sequential use `Seq`.
+        return code if "Seq<" in code else code.replace(" Seq,", "", 1)
 
 
 def generate(family: str) -> None:

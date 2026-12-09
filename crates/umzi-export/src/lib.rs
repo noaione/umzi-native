@@ -9,6 +9,7 @@ use umzi_common::inspect::{PackageModelInfo, inspect_model};
 pub mod checkpoint;
 mod gaterv3;
 mod generated;
+mod mosr;
 pub mod nn;
 pub mod package;
 mod smosr;
@@ -38,9 +39,10 @@ type Exporter = fn(&checkpoint::State) -> Result<Model>;
 
 /// Native families: the Resselt architecture name, the top-level checkpoint
 /// module that identifies the family, and its exporter.
-const FAMILIES: [(&str, &str, Exporter); 2] = [
+const FAMILIES: [(&str, &str, Exporter); 3] = [
     ("gaterv3", "gater_encode", gaterv3::export),
     ("smosr", "blocks_1", smosr::export),
+    ("mosr", "gblocks", mosr::export),
 ];
 
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {
