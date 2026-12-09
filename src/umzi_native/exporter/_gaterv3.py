@@ -29,7 +29,8 @@ class Schedule:
             return -1
         offset = (self.weights.tell() + 255) & ~255
         self.weights.write(bytes(offset - self.weights.tell()))
-        self.weights.write(value.detach().to(dtype).contiguous().numpy().tobytes())
+        # Round float64 values to float32 first, then to the packed dtype.
+        self.weights.write(value.detach().float().to(dtype).contiguous().numpy().tobytes())
         return offset
 
     def op(self, kind, shape, *inputs, weights=(), args=(0, 0)):
@@ -277,7 +278,9 @@ def build_schedule(model: nn.Module, state: Mapping[str, Tensor], weights: Path)
                 raise ValueError(f"GateRV3 export requires spatial attention. Incompatible checkpoint flag {name!r}")
 
     with torch.inference_mode(), weights.open("wb") as file:
-        model.to(device="cpu", dtype=torch.float32).eval()
+        # Fused Conv3XC and composed QKV weights are computed here. Float64 keeps the
+        # packed values independent of the CPU and BLAS summation order.
+        model.to(device="cpu", dtype=torch.float64).eval()
         schedule = Schedule(file)
         schedule.build(model)
     return schedule, model.pad
