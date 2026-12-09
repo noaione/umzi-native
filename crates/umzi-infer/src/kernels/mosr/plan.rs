@@ -1,7 +1,7 @@
 //! cuDNN convolution plan selection, tuning, and `.umplan` cache handling.
 
 use super::MosrSession;
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::ConvDims;
 use sha2::{Digest as Sha2Digest, Sha256};
 use umzi_cuda::sys::cuda::CUdeviceptr;
@@ -17,8 +17,20 @@ const SAVED_PLAN_MARKER: u32 = 0x4d4f;
 const SAVED_FALLBACK_MARKER: u32 = 0x4d46;
 
 impl MosrSession {
-    pub(super) const fn shape_key(h: i32, w: i32, cin: usize, cout: usize, k: usize) -> PlanShape {
-        [h, w, cin as i32, cout as i32, k as i32]
+    pub(super) fn shape_key(
+        h: i32,
+        w: i32,
+        cin: usize,
+        cout: usize,
+        k: usize,
+    ) -> Result<PlanShape> {
+        Ok([
+            h,
+            w,
+            narrow(cin, "MoSR input channels")?,
+            narrow(cout, "MoSR output channels")?,
+            narrow(k, "MoSR kernel size")?,
+        ])
     }
 
     pub(super) fn load_plan_cache(&mut self) {
@@ -48,11 +60,12 @@ impl MosrSession {
     ) -> Result<()> {
         let ConvDims { h, w, cin, cout } = dims;
 
-        let key = Self::shape_key(h, w, cin, cout, k);
+        let key = Self::shape_key(h, w, cin, cout, k)?;
+        let [_, _, cin_i32, cout_i32, k_i32] = key;
         if self.plans.contains_key(&key) {
             return Ok(());
         }
-        let limit = self.workspace_limit as usize;
+        let limit = narrow(self.workspace_limit, "MoSR workspace limit")?;
         let cudnn = self.cudnn_raw();
         let stream = self.stream.raw();
         let weight_buf = self.weights;
@@ -114,10 +127,10 @@ impl MosrSession {
                     n: self.shape.n,
                     h,
                     w,
-                    cin: cin as i32,
-                    cout: cout as i32,
-                    kh: k as i32,
-                    kw: k as i32,
+                    cin: cin_i32,
+                    cout: cout_i32,
+                    kh: k_i32,
+                    kw: k_i32,
                 },
                 groups: 1,
                 io_type,
@@ -137,10 +150,10 @@ impl MosrSession {
                         n: self.shape.n,
                         h,
                         w,
-                        cin: cin as i32,
-                        cout: cout as i32,
-                        kh: k as i32,
-                        kw: k as i32,
+                        cin: cin_i32,
+                        cout: cout_i32,
+                        kh: k_i32,
+                        kw: k_i32,
                     },
                     groups: 1,
                     io_type,

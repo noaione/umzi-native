@@ -28,7 +28,8 @@ use umzi_cuda::{
 };
 use weights::pack_half_weights;
 
-const RGB_LANES: usize = 8;
+const RGB_LANES_I32: i32 = 8;
+const RGB_LANES: usize = RGB_LANES_I32.unsigned_abs() as usize;
 const THREADS: i32 = 256;
 const DEFAULT_WORKSPACE_MIB: u64 = 512;
 const MAX_WORKSPACE_MIB: u64 = 4096;
@@ -36,6 +37,15 @@ const PLAN_SCHEMA: u32 = 5;
 
 const fn lanes(count: usize) -> usize {
     (count + 7) & !7
+}
+
+const fn lanes_i32(count: i32) -> i32 {
+    (count + 7) & !7
+}
+
+/// Diagnostics are best-effort numbers, so an unrepresentable size is clamped, not an error.
+fn saturating_i64(bytes: usize) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -481,7 +491,7 @@ impl KernelSession for MosrSession {
     fn model_info(&self) -> ModelInfo {
         ModelInfo {
             kernel: "mosr",
-            scale: self.arch.scale,
+            scale: self.arch.scale_u32(),
             context: 0,
         }
     }
@@ -525,16 +535,13 @@ impl KernelSession for MosrSession {
 
     fn describe(&self, request: Shape) -> Result<IoDesc> {
         let concrete = self.checked_shape(request)?;
-        let s = self.arch.scale;
+        let s = self.arch.scale_u32();
         let mut io = self.tensors();
         io.input.shape = request;
-        io.input.bytes = concrete.rgb_bytes(self.fp16);
-        io.output.shape = Shape::nchw(
-            concrete.n as u32,
-            3,
-            s * (concrete.h as u32),
-            s * (concrete.w as u32),
-        );
+        io.input.bytes = concrete.rgb_bytes(self.fp16) as u64;
+        // `checked_shape` already bounded the request dimensions.
+        let [n, _, h, w] = request.dimensions;
+        io.output.shape = Shape::nchw(n, 3, s * h, s * w);
         io.output.bytes = io.input.bytes * u64::from(s * s);
         Ok(io)
     }
@@ -544,7 +551,7 @@ impl KernelSession for MosrSession {
         let _scope = self.shared.primary.scope()?;
         let vram = device_vram_info(self.shared.primary.device)?;
         let elem = if self.fp32 { 4u64 } else { 2u64 };
-        let s = u64::from(self.arch.scale);
+        let s = u64::from(self.arch.scale_u32());
         Ok(MemoryInfo {
             buffer_bytes: [
                 self.device_model.bytes as u64,
@@ -555,7 +562,7 @@ impl KernelSession for MosrSession {
                     self.workspace_limit
                 },
                 if self.graph {
-                    concrete.rgb_bytes(self.fp16) * (1 + s * s)
+                    (concrete.rgb_bytes(self.fp16) as u64) * (1 + s * s)
                 } else {
                     0
                 },
@@ -577,7 +584,7 @@ impl KernelSession for MosrSession {
         self.prepare(concrete)?;
         self.wait()?;
         self.ensure_staging()?;
-        let input_bytes = concrete.rgb_bytes(self.fp16) as usize;
+        let input_bytes = concrete.rgb_bytes(self.fp16);
         let s = self.arch.s();
         let output_bytes = input_bytes * s * s;
         self.round_trip(&input[..input_bytes], &mut output[..output_bytes])
@@ -621,8 +628,8 @@ impl KernelSession for MosrSession {
             info.buffer_bytes[1] = self.activation_bytes as u64;
             info.buffer_bytes[2] = self.workspace_bytes as u64;
             info.buffer_bytes[3] = if self.stage_in.as_ptr() != 0 {
-                let s = u64::from(self.arch.scale);
-                self.shape.rgb_bytes(self.fp16) * (1 + s * s)
+                let s = u64::from(self.arch.scale_u32());
+                (self.shape.rgb_bytes(self.fp16) as u64) * (1 + s * s)
             } else {
                 0
             };
@@ -660,10 +667,10 @@ impl KernelSession for MosrSession {
     fn diagnostics(&self) -> Vec<(&'static str, i64)> {
         vec![
             ("timed_plans", i64::from(self.timed_plans)),
-            ("plan_workspace_bytes", self.workspace_bytes as i64),
+            ("plan_workspace_bytes", saturating_i64(self.workspace_bytes)),
             (
                 "peak_plan_workspace_bytes",
-                self.peak_workspace_bytes as i64,
+                saturating_i64(self.peak_workspace_bytes),
             ),
             ("fp16_fallback_plans", i64::from(self.fp16_fallback_plans)),
         ]

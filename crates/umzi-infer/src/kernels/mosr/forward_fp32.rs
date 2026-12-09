@@ -2,7 +2,7 @@
 
 use super::network::UpsamplerKind;
 use super::{KernelFn, MosrSession};
-use crate::error::Result;
+use crate::error::{Result, narrow};
 use std::ffi::c_void;
 use umzi_cuda::launch_kernel;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUstream};
@@ -17,11 +17,12 @@ impl MosrSession {
         let h = self.shape.h;
         let w = self.shape.w;
         let hw = h * w;
-        let pixels = self.shape.pixels() as i32;
-        let d = self.arch.d() as i32;
-        let hd = self.arch.hd() as i32;
-        let k = self.arch.k() as i32;
-        let s = self.arch.s() as i32;
+        let pixels = self.shape.pixels_i32();
+        // Bounded by `parse_architecture`; see `Architecture`.
+        let d = self.arch.dim;
+        let hd = self.arch.hidden;
+        let k = self.arch.kernel_size;
+        let s = self.arch.scale;
 
         {
             let mut dst = self.rgb_buf;
@@ -37,10 +38,9 @@ impl MosrSession {
         let stem = self.device_model.stem;
         self.conv(self.state, self.rgb_buf, h, w, stem)?;
 
-        let norm_f32_smem = if d <= 64 { (128 * (d as u32)) * 4 } else { 0 };
-        let norm_f32_threads = if d <= 64 { 128u32 } else { 256u32 };
-        let norm_f32_grid =
-            ((pixels + (norm_f32_threads as i32) - 1) / (norm_f32_threads as i32)) as u32;
+        let norm_f32_smem = if d <= 64 { (128 * d) as u32 * 4 } else { 0 };
+        let norm_f32_threads: i32 = if d <= 64 { 128 } else { 256 };
+        let norm_f32_grid = ((pixels + norm_f32_threads - 1) / norm_f32_threads) as u32;
         if self.device_model.blocks.is_empty() {
             let mut st = self.state;
             let mut sb = self.weights + (stem.bias as u64);
@@ -82,7 +82,7 @@ impl MosrSession {
                 self.shared.functions[KernelFn::BiasNormNchwF32 as usize],
                 stream,
                 (norm_f32_grid, 1, 1),
-                (norm_f32_threads, 1, 1),
+                (norm_f32_threads as u32, 1, 1),
                 norm_f32_smem,
                 &mut params,
             )?;
@@ -187,7 +187,7 @@ impl MosrSession {
                     self.shared.functions[KernelFn::MishResidualNormNchwF32 as usize],
                     stream,
                     (norm_f32_grid, 1, 1),
-                    (norm_f32_threads, 1, 1),
+                    (norm_f32_threads as u32, 1, 1),
                     norm_f32_smem,
                     &mut params,
                 )?;
@@ -331,7 +331,7 @@ impl MosrSession {
                 let mut ob = self.weights + (dys_off.bias as u64);
                 let mut scp = self.dys_scp_buf;
                 let mut d_arg = d;
-                let mut grp = self.arch.groups() as i32;
+                let mut grp = self.arch.dysample_groups;
                 let mut s_arg = s;
                 let mut h_arg = h;
                 let mut w_arg = w;
@@ -383,7 +383,7 @@ impl MosrSession {
             let mut s_arg = s;
             let mut h_arg = h;
             let mut w_arg = w;
-            let mut ens = self.arch.gps_ensemble() as i32;
+            let mut ens: i32 = narrow(self.arch.gps_ensemble(), "MoSR GPS ensemble")?;
             self.elementwise(
                 stream,
                 KernelFn::GpsShuffleNchwF32,

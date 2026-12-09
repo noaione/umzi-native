@@ -1,7 +1,7 @@
 //! MoSR architecture metadata, device weight layout, and request shape checking.
 
 use super::{MosrSession, RGB_LANES, THREADS, lanes};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use umzi_common::Shape;
 use umzi_common::binary::BinaryReader;
 
@@ -15,16 +15,15 @@ pub(super) enum UpsamplerKind {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Architecture {
-    input_channels: u32,
-    output_channels: u32,
-    pub(super) scale: u32,
+    // `scale`, `dim`, `hidden`, `kernel_size` and `dysample_groups` are small and positive
+    // after `parse_architecture`, so they are `i32` for kernel arguments and `as usize` is safe.
+    pub(super) scale: i32,
     pub(super) blocks: u32,
-    pub(super) dim: u32,
-    pub(super) hidden: u32,
-    kernel_size: u32,
+    pub(super) dim: i32,
+    pub(super) hidden: i32,
+    pub(super) kernel_size: i32,
     pub(super) upsampler: u32,
-    dysample_groups: u32,
-    flags: u32,
+    pub(super) dysample_groups: i32,
 }
 
 impl Architecture {
@@ -38,6 +37,10 @@ impl Architecture {
 
     pub(super) const fn k(self) -> usize {
         self.kernel_size as usize
+    }
+
+    pub(super) const fn scale_u32(self) -> u32 {
+        self.scale as u32
     }
 
     pub(super) const fn s(self) -> usize {
@@ -68,44 +71,49 @@ pub(super) fn parse_architecture(section: &[u8]) -> Result<Architecture> {
         ));
     }
     let mut reader = BinaryReader::new(section);
-    let a = Architecture {
-        input_channels: reader.read_u32()?,
-        output_channels: reader.read_u32()?,
-        scale: reader.read_u32()?,
-        blocks: reader.read_u32()?,
-        dim: reader.read_u32()?,
-        hidden: reader.read_u32()?,
-        kernel_size: reader.read_u32()?,
-        upsampler: reader.read_u32()?,
-        dysample_groups: reader.read_u32()?,
-        flags: reader.read_u32()?,
-    };
-    let mut valid = a.input_channels == 3
-        && a.output_channels == 3
-        && (1..=8).contains(&a.scale)
-        && (1..=64).contains(&a.blocks)
-        && (16..=256).contains(&a.dim)
-        && a.dim.is_multiple_of(8)
-        && a.hidden >= a.dim
-        && a.hidden <= 4 * a.dim
-        && (a.kernel_size % 2) == 1
-        && (1..=31).contains(&a.kernel_size)
-        && a.upsampler <= UpsamplerKind::Dys as u32
-        && a.flags == 0;
-    if a.upsampler == UpsamplerKind::Dys as u32 {
-        valid = valid
-            && a.scale >= 2
-            && a.dysample_groups > 0
-            && a.dim.is_multiple_of(a.dysample_groups);
+    let input_channels = reader.read_u32()?;
+    let output_channels = reader.read_u32()?;
+    let scale = reader.read_u32()?;
+    let blocks = reader.read_u32()?;
+    let dim = reader.read_u32()?;
+    let hidden = reader.read_u32()?;
+    let kernel_size = reader.read_u32()?;
+    let upsampler = reader.read_u32()?;
+    let dysample_groups = reader.read_u32()?;
+    // No flag bits are defined; any non-zero value is an unsupported model.
+    let flags = reader.read_u32()?;
+    let mut valid = input_channels == 3
+        && output_channels == 3
+        && (1..=8).contains(&scale)
+        && (1..=64).contains(&blocks)
+        && (16..=256).contains(&dim)
+        && dim.is_multiple_of(8)
+        && hidden >= dim
+        && hidden <= 4 * dim
+        && (kernel_size % 2) == 1
+        && (1..=31).contains(&kernel_size)
+        && upsampler <= UpsamplerKind::Dys as u32
+        && flags == 0;
+    if upsampler == UpsamplerKind::Dys as u32 {
+        valid = valid && scale >= 2 && dysample_groups > 0 && dim.is_multiple_of(dysample_groups);
     } else {
-        valid = valid && a.dysample_groups == 0;
+        valid = valid && dysample_groups == 0;
     }
     if !valid {
         return Err(InferError::InvalidArgument(
             "Unsupported MoSR model architecture".into(),
         ));
     }
-    Ok(a)
+    // Every value is bounded by the checks above (groups divides dim), so these cannot fail.
+    Ok(Architecture {
+        scale: narrow(scale, "MoSR scale")?,
+        blocks,
+        dim: narrow(dim, "MoSR dim")?,
+        hidden: narrow(hidden, "MoSR hidden size")?,
+        kernel_size: narrow(kernel_size, "MoSR kernel size")?,
+        upsampler,
+        dysample_groups: narrow(dysample_groups, "MoSR DySample groups")?,
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -116,12 +124,18 @@ pub(super) struct MosrShape {
 }
 
 impl MosrShape {
-    pub(super) const fn pixels(self) -> usize {
-        (self.n as usize) * (self.h as usize) * (self.w as usize)
+    // `checked_shape` guarantees n, h, w > 0 and n * h * w * max_ch <= i32::MAX, so the
+    // `i32` product cannot overflow and the sign-losing cast below is exact.
+    pub(super) const fn pixels_i32(self) -> i32 {
+        self.n * self.h * self.w
     }
 
-    pub(super) const fn rgb_bytes(self, fp16: bool) -> u64 {
-        (self.pixels() as u64) * 3 * if fp16 { 2 } else { 4 }
+    pub(super) const fn pixels(self) -> usize {
+        self.pixels_i32() as usize
+    }
+
+    pub(super) const fn rgb_bytes(self, fp16: bool) -> usize {
+        self.pixels() * 3 * if fp16 { 2 } else { 4 }
     }
 
     pub(super) const fn nchw(self) -> Shape {
@@ -326,9 +340,9 @@ impl MosrSession {
             ));
         }
         Ok(MosrShape {
-            n: n as i32,
-            h: h as i32,
-            w: w as i32,
+            n: narrow(n, "MoSR batch size")?,
+            h: narrow(h, "MoSR height")?,
+            w: narrow(w, "MoSR width")?,
         })
     }
 }

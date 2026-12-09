@@ -1,8 +1,8 @@
 //! Forward pass for the NHWC FP16/mixed path, kernel launch helpers, and `execute`.
 
 use super::network::{Filter, UpsamplerKind};
-use super::{KernelFn, MosrSession, RGB_LANES, THREADS, lanes};
-use crate::error::Result;
+use super::{KernelFn, MosrSession, RGB_LANES_I32, THREADS, lanes_i32};
+use crate::error::{Result, narrow};
 use std::collections::hash_map::Entry;
 use std::ffi::c_void;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUstream};
@@ -50,7 +50,7 @@ impl MosrSession {
         w: i32,
         filter: Filter,
     ) -> Result<()> {
-        let key = Self::shape_key(h, w, filter.cin, filter.cout, filter.k);
+        let key = Self::shape_key(h, w, filter.cin, filter.cout, filter.k)?;
         let weight_ptr = self.weights + (filter.weight as u64);
         let scratch_ptr = self.scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
@@ -76,13 +76,14 @@ impl MosrSession {
         }
         let h = self.shape.h;
         let w = self.shape.w;
-        let pixels = self.shape.pixels() as i32;
-        let d = self.arch.d() as i32;
-        let hd = self.arch.hd() as i32;
-        let k = self.arch.k() as i32;
-        let s = self.arch.s() as i32;
-        let fc1_stride = lanes(2 * (hd as usize)) as i32;
-        let gated_stride = lanes(hd as usize) as i32;
+        let pixels = self.shape.pixels_i32();
+        // Bounded by `parse_architecture`; see `Architecture`.
+        let d = self.arch.dim;
+        let hd = self.arch.hidden;
+        let k = self.arch.kernel_size;
+        let s = self.arch.scale;
+        let fc1_stride = lanes_i32(2 * hd);
+        let gated_stride = lanes_i32(hd);
 
         {
             let mut rgb = self.rgb_buf;
@@ -96,7 +97,7 @@ impl MosrSession {
                 } else {
                     KernelFn::PackRgbNhwcF32
                 },
-                pixels * (RGB_LANES as i32),
+                pixels * RGB_LANES_I32,
                 &mut [
                     (&mut rgb as *mut u64).cast(),
                     (&mut inp as *mut u64).cast(),
@@ -158,11 +159,12 @@ impl MosrSession {
                 + k * k * if self.dw_fp16 { 16 } else { 32 }) as u32;
             let proj_smem = if d64 { 33024u32 } else { 29952u32 };
             let elem = 2usize;
+            let px = self.shape.pixels();
+            let (du, hdu) = (self.arch.d(), self.arch.hd());
             let mut gated_planar_buf = self.projected;
-            let mut dw_gated_buf =
-                gated_planar_buf + ((pixels as usize) * ((hd - d) as usize) * elem) as u64;
-            let mut dw_v_buf = gated_planar_buf + ((pixels as usize) * (hd as usize) * elem) as u64;
-            let mut dw_g_buf = dw_v_buf + ((pixels as usize) * (d as usize) * elem) as u64;
+            let mut dw_gated_buf = gated_planar_buf + (px * (hdu - du) * elem) as u64;
+            let mut dw_v_buf = gated_planar_buf + (px * hdu * elem) as u64;
+            let mut dw_g_buf = dw_v_buf + (px * du * elem) as u64;
 
             let expand_k = match (d64, self.fp16) {
                 (true, true) => KernelFn::MosrExpandGateFp16,
@@ -583,7 +585,7 @@ impl MosrSession {
             let dys_off = self.device_model.dys_offset;
             let dys_scp = self.device_model.dys_scope;
             let dys_end = self.device_model.dys_end;
-            let mut off_stride = lanes(self.arch.offset_ch()) as i32;
+            let mut off_stride = lanes_i32(2 * self.arch.dysample_groups * s * s);
             self.conv(self.dys_off_buf, self.state, h, w, dys_off)?;
             self.conv(self.dys_scp_buf, self.state, h, w, dys_scp)?;
             {
@@ -593,7 +595,7 @@ impl MosrSession {
                 let mut ob = self.weights + (dys_off.bias as u64);
                 let mut scp = self.dys_scp_buf;
                 let mut d_arg = d;
-                let mut grp = self.arch.groups() as i32;
+                let mut grp = self.arch.dysample_groups;
                 let mut s_arg = s;
                 let mut h_arg = h;
                 let mut w_arg = w;
@@ -622,7 +624,7 @@ impl MosrSession {
                 let mut end_ptr = self.dys_end_buf;
                 let mut eb = self.weights + (dys_end.bias as u64);
                 let mut ch = 3i32;
-                let mut lanes_arg = RGB_LANES as i32;
+                let mut lanes_arg = RGB_LANES_I32;
                 let mut sh = s * h;
                 let mut sw = s * w;
                 self.elementwise(
@@ -645,12 +647,15 @@ impl MosrSession {
                 )?;
             }
         } else {
-            let up_ens = if self.fold_gps {
-                1
-            } else {
-                self.arch.gps_ensemble()
-            };
-            let mut up_stride = lanes(3 * (s as usize) * (s as usize) * up_ens) as i32;
+            let up_ens: i32 = narrow(
+                if self.fold_gps {
+                    1
+                } else {
+                    self.arch.gps_ensemble()
+                },
+                "MoSR GPS ensemble",
+            )?;
+            let mut up_stride = lanes_i32(3 * s * s * up_ens);
             let up = self.device_model.upsample_conv;
             self.conv(self.upsample_buf, self.state, h, w, up)?;
             let mut out_ptr = output;
@@ -660,7 +665,7 @@ impl MosrSession {
             let mut s_arg = s;
             let mut h_arg = h;
             let mut w_arg = w;
-            let mut ens_arg = up_ens as i32;
+            let mut ens_arg = up_ens;
             self.elementwise(
                 stream,
                 if self.fp16 {
@@ -692,7 +697,7 @@ impl MosrSession {
         target: CUstream,
     ) -> Result<()> {
         if let Some(exec) = &self.executable {
-            let input_bytes = self.shape.rgb_bytes(self.fp16) as usize;
+            let input_bytes = self.shape.rgb_bytes(self.fp16);
             let s = self.arch.s();
             if input != self.stage_in.as_ptr() {
                 memcpy_d_to_d_async(self.stage_in.as_ptr(), input, input_bytes, target)?;

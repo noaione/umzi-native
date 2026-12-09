@@ -2,7 +2,7 @@
 
 use super::network::{MosrShape, UpsamplerKind};
 use super::{KernelFn, MosrSession, PLAN_SCHEMA, RGB_LANES, lanes};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::{ConvDims, ensure_staging};
 use std::time::Instant;
 use umzi_common::ModelFamily;
@@ -76,7 +76,7 @@ impl MosrSession {
     }
 
     pub(super) fn ensure_staging(&mut self) -> Result<()> {
-        let bytes = self.shape.rgb_bytes(self.fp16) as usize;
+        let bytes = self.shape.rgb_bytes(self.fp16);
         let s = self.arch.s();
         ensure_staging(
             &self.shared.primary,
@@ -129,7 +129,7 @@ impl MosrSession {
         let total_ch = self.arena_channels();
         let activation_bytes = pixels * total_ch * elem;
         let stage_bytes = if self.graph {
-            (requested.rgb_bytes(self.fp16) as usize) * (1 + s * s)
+            requested.rgb_bytes(self.fp16) * (1 + s * s)
         } else {
             0
         };
@@ -166,7 +166,8 @@ impl MosrSession {
         let stream_raw = self.stream.raw();
         self.bind_stream(stream_raw)?;
         let mut a_ptr = arena_ptr;
-        let noise_count = (pixels * total_ch) as i32;
+        // The arena can hold more elements than `checked_shape` bounds, and the kernel takes `int`.
+        let noise_count = narrow(pixels * total_ch, "MoSR arena element count")?;
         self.elementwise(
             stream_raw,
             if self.fp32 {
@@ -291,8 +292,8 @@ impl MosrSession {
             )?;
             self.make_plan(
                 ConvDims {
-                    h: (s as i32) * h,
-                    w: (s as i32) * w,
+                    h: self.arch.scale * h,
+                    w: self.arch.scale * w,
                     cin: d,
                     cout: end_out,
                 },
@@ -342,12 +343,7 @@ impl MosrSession {
             self.ensure_staging()?;
             let st_in = self.stage_in.as_ptr();
             let st_out = self.stage_out.as_ptr();
-            memset_d8_async(
-                st_in,
-                0,
-                requested.rgb_bytes(self.fp16) as usize,
-                stream_raw,
-            )?;
+            memset_d8_async(st_in, 0, requested.rgb_bytes(self.fp16), stream_raw)?;
             self.forward(st_in, st_out, stream_raw)?;
             self.stream.synchronize()?;
             self.setup_ms[2] = t2.elapsed().as_secs_f64() * 1000.0;
