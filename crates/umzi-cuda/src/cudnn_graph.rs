@@ -777,3 +777,176 @@ pub fn select_fastest_cudnn_plan(
     let winner = candidates.swap_remove(fastest);
     Ok(Some((winner.plan, winner.workspace, best)))
 }
+
+pub struct CudnnLegacyConv {
+    input: CudnnTensorDescriptor,
+    output: CudnnTensorDescriptor,
+    filter: CudnnFilterDescriptor,
+    convolution: CudnnConvolutionDescriptor,
+    pub algorithm: c_int,
+    pub workspace: usize,
+}
+
+unsafe impl Send for CudnnLegacyConv {}
+
+impl CudnnLegacyConv {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        cudnn: CudnnHandle,
+        n: i32,
+        h: i32,
+        w: i32,
+        cin: i32,
+        cout: i32,
+        kh: i32,
+        kw: i32,
+        data_type: c_int,
+        layout: c_int,
+        math_type: c_int,
+        preferred_algo: c_int,
+    ) -> Result<Self> {
+        let api = CudaRuntime::cudnn()?;
+        let mut conv = Self {
+            input: ptr::null_mut(),
+            output: ptr::null_mut(),
+            filter: ptr::null_mut(),
+            convolution: ptr::null_mut(),
+            algorithm: preferred_algo,
+            workspace: 0,
+        };
+        check_cudnn(
+            unsafe { (api.create_tensor_descriptor)(&mut conv.input) },
+            "cudnnCreateTensorDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.create_tensor_descriptor)(&mut conv.output) },
+            "cudnnCreateTensorDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.create_filter_descriptor)(&mut conv.filter) },
+            "cudnnCreateFilterDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.create_convolution_descriptor)(&mut conv.convolution) },
+            "cudnnCreateConvolutionDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_tensor4d_descriptor)(conv.input, layout, data_type, n, cin, h, w) },
+            "cudnnSetTensor4dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_tensor4d_descriptor)(conv.output, layout, data_type, n, cout, h, w) },
+            "cudnnSetTensor4dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_filter4d_descriptor)(conv.filter, data_type, layout, cout, cin, kh, kw) },
+            "cudnnSetFilter4dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe {
+                (api.set_convolution2d_descriptor)(
+                    conv.convolution,
+                    kh / 2,
+                    kw / 2,
+                    1,
+                    1,
+                    1,
+                    1,
+                    CUDNN_CROSS_CORRELATION,
+                    data_type,
+                )
+            },
+            "cudnnSetConvolution2dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_convolution_math_type)(conv.convolution, math_type) },
+            "cudnnSetConvolutionMathType",
+        )?;
+
+        let mut status = unsafe {
+            (api.get_convolution_forward_workspace_size)(
+                cudnn,
+                conv.input,
+                conv.filter,
+                conv.convolution,
+                conv.output,
+                conv.algorithm,
+                &mut conv.workspace,
+            )
+        };
+        if status != CUDNN_STATUS_SUCCESS {
+            if status != CUDNN_STATUS_NOT_SUPPORTED {
+                check_cudnn(status, "cudnnGetConvolutionForwardWorkspaceSize")?;
+            }
+            conv.algorithm = CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+            status = unsafe {
+                (api.get_convolution_forward_workspace_size)(
+                    cudnn,
+                    conv.input,
+                    conv.filter,
+                    conv.convolution,
+                    conv.output,
+                    conv.algorithm,
+                    &mut conv.workspace,
+                )
+            };
+            check_cudnn(status, "cudnnGetConvolutionForwardWorkspaceSize")?;
+        }
+        Ok(conv)
+    }
+
+    pub fn forward(
+        &self,
+        cudnn: CudnnHandle,
+        input: CUdeviceptr,
+        weight: CUdeviceptr,
+        scratch: CUdeviceptr,
+        scratch_bytes: usize,
+        output: CUdeviceptr,
+    ) -> Result<()> {
+        let api = CudaRuntime::cudnn()?;
+        let one = 1.0f32;
+        let zero = 0.0f32;
+        check_cudnn(
+            unsafe {
+                (api.convolution_forward)(
+                    cudnn,
+                    (&one as *const f32).cast(),
+                    self.input,
+                    input as *const c_void,
+                    self.filter,
+                    weight as *const c_void,
+                    self.convolution,
+                    self.algorithm,
+                    scratch as *mut c_void,
+                    scratch_bytes,
+                    (&zero as *const f32).cast(),
+                    self.output,
+                    output as *mut c_void,
+                )
+            },
+            "cudnnConvolutionForward",
+        )
+    }
+}
+
+impl Drop for CudnnLegacyConv {
+    fn drop(&mut self) {
+        if let Ok(api) = CudaRuntime::cudnn() {
+            unsafe {
+                if !self.convolution.is_null() {
+                    (api.destroy_convolution_descriptor)(self.convolution);
+                }
+                if !self.filter.is_null() {
+                    (api.destroy_filter_descriptor)(self.filter);
+                }
+                if !self.output.is_null() {
+                    (api.destroy_tensor_descriptor)(self.output);
+                }
+                if !self.input.is_null() {
+                    (api.destroy_tensor_descriptor)(self.input);
+                }
+            }
+        }
+    }
+}

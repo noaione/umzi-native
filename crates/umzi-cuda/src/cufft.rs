@@ -18,6 +18,13 @@ pub fn check_cufft(status: CufftResult, operation: &'static str) -> Result<()> {
     })
 }
 
+pub fn cufft_version() -> Result<i32> {
+    let api = CudaRuntime::cufft()?;
+    let mut ver = 0i32;
+    check_cufft(unsafe { (api.version)(&mut ver) }, "cufftGetVersion")?;
+    Ok(ver)
+}
+
 pub fn estimate_many_2d(dims: [i32; 2], fft_type: i32, batch: i32) -> Result<usize> {
     let api = CudaRuntime::cufft()?;
     let mut d = dims;

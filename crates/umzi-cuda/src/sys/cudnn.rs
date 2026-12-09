@@ -28,6 +28,17 @@ pub const CUDNN_TENSOR_NHWC: c_int = 1;
 // cudnnConvolutionMode_t
 pub const CUDNN_CROSS_CORRELATION: c_int = 1;
 
+// cudnnConvolutionFwdAlgo_t
+pub const CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM: c_int = 0;
+pub const CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD: c_int = 6;
+pub const CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED: c_int = 7;
+
+// cudnnMathType_t
+pub const CUDNN_DEFAULT_MATH: c_int = 0;
+pub const CUDNN_TENSOR_OP_MATH: c_int = 1;
+pub const CUDNN_TENSOR_OP_MATH_ALLOW_CONVERSION: c_int = 2;
+pub const CUDNN_FMA_MATH: c_int = 3;
+
 // cudnnPointwiseMode_t
 pub const CUDNN_POINTWISE_ADD: c_int = 0;
 pub const CUDNN_POINTWISE_SWISH_FWD: c_int = 106;

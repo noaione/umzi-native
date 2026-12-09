@@ -15,10 +15,11 @@ pub use context::{
 };
 pub use cudnn_graph::{
     CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard,
-    bind_conv_variant, check_cudnn, finalize_cudnn_plan_json, restore_cudnn_plan_json,
-    run_cudnn_backend_plan, select_fastest_cudnn_plan, time_cudnn_backend_plan,
+    CudnnLegacyConv, bind_conv_variant, check_cudnn, finalize_cudnn_plan_json,
+    restore_cudnn_plan_json, run_cudnn_backend_plan, select_fastest_cudnn_plan,
+    time_cudnn_backend_plan,
 };
-pub use cufft::{CufftPlan, check_cufft, estimate_many_2d};
+pub use cufft::{CufftPlan, check_cufft, cufft_version, estimate_many_2d};
 pub use error::{CudaError, Result};
 pub use loader::{CudaRuntime, load_cuda_libraries};
 pub use memory::{

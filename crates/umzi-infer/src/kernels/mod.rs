@@ -1,4 +1,5 @@
 pub mod figsr;
+pub mod gfisrv2;
 pub mod moesr;
 pub mod mosr;
 pub mod smosr;
@@ -15,7 +16,7 @@ pub fn open_kernel(package: &ModelPackage, options: &SessionOptions) -> Result<B
         ModelFamily::FiGSR => Ok(Box::new(figsr::FigsrSession::open(package, options)?)),
         ModelFamily::MoESR => Ok(Box::new(moesr::MoesrSession::open(package, options)?)),
         ModelFamily::MoSR => Ok(Box::new(mosr::MosrSession::open(package, options)?)),
-        ModelFamily::GFISRv2 => Err(InferError::Unimplemented("gfisrv2 kernel runner")),
+        ModelFamily::GFISRv2 => Ok(Box::new(gfisrv2::Gfisrv2Session::open(package, options)?)),
         ModelFamily::GateRV2 => Err(InferError::Unimplemented("gaterv2 kernel runner")),
         ModelFamily::GateRV3 => Err(InferError::Unimplemented("gaterv3 kernel runner")),
     }
