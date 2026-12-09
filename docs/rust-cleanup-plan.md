@@ -219,11 +219,37 @@ Verified the same way as Phases 1–3:
 
   Option parsing stays inline in `open` except in gaterv2. Sharing
   family-independent steps through a trait is still open.
-- **Left for later**, best done one kernel at a time while working on it:
-  1. Replace the roughly 470 `as i32` / `as usize` casts with consistent internal
-     types and `try_from` at the boundaries, and the `flags: u32` bitmasks with
-     named `bool`s.
-  2. Replace `unwrap()` on internal invariants (about 57) with a restructure, such
+- **NumPy bindings (done):** `umzi-py` no longer imports `numpy` from Rust.
+  Inputs are borrowed through rust-numpy. Array-likes such as torch tensors go
+  through NumPy's `PyArray_FromAny`, and `output_dtype` is parsed with
+  `PyArrayDescr`. Results and error text match the previous build, including
+  for non-contiguous, wrong-dtype, list and tensor inputs.
+- **Integer casts (done):**
+  - `crate::error::narrow` converts with `TryFrom` and returns
+    `"{what} {value} is out of range"`. Outside values are converted once,
+    where they enter:
+    - request shapes, in each kernel's `checked_shape`
+    - architecture metadata
+    - kernel options and plan-cache records
+    - the tiler, and the Python `i64` arguments
+  - Kernel arguments are computed as `i32` from the start, not cast deep
+    inside.
+  - Plan-cache records read from disk that don't fit their type now count as a
+    cache miss. Before, they could wrap and pass validation.
+  - GateRV3's `GT_CREATE_*` bitmask is now a `GateFeatures` struct of named
+    `bool`s. MoSR's always-zero model `flags` is checked at parse time and
+    not stored.
+  - Clippy's cast lints dropped from 848 to 279 warnings:
+
+    | Kind | Left | What they are |
+    |---|---|---|
+    | Wrap | 0 | |
+    | Truncation | 7 | 6 are deliberate `f64` to `f32` roundings; 1 is a float-to-int cast whose value is bounded first |
+    | Sign loss | 272 | all on values already validated as non-negative; the validation sites say so |
+
+  - GPU outputs are bitwise identical, and plan-cache keys are unchanged.
+- **Left for later:**
+  1. Replace `unwrap()` on internal invariants (about 57) with a restructure, such
      as returning the inserted reference, or an `expect` that says why it holds.
 
 ---
