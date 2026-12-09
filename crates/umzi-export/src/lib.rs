@@ -13,6 +13,7 @@ mod gaterv3;
 mod generated;
 mod mosr;
 mod moesr;
+mod gfisrv2;
 pub mod nn;
 pub mod package;
 mod smosr;
@@ -42,19 +43,22 @@ type Exporter = fn(&checkpoint::State) -> Result<Model>;
 
 /// Native families: the Resselt architecture name, the top-level checkpoint
 /// module that identifies the family, and its exporter.
-const FAMILIES: [(&str, &str, Exporter); 9] = [
+const FAMILIES: [(&str, &str, Exporter); 11] = [
     ("gaterv3", "gater_encode", gaterv3::export),
     ("smosr", "blocks_1", smosr::export),
     ("mosr", "gblocks", mosr::export),
-const FAMILIES: [(&str, &str, Exporter); 9] = [
+const FAMILIES: [(&str, &str, Exporter); 11] = [
     ("gaterv3", "gater_encode", gaterv3::export),
     ("figsr", "gfisr_body_half", figsr::export),
-const FAMILIES: [(&str, &str, Exporter); 9] = [
+const FAMILIES: [(&str, &str, Exporter); 11] = [
     ("gaterv2", "encode", gaterv2::export),
     ("gaterv3", "gater_encode", gaterv3::export),
-const FAMILIES: [(&str, &str, Exporter); 9] = [
+const FAMILIES: [(&str, &str, Exporter); 11] = [
     ("gaterv3", "gater_encode", gaterv3::export),
     ("moesr", "blocks", moesr::export),
+const FAMILIES: [(&str, &str, Exporter); 11] = [
+    ("gaterv3", "gater_encode", gaterv3::export),
+    ("gfisrv2", "gfisr_body", gfisrv2::export),
 ];
 
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {

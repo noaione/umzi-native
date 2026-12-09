@@ -181,6 +181,12 @@ LOWERED = {
         "RMSNorm",
     },
     "moesr": {"GatedCNNBlock", "InceptionDWConv2d", "LayerNorm"},
+    "gfisrv2": {
+        "FourierUnit",
+        "GatedCNNBlock",
+        "InceptionDWConv2d",
+        "RMSNorm",
+    },
 }
 # torch.nn leaf modules with a hand-written Rust counterpart in `nn.rs`.
 BUILTINS = {
