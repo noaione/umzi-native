@@ -313,8 +313,7 @@ impl CudaRuntime {
                 cu_graph_destroy: sym(&lib, b"cuGraphDestroy\0")?,
             }
         };
-        let _ = DRIVER_API.set((lib, api));
-        Ok(&DRIVER_API.get().unwrap().1)
+        Ok(&DRIVER_API.get_or_init(|| (lib, api)).1)
     }
 
     pub fn cublaslt() -> Result<&'static CublasLtApi> {
@@ -343,8 +342,7 @@ impl CudaRuntime {
                 matmul: sym(&lib, b"cublasLtMatmul\0")?,
             }
         };
-        let _ = CUBLASLT_API.set((lib, api));
-        Ok(&CUBLASLT_API.get().unwrap().1)
+        Ok(&CUBLASLT_API.get_or_init(|| (lib, api)).1)
     }
 
     pub fn cudnn() -> Result<&'static CudnnApi> {
@@ -386,8 +384,7 @@ impl CudaRuntime {
                 backend_execute: sym(&lib, b"cudnnBackendExecute\0")?,
             }
         };
-        let _ = CUDNN_API.set((lib, api));
-        Ok(&CUDNN_API.get().unwrap().1)
+        Ok(&CUDNN_API.get_or_init(|| (lib, api)).1)
     }
 
     pub fn cufft() -> Result<&'static CufftApi> {
@@ -413,8 +410,7 @@ impl CudaRuntime {
                 exec_c2r: sym(&lib, b"cufftExecC2R\0")?,
             }
         };
-        let _ = CUFFT_API.set((lib, api));
-        Ok(&CUFFT_API.get().unwrap().1)
+        Ok(&CUFFT_API.get_or_init(|| (lib, api)).1)
     }
 
     pub fn nvml() -> Option<&'static NvmlApi> {

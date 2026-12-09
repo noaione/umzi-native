@@ -13,7 +13,7 @@ use numpy::{
     Element, IntoPyArray, PyArray3, PyArray4, PyArrayDescr, PyArrayDescrMethods, PyArrayMethods,
     PyUntypedArray, PyUntypedArrayMethods, dtype, ndarray,
 };
-use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 use umzi_common::model::Dtype;
@@ -102,6 +102,14 @@ fn run_into<T: Element>(
         sess.run(shape, input, bytes).map_err(to_py_err)?;
     }
     Ok(out.into_any().unbind())
+}
+
+/// Reads one byte count from a dict built by `estimate_tiled_memory`.
+fn estimate_u64(estimate: &Bound<'_, PyDict>, key: &str) -> PyResult<u64> {
+    estimate
+        .get_item(key)?
+        .ok_or_else(|| PyKeyError::new_err(key.to_owned()))?
+        .extract()
 }
 
 fn to_py_err(err: InferError) -> PyErr {
@@ -882,8 +890,8 @@ impl InferenceSession {
                     output_dtype.clone(),
                 )
             {
-                let needed: u64 = est.get_item("needed_bytes")?.unwrap().extract()?;
-                let free: u64 = est.get_item("device_free_bytes")?.unwrap().extract()?;
+                let needed: u64 = estimate_u64(&est, "needed_bytes")?;
+                let free: u64 = estimate_u64(&est, "device_free_bytes")?;
                 if needed <= free {
                     return Ok(whole);
                 }
@@ -906,9 +914,9 @@ impl InferenceSession {
                 overlap_method.clone(),
                 output_dtype.clone(),
             ) {
-                let needed: u64 = est.get_item("needed_bytes")?.unwrap().extract()?;
-                let free: u64 = est.get_item("device_free_bytes")?.unwrap().extract()?;
-                let total: u64 = est.get_item("device_total_bytes")?.unwrap().extract()?;
+                let needed: u64 = estimate_u64(&est, "needed_bytes")?;
+                let free: u64 = estimate_u64(&est, "device_free_bytes")?;
+                let total: u64 = estimate_u64(&est, "device_total_bytes")?;
                 // `headroom_fraction` is in [0, 1), so this is in [0, total); float-to-int
                 // casts saturate and never wrap.
                 let headroom = (total as f64 * headroom_fraction) as u64;

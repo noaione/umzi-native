@@ -16,7 +16,7 @@ fn checked_half(val: f32) -> Result<u16> {
 
 fn read_f32(slice: &[u8], idx: usize) -> f32 {
     let off = idx * 4;
-    f32::from_le_bytes(slice[off..off + 4].try_into().unwrap())
+    f32::from_le_bytes(std::array::from_fn(|i| slice[off + i]))
 }
 
 fn write_f32(slice: &mut [u8], idx: usize, val: f32) {

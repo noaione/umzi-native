@@ -154,16 +154,19 @@ impl InferenceSession {
                 if let Some(cloned) = base.clone_shared() {
                     return Ok(cloned);
                 }
-                if edge_package.is_none() {
-                    let loaded = ModelPackage::open(model_path)?;
-                    if loaded.digest != digest {
-                        return Err(InferError::InvalidArgument(
-                            "The Umzi model package changed while the variable tiler session was open".into(),
-                        ));
+                let package = match edge_package {
+                    Some(package) => package,
+                    None => {
+                        let loaded = ModelPackage::open(model_path)?;
+                        if loaded.digest != digest {
+                            return Err(InferError::InvalidArgument(
+                                "The Umzi model package changed while the variable tiler session was open".into(),
+                            ));
+                        }
+                        edge_package.insert(Arc::new(loaded))
                     }
-                    *edge_package = Some(Arc::new(loaded));
-                }
-                open_kernel(edge_package.as_ref().unwrap(), sess_options)
+                };
+                open_kernel(package, sess_options)
             };
             tiler_run(
                 kernel,

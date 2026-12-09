@@ -23,6 +23,11 @@ impl ActiveRunner {
         Ok(())
     }
 
+    /// Kernel bound to op `idx`; `prepare()` binds one for every op that launches a kernel.
+    fn op_kernel(&self, idx: usize) -> CUfunction {
+        self.kernel_by_op[idx].expect("prepare() binds a kernel for every launched op")
+    }
+
     pub(super) fn lookup(&mut self, name: &str) -> Result<CUfunction> {
         if let Some(&func) = self.kernels.get(name) {
             return Ok(func);
@@ -42,7 +47,10 @@ impl ActiveRunner {
             }
             if self.fused_silu_count > 0 {
                 if let Some(binding) = &self.silu_bindings[idx] {
-                    self.silu_plan.as_ref().unwrap().run(self.cudnn, binding)?;
+                    self.silu_plan
+                        .as_ref()
+                        .expect("SiLU bindings exist only alongside the SiLU plan")
+                        .run(self.cudnn, binding)?;
                     continue;
                 }
                 if idx > 0 && self.silu_bindings[idx - 1].is_some() {
@@ -72,7 +80,7 @@ impl ActiveRunner {
                 let mut next_out = self.tensor_ptr(next.out);
                 let mut pb = pixels * self.batch;
                 let gx = ((pb + per_block - 1) / per_block) as u32;
-                let k = self.kernel_by_op[idx + 1].unwrap();
+                let k = self.op_kernel(idx + 1);
                 let mut params: [*mut c_void; 10] = [
                     (&mut y as *mut u64).cast(),
                     (&mut next_out as *mut u64).cast(),
@@ -96,7 +104,6 @@ impl ActiveRunner {
                 continue;
             }
 
-            let kernel = self.kernel_by_op[idx];
             match op.kind {
                 OpKind::Pack => {
                     let mut params: [*mut c_void; 4] = [
@@ -106,7 +113,7 @@ impl ActiveRunner {
                         (&mut total as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (grid, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -136,7 +143,7 @@ impl ActiveRunner {
                             )?;
                             check_cublas(st, "cublasLtMatmul")?;
                         }
-                    } else if let Some(k) = kernel {
+                    } else if let Some(k) = self.kernel_by_op[idx] {
                         if self.conv3x3_fused[idx] != 0 {
                             let target_op = self.ops[idx + 1];
                             let mut skip_ptr = if self.conv3x3_fused[idx] == 2 {
@@ -213,7 +220,8 @@ impl ActiveRunner {
                             )?;
                         }
                     } else {
-                        let key = self.conv_key_by_op[idx].unwrap();
+                        let key = self.conv_key_by_op[idx]
+                            .expect("prepare() records a cuDNN key for every direct convolution");
                         let conv = &self.convolutions[&key];
                         conv.forward(self.cudnn, a, w0, self.scratch.as_ptr(), conv.workspace, y)?;
                         if w1 != 0 {
@@ -248,7 +256,7 @@ impl ActiveRunner {
                             (&mut pb as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             (gx, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -259,7 +267,9 @@ impl ActiveRunner {
                 }
                 OpKind::Local => {
                     if idx + 1 < self.ops.len() && self.pool_fused[idx + 1] {
-                        let gp = self.gate_pool_kernel.unwrap();
+                        let gp = self
+                            .gate_pool_kernel
+                            .expect("pool fusion is enabled only once the gate-pool kernel loads");
                         let mut sc = self.scratch.as_ptr();
                         if self.variable_pool() {
                             let mut chunks = (pixels + GATE_POOL_CHUNK - 1) / GATE_POOL_CHUNK;
@@ -318,7 +328,7 @@ impl ActiveRunner {
                                 (&mut pairs as *mut i32).cast(),
                             ];
                             launch_kernel(
-                                kernel.unwrap(),
+                                self.op_kernel(idx),
                                 target,
                                 (gx, 1, 1),
                                 (THREADS as u32, 1, 1),
@@ -334,7 +344,7 @@ impl ActiveRunner {
                                 (&mut pairs as *mut i32).cast(),
                             ];
                             launch_kernel(
-                                kernel.unwrap(),
+                                self.op_kernel(idx),
                                 target,
                                 (gx, 1, 1),
                                 (THREADS as u32, 1, 1),
@@ -370,7 +380,7 @@ impl ActiveRunner {
                             (&mut chunks as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             (gx, gy, 1),
                             (THREADS as u32, 1, 1),
@@ -432,7 +442,7 @@ impl ActiveRunner {
                         (&mut pairs as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (gx, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -458,7 +468,7 @@ impl ActiveRunner {
                             (&mut pairs as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             (gx, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -475,7 +485,7 @@ impl ActiveRunner {
                             (&mut pairs as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             (gx, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -497,7 +507,7 @@ impl ActiveRunner {
                         (&mut pairs as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (gx, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -520,7 +530,7 @@ impl ActiveRunner {
                         (&mut total as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (grid, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -550,7 +560,7 @@ impl ActiveRunner {
                         (&mut t8 as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (gx, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -567,7 +577,7 @@ impl ActiveRunner {
                         (&mut pairs as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (gx, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -585,7 +595,7 @@ impl ActiveRunner {
                         (&mut pairs as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (gx, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -605,7 +615,7 @@ impl ActiveRunner {
                             (&mut total as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             (grid, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -626,7 +636,7 @@ impl ActiveRunner {
                             (&mut total as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             (grid, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -645,7 +655,7 @@ impl ActiveRunner {
                             (&mut pixels as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             ((self.batch * 16) as u32, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -659,7 +669,8 @@ impl ActiveRunner {
                             (&mut pixels as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            self.apply_channel_attention.unwrap(),
+                            self.apply_channel_attention
+                                .expect("prepare() loads both channel-attention kernels together"),
                             target,
                             ((self.batch * 16 * ((pixels + 63) / 64)) as u32, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -673,7 +684,7 @@ impl ActiveRunner {
                             (&mut w0 as *mut u64).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             ((self.batch * 16) as u32, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -684,7 +695,7 @@ impl ActiveRunner {
                         let mut params: [*mut c_void; 2] =
                             [(&mut y as *mut u64).cast(), (&mut a as *mut u64).cast()];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             ((self.batch * 16) as u32, 1, 1),
                             (THREADS as u32, 1, 1),
@@ -698,7 +709,7 @@ impl ActiveRunner {
                             (&mut pixels as *mut i32).cast(),
                         ];
                         launch_kernel(
-                            kernel.unwrap(),
+                            self.op_kernel(idx),
                             target,
                             ((self.batch * 16 * ((pixels + 3) / 4)) as u32, 1, 1),
                             (128, 1, 1),
@@ -717,7 +728,7 @@ impl ActiveRunner {
                         (&mut total as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (grid, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -733,7 +744,7 @@ impl ActiveRunner {
                         (&mut total as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (grid, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -752,7 +763,7 @@ impl ActiveRunner {
                         (&mut total as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (grid, 1, 1),
                         (THREADS as u32, 1, 1),
@@ -776,7 +787,7 @@ impl ActiveRunner {
                         (&mut pairs as *mut i32).cast(),
                     ];
                     launch_kernel(
-                        kernel.unwrap(),
+                        self.op_kernel(idx),
                         target,
                         (gx, 1, 1),
                         (THREADS as u32, 1, 1),

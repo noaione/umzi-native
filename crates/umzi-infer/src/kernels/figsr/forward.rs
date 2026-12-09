@@ -4,7 +4,8 @@ use std::ffi::c_void;
 
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUstream};
 use umzi_cuda::{
-    bind_conv_variant, cudnn_backend_execute, cudnn_set_stream, launch_kernel, memcpy_d_to_d_async,
+    CufftPlan, bind_conv_variant, cudnn_backend_execute, cudnn_set_stream, launch_kernel,
+    memcpy_d_to_d_async,
 };
 
 use super::memory::FigsrShape;
@@ -80,6 +81,13 @@ pub(super) const KERNEL_NAMES: [&str; 23] = [
 ];
 
 impl FigsrSession {
+    /// R2C and C2R plans; `prepare_inner` creates them before any forward pass.
+    fn fft_plans(&self) -> &[CufftPlan; 2] {
+        self.fft_plans
+            .as_ref()
+            .expect("prepare_inner creates the FFT plans before the forward pass")
+    }
+
     fn conv(
         &mut self,
         out: CUdeviceptr,
@@ -366,7 +374,7 @@ impl FigsrSession {
                 }
             }
 
-            self.fft_plans.as_ref().unwrap()[0].exec_r2c(b_fourier, b_complex)?;
+            self.fft_plans()[0].exec_r2c(b_fourier, b_complex)?;
 
             let mut spec_norm = w_base + block.spectral_norm as u64;
             let spec_count = 2 * FOURIER * freq_pixels;
@@ -424,7 +432,7 @@ impl FigsrSession {
                 ],
             )?;
 
-            self.fft_plans.as_ref().unwrap()[1].exec_c2r(b_complex, b_fourier)?;
+            self.fft_plans()[1].exec_c2r(b_complex, b_fourier)?;
 
             let mut inv_norm = w_base + block.inverse_norm as u64;
             if self.fp32_nchw {

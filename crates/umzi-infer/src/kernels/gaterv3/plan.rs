@@ -766,7 +766,12 @@ impl ActiveRunner {
                 }
                 self.kernel_by_op[i] = Some(self.lookup(&name)?);
             } else {
-                let mut name = op_names[op.kind as usize].unwrap().to_string();
+                let Some(base) = op_names[op.kind as usize] else {
+                    return Err(InferError::InvalidArgument(format!(
+                        "GateRV3 operation {i} has no kernel"
+                    )));
+                };
+                let mut name = base.to_string();
                 if self.fp16
                     && !matches!(
                         op.kind,
@@ -881,11 +886,12 @@ impl ActiveRunner {
             )?;
             self.silu_bindings[i] = Some(desc);
         }
-        let first_site = self.silu_sites[0];
-        self.silu_plan
-            .as_ref()
-            .unwrap()
-            .run(self.cudnn, self.silu_bindings[first_site].as_ref().unwrap())?;
+        // A trial run on the first site checks the bindings before graph capture.
+        if let (Some(plan), Some(&first)) = (&self.silu_plan, self.silu_sites.first())
+            && let Some(binding) = &self.silu_bindings[first]
+        {
+            plan.run(self.cudnn, binding)?;
+        }
         self.stream.synchronize()?;
         self.fused_silu_count = narrow(self.silu_sites.len(), "GateRV3 SiLU site count")?;
         Ok(())

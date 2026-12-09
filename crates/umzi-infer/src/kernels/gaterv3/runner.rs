@@ -82,6 +82,20 @@ pub(super) struct ActiveRunner {
 }
 
 impl ActiveRunner {
+    /// Device address of the output tensor, the last one in a resolved model.
+    fn output_address(&self) -> CUdeviceptr {
+        *self
+            .addresses
+            .last()
+            .expect("a resolved model has input and output tensors")
+    }
+
+    fn output_address_mut(&mut self) -> &mut CUdeviceptr {
+        self.addresses
+            .last_mut()
+            .expect("a resolved model has input and output tensors")
+    }
+
     pub(super) fn initialize_shape(
         shared: &SharedResources,
         shape: GateShape,
@@ -245,7 +259,7 @@ impl ActiveRunner {
             self.ensure_device_staging(device)?;
             let stream_raw = self.stream.raw();
             memset_d8_async(
-                *self.addresses.first().unwrap(),
+                self.addresses[0],
                 0,
                 self.io_bytes * (self.batch as usize),
                 stream_raw,
@@ -320,7 +334,7 @@ impl ActiveRunner {
         }
         if !self.addresses.is_empty() {
             self.addresses[0] = self.stage_in.as_ptr();
-            *self.addresses.last_mut().unwrap() = self.stage_out.as_ptr();
+            *self.output_address_mut() = self.stage_out.as_ptr();
         }
         Ok(())
     }
@@ -389,8 +403,8 @@ impl ActiveRunner {
             self.pad_host(shape, pixels);
         }
         let stream_raw = self.stream.raw();
-        let dev_in = *self.addresses.first().unwrap();
-        let dev_out = *self.addresses.last().unwrap();
+        let dev_in = self.addresses[0];
+        let dev_out = self.output_address();
         memcpy_h_to_d_async(dev_in, &self.host_input.as_slice()[..total], stream_raw)?;
         self.enqueue(stream_raw)?;
         memcpy_d_to_h_async(
@@ -431,25 +445,25 @@ impl ActiveRunner {
             if self.executable.is_some() {
                 self.ensure_device_staging(device)?;
                 let total = (self.batch as usize) * self.io_bytes;
-                memcpy_d_to_d_async(*self.addresses.first().unwrap(), pixels, total, target)?;
+                memcpy_d_to_d_async(self.addresses[0], pixels, total, target)?;
                 self.enqueue(target)?;
-                memcpy_d_to_d_async(restored, *self.addresses.last().unwrap(), total, target)?;
+                memcpy_d_to_d_async(restored, self.output_address(), total, target)?;
             } else {
                 let saved_in = self.addresses[0];
-                let saved_out = *self.addresses.last().unwrap();
+                let saved_out = self.output_address();
                 self.addresses[0] = pixels;
-                *self.addresses.last_mut().unwrap() = restored;
+                *self.output_address_mut() = restored;
                 let res = self.enqueue(target);
                 self.addresses[0] = saved_in;
-                *self.addresses.last_mut().unwrap() = saved_out;
+                *self.output_address_mut() = saved_out;
                 res?;
             }
             return Ok(());
         }
 
         self.ensure_device_staging(device)?;
-        let mut dev_in = *self.addresses.first().unwrap();
-        let mut dev_out = *self.addresses.last().unwrap();
+        let mut dev_in = self.addresses[0];
+        let mut dev_out = self.output_address();
         let mut px_ptr = pixels;
         let mut rs_ptr = restored;
         let mut sh = shape.h;

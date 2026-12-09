@@ -248,10 +248,20 @@ Verified the same way as Phases 1–3:
     | Sign loss | 272 | all on values already validated as non-negative; the validation sites say so |
 
   - GPU outputs are bitwise identical, and plan-cache keys are unchanged.
-- **Left for later:**
-  1. Replace `unwrap()` on internal invariants (about 57) with a restructure, such
-     as returning the inserted reference, or an `expect` that says why it holds.
+- **Invariant `unwrap()`s (done):** no bare `unwrap()` is left outside tests and
+  `build.rs`. Where possible, the code was restructured:
+  - `BinaryReader` reads fixed-size arrays with `split_first_chunk`.
+  - The CUDA library loaders use `OnceLock::get_or_init`.
+  - The tiler's edge-session loop moves its runner instead of re-reading an
+    `Option`, and `Option::insert` fills the tiler slot and edge package.
+  - Model inspection binds the validated checkpoint once.
+  - Weight readers build `f32` values with `array::from_fn`.
+  - Missing GateRV3 kernel names and RGB tensors now return errors.
 
+  Invariants that can't be restructured away are now 22 `expect`s that say
+  why the value is present. GateRV3 has one `op_kernel` accessor instead of 25
+  `unwrap()`s, plus output-address accessors. Outputs are bitwise identical
+  to the previous commit, including MoSR.
 ---
 
 ## Verification Gate (Run After Each Phase)

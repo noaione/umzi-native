@@ -2,8 +2,8 @@
 
 This compares the Rust runtime (`umzi_native_rs`, branch `crabby`) with the C++
 runtime (`umzi_native` 0.0.9 installed in `C:\Python314`). It measures speed,
-accuracy and VRAM. The harness and raw results are in `output/rust-vs-cpp/`
-(`bench.py`, `results.json`, `full-run.log`).
+accuracy and VRAM. The run's working files were deleted once these numbers
+were recorded.
 
 ## Method
 
@@ -13,7 +13,7 @@ accuracy and VRAM. The harness and raw results are in `output/rust-vs-cpp/`
   from `scripts/benchmark_architectures.py`. GateRV3 uses the AGENTS.md
   baseline: 128-pixel tiles, batch 16, `samples/input`.
 - **Models:** GateRV2 and MoSR were exported from the benchmark checkpoints into
-  `output/rust-vs-cpp/models/`. The other families use the existing packages in
+  a temporary folder. The other families use the existing packages in
   `output/`, which match the benchmark checkpoints.
 - **Rounds:**
   - Kernels run one at a time.

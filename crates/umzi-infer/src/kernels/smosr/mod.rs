@@ -259,7 +259,7 @@ impl SmosrSession {
                 for conv in &block[..2] {
                     for i in 0..(FEATURES as usize) {
                         let off = conv.bias + i * 4;
-                        let val = f32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+                        let val = f32::from_le_bytes(std::array::from_fn(|i| data[off + i]));
                         biases.extend_from_slice(&float_to_half(val).to_le_bytes());
                     }
                 }

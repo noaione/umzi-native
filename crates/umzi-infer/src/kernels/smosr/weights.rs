@@ -35,7 +35,7 @@ impl Network {
             } else {
                 for i in 0..to.elements() {
                     let src_off = from.weight + i * 4;
-                    let value = f32::from_le_bytes(data[src_off..src_off + 4].try_into().unwrap());
+                    let value = f32::from_le_bytes(std::array::from_fn(|i| data[src_off + i]));
                     let half = float_to_half(value);
                     if (half & 0x7fff) >= 0x7c00 {
                         return Err(InferError::InvalidArgument(

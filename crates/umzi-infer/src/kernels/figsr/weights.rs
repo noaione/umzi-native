@@ -17,11 +17,7 @@ impl Network {
                 continue;
             }
             for j in 0..param.count {
-                let val = f32::from_le_bytes(
-                    weights[src_off + j * 4..src_off + j * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                );
+                let val = f32::from_le_bytes(std::array::from_fn(|k| weights[src_off + j * 4 + k]));
                 let half = float_to_half(val);
                 if (half & 0x7fff) >= 0x7c00 {
                     return Err(InferError::InvalidArgument(

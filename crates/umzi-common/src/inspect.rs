@@ -970,6 +970,8 @@ fn read_moesr(
         problems.push("Unsupported MoESR model architecture or checkpoint metadata".to_string());
         return None;
     }
+    // Validated just above.
+    let checkpoint = checkpoint?;
     let expected = sum_aligned_256(&moesr_parameter_sizes());
     if table.is_none() && expected == Some(weight_bytes) {
         return Some(MoESRMetadata {
@@ -984,7 +986,7 @@ fn read_moesr(
             full_hidden: MOESR_CONFIG[8],
             reduced_hidden: MOESR_CONFIG[9],
             weight_bytes,
-            checkpoint: hex_lower(checkpoint.unwrap()),
+            checkpoint: hex_lower(checkpoint),
         });
     }
     problems.push("Invalid MoESR weight layout".to_string());
@@ -1011,6 +1013,8 @@ fn read_smosr(
         problems.push("Unsupported SMoSR model architecture or checkpoint metadata".to_string());
         return None;
     }
+    // Validated just above.
+    let checkpoint = checkpoint?;
     let mut expected = 0u64;
     let elem = if schema == 1 { 2u64 } else { 4u64 };
     for &(cin, cout, k) in &SMOSR_FILTERS {
@@ -1029,7 +1033,7 @@ fn read_smosr(
             middle_blocks: SMOSR_CONFIG[6],
             end_blocks: SMOSR_CONFIG[7],
             weight_bytes,
-            checkpoint: hex_lower(checkpoint.unwrap()),
+            checkpoint: hex_lower(checkpoint),
         });
     }
     problems.push("Invalid SMoSR weight layout".to_string());
@@ -1162,6 +1166,8 @@ fn read_gfisrv2(
         problems.push("Unsupported GFISRv2 model architecture or checkpoint metadata".to_string());
         return None;
     }
+    // Validated just above.
+    let checkpoint = checkpoint?;
     let expected = sum_aligned_256(&gfisrv2_parameter_sizes());
     if table.is_none() && expected == Some(weight_bytes) {
         return Some(GFISRv2Metadata {
@@ -1173,7 +1179,7 @@ fn read_gfisrv2(
             hidden_channels: GFISRV2_CONFIG[5],
             fourier_channels: GFISRV2_CONFIG[6],
             weight_bytes,
-            checkpoint: hex_lower(checkpoint.unwrap()),
+            checkpoint: hex_lower(checkpoint),
         });
     }
     problems.push("Invalid GFISRv2 weight layout".to_string());

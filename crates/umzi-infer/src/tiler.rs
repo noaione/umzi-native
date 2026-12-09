@@ -151,7 +151,7 @@ impl PageTiler {
         if let Some(pos) = self.edges.iter().position(|e| e.shape == shape) {
             let entry = self.edges.remove(pos);
             self.edges.push(entry);
-            return Ok(&mut *self.edges.last_mut().unwrap().kernel);
+            return Ok(self.newest_edge());
         }
 
         let mut runner = if self.edges.len() == 3 {
@@ -161,12 +161,14 @@ impl PageTiler {
             None
         };
 
-        loop {
-            if runner.is_none() {
-                runner = Some(open_edge(base_kernel)?);
-            }
-            match runner.as_mut().unwrap().prepare_shape(shape) {
-                Ok(()) => break,
+        // On out-of-memory, evict the oldest edge session and retry with the same runner.
+        let kernel = loop {
+            let mut current = match runner.take() {
+                Some(kernel) => kernel,
+                None => open_edge(base_kernel)?,
+            };
+            match current.prepare_shape(shape) {
+                Ok(()) => break current,
                 Err(err @ InferError::Cuda(CudaError::OutOfMemory { .. }))
                 | Err(err @ InferError::OutOfMemory(_)) => {
                     if self.edges.is_empty() {
@@ -174,16 +176,23 @@ impl PageTiler {
                     }
                     self.stream.synchronize()?;
                     self.edges.remove(0);
+                    runner = Some(current);
                 }
                 Err(err) => return Err(err),
             }
-        }
+        };
 
-        self.edges.push(EdgeEntry {
-            shape,
-            kernel: runner.unwrap(),
-        });
-        Ok(&mut *self.edges.last_mut().unwrap().kernel)
+        self.edges.push(EdgeEntry { shape, kernel });
+        Ok(self.newest_edge())
+    }
+
+    /// The most recently used edge session, which `edge_runner` always leaves last.
+    fn newest_edge(&mut self) -> &mut dyn KernelSession {
+        &mut *self
+            .edges
+            .last_mut()
+            .expect("edge_runner pushes an edge session before returning it")
+            .kernel
     }
 }
 
@@ -749,10 +758,10 @@ where
         even: i32::from(even && overlap > 0),
     };
 
-    if tiler_slot.is_none() {
-        *tiler_slot = Some(PageTiler::new(device_id)?);
-    }
-    let tiler = tiler_slot.as_mut().unwrap();
+    let tiler = match tiler_slot {
+        Some(tiler) => tiler,
+        None => tiler_slot.insert(PageTiler::new(device_id)?),
+    };
     let _scope = tiler.primary.scope()?;
 
     match kernel.prepare_shape(plan.groups[0].shape) {

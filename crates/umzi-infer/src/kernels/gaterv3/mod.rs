@@ -383,7 +383,7 @@ impl KernelSession for Gaterv3Session {
         let dev = self.shared.primary.device;
         self.active
             .as_mut()
-            .unwrap()
+            .expect("prepare() activates a runner")
             .run_host(dev, concrete, input, output)
     }
 

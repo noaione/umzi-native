@@ -224,7 +224,7 @@ impl FigsrSession {
         let mut candidates = self.plans[&key]
             .graph
             .as_ref()
-            .unwrap()
+            .expect("cached plans without a graph were rebuilt above")
             .candidates_matching(cudnn_raw, self.conv_bytes, 0, |_, _| true, true)?;
 
         if candidates.len() >= 2 {
@@ -280,7 +280,10 @@ impl FigsrSession {
                 && fastest < 0.97 * control
             {
                 let winner = candidates.swap_remove(idx);
-                let active = self.plans.get_mut(&key).unwrap();
+                let active = self
+                    .plans
+                    .get_mut(&key)
+                    .expect("the plan being tuned stays in the map");
                 active.plan = winner.plan;
                 active.workspace = winner.workspace;
                 self.changed_plans += 1;

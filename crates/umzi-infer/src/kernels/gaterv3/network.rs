@@ -244,7 +244,12 @@ impl ModelFile {
                 "GateRV3 padding alignment does not match the schedule depth".into(),
             ));
         }
-        for spec in [specs[0], *specs.last().unwrap()] {
+        let [first, .., last] = specs.as_slice() else {
+            return Err(InferError::InvalidArgument(
+                "Invalid GateRV3 RGB shape".into(),
+            ));
+        };
+        for spec in [*first, *last] {
             if spec.level != 0 || spec.channels != 3 {
                 return Err(InferError::InvalidArgument(
                     "Invalid GateRV3 RGB shape".into(),
