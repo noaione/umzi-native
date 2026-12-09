@@ -707,3 +707,73 @@ pub fn finalize_cudnn_plan_json(
     }
     Some((plan, bytes as usize))
 }
+
+#[allow(clippy::too_many_arguments)]
+pub fn restore_cudnn_plan_json(
+    cudnn: CudnnHandle,
+    stream: CUstream,
+    json: &str,
+    expected_workspace: u64,
+    limit: usize,
+    in_buf: CUdeviceptr,
+    weight_buf: CUdeviceptr,
+    out_buf: CUdeviceptr,
+    scratch: &mut DeviceBuffer,
+    bias: CUdeviceptr,
+) -> Result<Option<(CudnnDescriptor, usize)>> {
+    if expected_workspace > limit as u64 {
+        return Ok(None);
+    }
+    let Some((plan, workspace)) = finalize_cudnn_plan_json(cudnn, json, limit) else {
+        return Ok(None);
+    };
+    if workspace as u64 != expected_workspace {
+        return Ok(None);
+    }
+    if !run_cudnn_backend_plan(
+        cudnn, stream, &plan, workspace, in_buf, weight_buf, out_buf, scratch, bias,
+    )? {
+        return Ok(None);
+    }
+    Ok(Some((plan, workspace)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_fastest_cudnn_plan(
+    cudnn: CudnnHandle,
+    stream: CUstream,
+    timing: &[CudaEvent; 2],
+    candidates: &mut Vec<CudnnCandidate>,
+    in_buf: CUdeviceptr,
+    weight_buf: CUdeviceptr,
+    out_buf: CUdeviceptr,
+    scratch: &mut DeviceBuffer,
+    bias: CUdeviceptr,
+) -> Result<Option<(CudnnDescriptor, usize, f32)>> {
+    let mut best = f32::INFINITY;
+    let mut fastest = candidates.len();
+    for (i, candidate) in candidates.iter().enumerate() {
+        let elapsed = time_cudnn_backend_plan(
+            cudnn,
+            stream,
+            timing,
+            &candidate.plan,
+            candidate.workspace,
+            in_buf,
+            weight_buf,
+            out_buf,
+            scratch,
+            best,
+            bias,
+        )?;
+        if elapsed < best {
+            best = elapsed;
+            fastest = i;
+        }
+    }
+    if fastest >= candidates.len() {
+        return Ok(None);
+    }
+    let winner = candidates.swap_remove(fastest);
+    Ok(Some((winner.plan, winner.workspace, best)))
+}

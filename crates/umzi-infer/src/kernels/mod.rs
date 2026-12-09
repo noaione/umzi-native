@@ -1,4 +1,6 @@
 pub mod figsr;
+pub mod moesr;
+pub mod mosr;
 pub mod smosr;
 
 use umzi_common::{ModelFamily, ModelPackage};
@@ -11,8 +13,8 @@ pub fn open_kernel(package: &ModelPackage, options: &SessionOptions) -> Result<B
     match package.family {
         ModelFamily::SMoSR => Ok(Box::new(smosr::SmosrSession::open(package, options)?)),
         ModelFamily::FiGSR => Ok(Box::new(figsr::FigsrSession::open(package, options)?)),
-        ModelFamily::MoESR => Err(InferError::Unimplemented("moesr kernel runner")),
-        ModelFamily::MoSR => Err(InferError::Unimplemented("mosr kernel runner")),
+        ModelFamily::MoESR => Ok(Box::new(moesr::MoesrSession::open(package, options)?)),
+        ModelFamily::MoSR => Ok(Box::new(mosr::MosrSession::open(package, options)?)),
         ModelFamily::GFISRv2 => Err(InferError::Unimplemented("gfisrv2 kernel runner")),
         ModelFamily::GateRV2 => Err(InferError::Unimplemented("gaterv2 kernel runner")),
         ModelFamily::GateRV3 => Err(InferError::Unimplemented("gaterv3 kernel runner")),

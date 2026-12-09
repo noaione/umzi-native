@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest as Sha2Digest, Sha256};
 
@@ -27,6 +27,7 @@ pub struct SectionBounds {
 #[derive(Debug, Clone)]
 pub struct ModelPackage {
     bytes: Vec<u8>,
+    pub path: Option<PathBuf>,
     pub family: ModelFamily,
     pub raw_family: u32,
     pub schema: u32,
@@ -50,7 +51,9 @@ impl ModelPackage {
                 "Could not read the complete Umzi model package".into(),
             ));
         }
-        Self::from_bytes(bytes)
+        let mut pkg = Self::from_bytes(bytes)?;
+        pkg.path = Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+        Ok(pkg)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
@@ -138,6 +141,7 @@ impl ModelPackage {
         let family = ModelFamily::from_id(raw_family)?;
         Ok(Self {
             bytes,
+            path: None,
             family,
             raw_family,
             schema,

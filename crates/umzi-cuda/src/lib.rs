@@ -11,11 +11,12 @@ pub mod sys;
 pub use context::{
     ContextScope, CudaEvent, CudaGraphExec, CudaModule, CudaStream, KernelImage, PrimaryContext,
     check_cuda, drain_failure, hash_driver_version, hash_plan_environment, launch_kernel,
+    set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
 };
 pub use cudnn_graph::{
     CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard,
-    bind_conv_variant, check_cudnn, finalize_cudnn_plan_json, run_cudnn_backend_plan,
-    time_cudnn_backend_plan,
+    bind_conv_variant, check_cudnn, finalize_cudnn_plan_json, restore_cudnn_plan_json,
+    run_cudnn_backend_plan, select_fastest_cudnn_plan, time_cudnn_backend_plan,
 };
 pub use cufft::{CufftPlan, check_cufft, estimate_many_2d};
 pub use error::{CudaError, Result};

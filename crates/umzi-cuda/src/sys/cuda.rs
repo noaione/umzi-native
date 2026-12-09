@@ -25,6 +25,9 @@ pub const CUDA_ERROR_JIT_COMPILER_NOT_FOUND: CUresult = 221;
 
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
+pub const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: c_int = 8;
+pub const CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: c_int = 9;
+pub const CU_SHAREDMEM_CARVEOUT_MAX_SHARED: c_int = 100;
 
 pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
 pub const CU_EVENT_DEFAULT: c_uint = 0;
@@ -66,6 +69,7 @@ pub struct CudaDriverApi {
     pub cu_module_unload: unsafe extern "system" fn(CUmodule) -> CUresult,
     pub cu_module_get_function:
         unsafe extern "system" fn(*mut CUfunction, CUmodule, *const c_char) -> CUresult,
+    pub cu_func_set_attribute: unsafe extern "system" fn(CUfunction, c_int, c_int) -> CUresult,
     pub cu_launch_kernel: unsafe extern "system" fn(
         CUfunction,
         c_uint,
