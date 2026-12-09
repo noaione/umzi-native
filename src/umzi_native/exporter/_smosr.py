@@ -73,7 +73,9 @@ def build_schedule(model: nn.Module, _state: Mapping[str, Tensor], weights: Path
         convolution(model.upsampler[0], rgb_skip + dim, cout * scale**2, 3),
     ]
     with torch.inference_mode(), weights.open("wb") as file:
-        model.float().eval()
+        # Fused ConvNXC and DOConv2d weights are computed here. Float64 keeps the
+        # packed values independent of the CPU and BLAS summation order.
+        model.to(dtype=torch.float64).eval()
         for layer, (inputs, outputs, _) in zip(filters, SMOSR_FILTERS, strict=True):
             bias = layer.bias
             if bias is None:
@@ -82,6 +84,8 @@ def build_schedule(model: nn.Module, _state: Mapping[str, Tensor], weights: Path
                 layer.weight, (0, 0, 0, 0, 0, inputs - layer.in_channels, 0, outputs - bias.numel())
             )
             for tensor in (weight.permute(0, 2, 3, 1), functional.pad(bias, (0, outputs - bias.numel()))):
+                # Round float64 values to the packed float32.
+                tensor = tensor.float()
                 if not torch.isfinite(tensor).all():
                     raise ValueError("Non-finite SMoSR parameter after conversion")
                 file.write(bytes(-file.tell() % 256))
