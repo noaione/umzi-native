@@ -5,6 +5,12 @@ exporters reject the same checkpoints. Build the CLI first:
 
     cargo build --release -p umzi-cli
     python scripts/export_parity.py [CHECKPOINT ...]
+
+``--rust`` takes another binary with the CLI's ``export`` arguments, such as the
+exporter example, which builds without the CUDA runtime:
+
+    cargo build --release -p umzi-export --example export
+    python scripts/export_parity.py --rust target/release/examples/export.exe
 """
 
 from __future__ import annotations
@@ -31,17 +37,22 @@ def export(command: list[str], output: Path) -> tuple[bytes | None, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("checkpoints", nargs="*", type=Path, help="default: every checkpoint in models/")
+    parser.add_argument("checkpoints", nargs="*", type=Path, help="default: every checkpoint in --models")
+    parser.add_argument("--models", type=Path, default=ROOT / "models", help="default: models/")
+    parser.add_argument("--rust", type=Path, default=CLI, help="Rust exporter binary; default: the release CLI")
     args = parser.parse_args()
-    checkpoints = args.checkpoints or sorted(p for p in (ROOT / "models").iterdir() if p.suffix in FORMATS)
+    checkpoints = args.checkpoints or sorted(p for p in args.models.iterdir() if p.suffix in FORMATS)
     failed = False
+    (ROOT / "output").mkdir(exist_ok=True)
     with TemporaryDirectory(dir=ROOT / "output") as directory:
         for checkpoint in checkpoints:
             outputs = [Path(directory) / f"{name}.ummodel" for name in ("python", "rust")]
             python, python_error = export(
                 [sys.executable, "-m", "umzi_native", "export", str(checkpoint), "-o", str(outputs[0])], outputs[0]
             )
-            rust, rust_error = export([str(CLI), "export", str(checkpoint), "-o", str(outputs[1])], outputs[1])
+            rust, rust_error = export(
+                [str(args.rust.resolve()), "export", str(checkpoint), "-o", str(outputs[1])], outputs[1]
+            )
             if python is not None and rust is not None:
                 status = "identical" if python == rust else "MISMATCH"
             elif python is None and rust is None:
