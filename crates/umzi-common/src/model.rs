@@ -116,17 +116,17 @@ pub struct Shape {
 
 impl Shape {
     pub fn from_dims(dims: &[u32]) -> Result<Self> {
-        if dims.is_empty() || dims.len() > 4 || dims.contains(&0) {
+        let rank = u32::try_from(dims.len())
+            .ok()
+            .filter(|rank| (1..=4).contains(rank) && !dims.contains(&0));
+        let Some(rank) = rank else {
             return Err(CommonError::InvalidInput(
                 "Expected between 1 and 4 positive dimensions".into(),
             ));
-        }
+        };
         let mut dimensions = [0u32; 4];
         dimensions[..dims.len()].copy_from_slice(dims);
-        Ok(Self {
-            dimensions,
-            rank: dims.len() as u32,
-        })
+        Ok(Self { dimensions, rank })
     }
 
     pub const fn nchw(n: u32, c: u32, h: u32, w: u32) -> Self {

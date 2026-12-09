@@ -65,6 +65,21 @@ fn as_ndarray<'py>(ob: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyUntypedArray
     Ok(converted.cast_into::<PyUntypedArray>()?)
 }
 
+/// The error for tiling arguments that are negative or too large for the tiler.
+fn invalid_tiling() -> PyErr {
+    PyValueError::new_err("Invalid GPU tiling dimensions or overlap")
+}
+
+/// Shape of a NumPy input as the `u32` dimensions the runtime takes.
+fn array_dims(shape: &[usize]) -> PyResult<Vec<u32>> {
+    shape
+        .iter()
+        .map(|&d| {
+            u32::try_from(d).map_err(|_| PyValueError::new_err("input dimension is out of range"))
+        })
+        .collect()
+}
+
 fn to_py_err(err: InferError) -> PyErr {
     match err {
         InferError::OutOfMemory(msg) => PyMemoryError::new_err(msg),
@@ -431,7 +446,7 @@ impl InferenceSession {
                 })?;
                 let ro = arr.readonly();
                 let view = ro.as_array();
-                let dims: Vec<u32> = view.shape().iter().map(|&d| d as u32).collect();
+                let dims = array_dims(view.shape())?;
                 let shape =
                     Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
                 let io = sess.describe(shape).map_err(to_py_err)?;
@@ -472,7 +487,7 @@ impl InferenceSession {
                 })?;
                 let ro = arr.readonly();
                 let view = ro.as_array();
-                let dims: Vec<u32> = view.shape().iter().map(|&d| d as u32).collect();
+                let dims = array_dims(view.shape())?;
                 let shape =
                     Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
                 let io = sess.describe(shape).map_err(to_py_err)?;
@@ -583,8 +598,8 @@ impl InferenceSession {
         let in_slice = ro
             .as_slice()
             .map_err(|_| PyValueError::new_err("The GPU tiler expects a contiguous HWC image"))?;
-        let height = shape[0] as u32;
-        let width = shape[1] as u32;
+        let height = u32::try_from(shape[0]).map_err(|_| invalid_tiling())?;
+        let width = u32::try_from(shape[1]).map_err(|_| invalid_tiling())?;
         let info = sess.model_info();
         if tile_size < 1
             || batch_size < 1
@@ -594,15 +609,13 @@ impl InferenceSession {
             || (ov_method == OverlapMethod::Linear
                 && overlap >= tile_size - 2 * (info.context as i64))
         {
-            return Err(PyValueError::new_err(
-                "Invalid GPU tiling dimensions or overlap",
-            ));
+            return Err(invalid_tiling());
         }
 
         let opts = TilingOptions {
-            tile_size: tile_size as u32,
-            batch_size: batch_size as u32,
-            overlap: overlap as u32,
+            tile_size: u32::try_from(tile_size).map_err(|_| invalid_tiling())?,
+            batch_size: u32::try_from(batch_size).map_err(|_| invalid_tiling())?,
+            overlap: u32::try_from(overlap).map_err(|_| invalid_tiling())?,
             background: bg,
             output_format: if raw_out {
                 PageFormat::Float32
@@ -690,15 +703,18 @@ impl InferenceSession {
             || overlap < 0
             || (overlap_method == "linear" && overlap >= tile_size - 2 * context)
         {
-            return Err(PyValueError::new_err(
-                "Invalid GPU tiling dimensions or overlap",
-            ));
+            return Err(invalid_tiling());
         }
+        // Everything below is a signed product of values the check above bounded;
+        // `to_u32` and `to_u64` reject any that came out negative or too large.
+        let to_u32 = |v: i64| u32::try_from(v).map_err(|_| invalid_tiling());
+        let to_u64 = |v: i64| u64::try_from(v).map_err(|_| invalid_tiling());
 
         let io = sess.tensors();
-        let in_channels = io.input.shape.dimensions[1] as i64;
-        let out_channels = io.output.shape.dimensions[1] as i64;
-        let elem_bytes = io.input.dtype.element_bytes() as i64;
+        let in_channels = i64::from(io.input.shape.dimensions[1]);
+        let out_channels = i64::from(io.output.shape.dimensions[1]);
+        let elem_bytes =
+            i64::try_from(io.input.dtype.element_bytes()).map_err(|_| invalid_tiling())?;
 
         let core = tile_size - 2 * context;
         let eff_overlap = if overlap_method == "centered" {
@@ -748,10 +764,10 @@ impl InferenceSession {
         };
 
         let tile_shape = Shape::nchw(
-            actual_batch as u32,
-            in_channels as u32,
-            tile_h as u32,
-            tile_w as u32,
+            to_u32(actual_batch)?,
+            io.input.shape.dimensions[1],
+            to_u32(tile_h)?,
+            to_u32(tile_w)?,
         );
         let mem = sess.estimate_memory(tile_shape).map_err(to_py_err)?;
         let model_shape_bytes = mem.buffer_bytes[1] + mem.buffer_bytes[2] + mem.buffer_bytes[3];
@@ -761,14 +777,15 @@ impl InferenceSession {
         let core_w = tile_w - 2 * context;
         let out_tile_h = core_h * scale;
         let out_tile_w = core_w * scale;
-        let source_size = (width * height * in_channels) as u64;
-        let max_input = (actual_batch * in_channels * tile_h * tile_w * elem_bytes) as u64;
+        let source_size = to_u64(width * height * in_channels)?;
+        let max_input = to_u64(actual_batch * in_channels * tile_h * tile_w * elem_bytes)?;
         let max_output =
-            (actual_batch * out_channels * out_tile_h * out_tile_w * elem_bytes) as u64;
+            to_u64(actual_batch * out_channels * out_tile_h * out_tile_w * elem_bytes)?;
         let out_width = width * scale;
         let out_height = height * scale;
-        let num_pixels = (out_width * out_height) as u64;
-        let result_size = num_pixels * (out_channels as u64) * if raw { 4 } else { 1 };
+        let num_pixels = to_u64(out_width * out_height)?;
+        let out_channels_n = u64::from(io.output.shape.dimensions[1]);
+        let result_size = num_pixels * out_channels_n * if raw { 4 } else { 1 };
 
         let (sum_size, weight_size) = if eff_overlap > 0 {
             let accum_pixels = if !raw {
@@ -779,11 +796,11 @@ impl InferenceSession {
                     0
                 };
                 let strip_h = out_height.min(max_batch_rows * out_step_y + out_tile_h);
-                (out_width * strip_h) as u64
+                to_u64(out_width * strip_h)?
             } else {
                 num_pixels
             };
-            (accum_pixels * (out_channels as u64) * 4, accum_pixels * 4)
+            (accum_pixels * out_channels_n * 4, accum_pixels * 4)
         } else {
             (0, 0)
         };
@@ -904,6 +921,8 @@ impl InferenceSession {
                 let needed: u64 = est.get_item("needed_bytes")?.unwrap().extract()?;
                 let free: u64 = est.get_item("device_free_bytes")?.unwrap().extract()?;
                 let total: u64 = est.get_item("device_total_bytes")?.unwrap().extract()?;
+                // `headroom_fraction` is in [0, 1), so this is in [0, total); float-to-int
+                // casts saturate and never wrap.
                 let headroom = (total as f64 * headroom_fraction) as u64;
                 if needed <= free.saturating_sub(headroom) {
                     return Ok(candidate);

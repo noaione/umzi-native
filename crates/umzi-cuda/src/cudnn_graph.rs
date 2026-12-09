@@ -37,6 +37,16 @@ pub fn check_cudnn(status: CudnnStatus, operation: &'static str) -> Result<()> {
     })
 }
 
+/// An element count reported by cuDNN; a negative count reads as zero.
+fn count_usize(count: i64) -> usize {
+    usize::try_from(count).unwrap_or(0)
+}
+
+/// A buffer length as the `i64` cuDNN expects for element counts.
+fn count_i64(len: usize) -> i64 {
+    i64::try_from(len).unwrap_or(i64::MAX)
+}
+
 pub struct CudnnHandleGuard {
     handle: CudnnHandle,
 }
@@ -622,7 +632,7 @@ impl CudnnConvGraph {
                 engine.raw(),
                 CUDNN_ATTR_ENGINE_NUMERICAL_NOTE,
                 CUDNN_TYPE_NUMERICAL_NOTE,
-                notes.len() as i64,
+                count_i64(notes.len()),
                 &mut count,
                 notes.as_mut_ptr().cast(),
             )
@@ -630,7 +640,7 @@ impl CudnnConvGraph {
         {
             return false;
         }
-        for &note in &notes[..count.min(notes.len() as i64) as usize] {
+        for &note in &notes[..count_usize(count).min(notes.len())] {
             if matches!(
                 note,
                 CUDNN_NUMERICAL_NOTE_TENSOR_CORE
@@ -660,7 +670,7 @@ impl CudnnConvGraph {
         {
             return None;
         }
-        let mut buf = vec![0u8; size as usize];
+        let mut buf = vec![0u8; usize::try_from(size).ok()?];
         if unsafe {
             (api.backend_get_attribute)(
                 plan.raw(),
@@ -745,7 +755,7 @@ impl CudnnConvGraph {
             {
                 continue;
             }
-            let cap = found.min(64) as usize;
+            let cap = count_usize(found.min(64));
             let mut configs = Vec::with_capacity(cap);
             let mut raw_configs = Vec::with_capacity(cap);
             for _ in 0..cap {
@@ -759,7 +769,7 @@ impl CudnnConvGraph {
                     heuristic.raw(),
                     CUDNN_ATTR_ENGINEHEUR_RESULTS,
                     CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                    cap as i64,
+                    count_i64(cap),
                     &mut returned,
                     raw_configs.as_mut_ptr().cast(),
                 )
@@ -767,7 +777,7 @@ impl CudnnConvGraph {
             {
                 continue;
             }
-            for (i, &cfg) in raw_configs[..returned.min(cap as i64) as usize]
+            for (i, &cfg) in raw_configs[..count_usize(returned).min(cap)]
                 .iter()
                 .enumerate()
             {
@@ -804,12 +814,12 @@ impl CudnnConvGraph {
                         (&mut bytes as *mut i64).cast(),
                     )
                 } != CUDNN_STATUS_SUCCESS
-                    || bytes < 0
-                    || (bytes as usize) > limit
                 {
                     continue;
                 }
-                let workspace = bytes as usize;
+                let Some(workspace) = usize::try_from(bytes).ok().filter(|&w| w <= limit) else {
+                    continue;
+                };
                 if max_results == 1 {
                     if !accept(&plan, workspace) {
                         continue;
@@ -1012,7 +1022,7 @@ pub fn finalize_cudnn_plan_json(
         plan.set_raw(
             CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION,
             CUDNN_TYPE_CHAR,
-            buf.len() as i64,
+            count_i64(buf.len()),
             buf.as_ptr().cast(),
         )
         .ok()?;
@@ -1031,10 +1041,11 @@ pub fn finalize_cudnn_plan_json(
             (&mut bytes as *mut i64).cast(),
         )
     };
-    if status != CUDNN_STATUS_SUCCESS || count != 1 || bytes < 0 || (bytes as usize) > limit {
+    if status != CUDNN_STATUS_SUCCESS || count != 1 {
         return None;
     }
-    Some((plan, bytes as usize))
+    let workspace = usize::try_from(bytes).ok().filter(|&w| w <= limit)?;
+    Some((plan, workspace))
 }
 
 pub fn restore_cudnn_plan_json(
@@ -1349,14 +1360,14 @@ impl CudnnLegacyConv {
                     self.filter,
                     self.convolution,
                     self.output,
-                    CUDNN_CONVOLUTION_FWD_ALGO_COUNT as c_int,
+                    c_int::try_from(results.len()).unwrap_or(c_int::MAX),
                     &mut count,
                     results.as_mut_ptr(),
                 )
             },
             "cudnnGetConvolutionForwardAlgorithm_v7",
         )?;
-        Ok(results[..(count.max(0) as usize).min(CUDNN_CONVOLUTION_FWD_ALGO_COUNT)].to_vec())
+        Ok(results[..usize::try_from(count).unwrap_or(0).min(results.len())].to_vec())
     }
 
     pub fn forward_status(
@@ -1715,7 +1726,7 @@ impl CudnnSiluPlan {
             if found <= 0 {
                 continue;
             }
-            let cap = (found as usize).min(12);
+            let cap = count_usize(found).min(12);
             let mut cfgs = Vec::with_capacity(cap);
             let mut raw_cfgs = Vec::with_capacity(cap);
             for _ in 0..cap {
@@ -1730,14 +1741,14 @@ impl CudnnSiluPlan {
                         heuristic.raw(),
                         CUDNN_ATTR_ENGINEHEUR_RESULTS,
                         CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                        cap as i64,
+                        count_i64(cap),
                         &mut returned,
                         raw_cfgs.as_mut_ptr().cast(),
                     )
                 },
                 "cudnnBackendGetAttribute",
             )?;
-            for &cfg in &raw_cfgs[..returned.min(cap as i64) as usize] {
+            for &cfg in &raw_cfgs[..count_usize(returned).min(cap)] {
                 let candidate = CudnnDescriptor::new(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR)?;
                 unsafe {
                     candidate.set_raw(
@@ -1771,15 +1782,15 @@ impl CudnnSiluPlan {
                     },
                     "cudnnBackendGetAttribute",
                 )?;
-                if bytes < 0 || (bytes as usize) > limit {
+                let Some(workspace) = usize::try_from(bytes).ok().filter(|&w| w <= limit) else {
                     continue;
-                }
+                };
                 descriptors.push(heuristic);
                 descriptors.extend(cfgs);
                 return Ok(Self {
                     _descriptors: descriptors,
                     plan: candidate,
-                    workspace: bytes as usize,
+                    workspace,
                 });
             }
         }

@@ -316,14 +316,14 @@ impl CublasLtGemmPlan {
                     self.output,
                     self.output,
                     pref.raw(),
-                    max_results as c_int,
+                    c_int::try_from(max_results).unwrap_or(c_int::MAX),
                     results.as_mut_ptr(),
                     &mut found,
                 )
             },
             "cublasLtMatmulAlgoGetHeuristic",
         )?;
-        results.truncate((found.max(0) as usize).min(max_results));
+        results.truncate(usize::try_from(found).unwrap_or(0).min(max_results));
         Ok(results)
     }
 

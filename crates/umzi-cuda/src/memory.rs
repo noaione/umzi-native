@@ -46,7 +46,8 @@ pub fn device_vram_info(device: CUdevice) -> Result<VramInfo> {
                 {
                     let mut mem = NvmlMemory::default();
                     if unsafe { (nvml.memory_info)(handle, &mut mem) } == 0 {
-                        free_bytes = free_bytes.min(mem.free as usize);
+                        free_bytes =
+                            free_bytes.min(usize::try_from(mem.free).unwrap_or(usize::MAX));
                     }
                 }
             }
@@ -404,12 +405,14 @@ pub fn float_to_half(value: f32) -> u16 {
         if rest > halfway || (rest == halfway && (result & 1) != 0) {
             result += 1;
         }
-        return sign | (result as u16);
+        // At most 0x0400 here, so it always fits.
+        return sign | u16::try_from(result).unwrap_or(0x7c00);
     }
     let mut result = (magnitude - 0x3800_0000) >> 13;
     let rest = magnitude & 0x1fff;
     if rest > 0x1000 || (rest == 0x1000 && (result & 1) != 0) {
         result += 1;
     }
-    sign | (result as u16)
+    // At most 0x7c00 (infinity), so it always fits.
+    sign | u16::try_from(result).unwrap_or(0x7c00)
 }

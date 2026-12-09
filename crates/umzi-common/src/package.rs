@@ -115,17 +115,16 @@ impl ModelPackage {
             let reserved = reader.read_u32()?;
             let offset = reader.read_u64()?;
             let length = reader.read_u64()?;
+            let invalid = || CommonError::InvalidFormat("Invalid Umzi model section table".into());
+            let len_usize = usize::try_from(length).map_err(|_| invalid())?;
             if id <= previous
                 || reserved != 0
                 || offset != position as u64
-                || length == 0
-                || length > (bytes.len() - position) as u64
+                || len_usize == 0
+                || len_usize > bytes.len() - position
             {
-                return Err(CommonError::InvalidFormat(
-                    "Invalid Umzi model section table".into(),
-                ));
+                return Err(invalid());
             }
-            let len_usize = length as usize;
             sections.insert(
                 id,
                 SectionBounds {

@@ -93,10 +93,7 @@ impl CudaPlanCache {
         let mut key = [0i32; 5];
         for dim in &mut key {
             let v = reader.read_u32().map_err(|e| e.to_string())?;
-            if v > i32::MAX as u32 {
-                return Err("Invalid .umplan dimension".into());
-            }
-            *dim = v as i32;
+            *dim = i32::try_from(v).map_err(|_| "Invalid .umplan dimension")?;
         }
         if index > 0 && key <= previous {
             return Err("Unordered or repeated .umplan key".into());
@@ -104,10 +101,15 @@ impl CudaPlanCache {
         Ok(key)
     }
 
-    fn write_shape_key(out: &mut Vec<u8>, key: PlanShape) {
+    /// Appends `key`; false when a dimension is negative and cannot be stored.
+    fn write_shape_key(out: &mut Vec<u8>, key: PlanShape) -> bool {
         for dim in key {
-            out.extend_from_slice(&(dim as u32).to_le_bytes());
+            let Ok(dim) = u32::try_from(dim) else {
+                return false;
+            };
+            out.extend_from_slice(&dim.to_le_bytes());
         }
+        true
     }
 
     pub fn open(&mut self, directory: &Path, kernel: &str, key: &Digest) {
@@ -272,17 +274,29 @@ impl CudaPlanCache {
             return;
         }
 
+        let (Ok(gemm_count), Ok(conv_count), Ok(json_count), Ok(algo_size)) = (
+            u32::try_from(self.gemms.len()),
+            u32::try_from(self.convolutions.len()),
+            u32::try_from(self.json_plans.len()),
+            u32::try_from(std::mem::size_of::<CublasLtMatmulAlgo>()),
+        ) else {
+            self.unavailable("CUDA .umplan record limit exceeded");
+            return;
+        };
+
         let mut payload = Vec::new();
-        payload.extend_from_slice(&(self.gemms.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&(self.convolutions.len() as u32).to_le_bytes());
-        payload
-            .extend_from_slice(&(std::mem::size_of::<CublasLtMatmulAlgo>() as u32).to_le_bytes());
+        payload.extend_from_slice(&gemm_count.to_le_bytes());
+        payload.extend_from_slice(&conv_count.to_le_bytes());
+        payload.extend_from_slice(&algo_size.to_le_bytes());
         if self.store_json {
-            payload.extend_from_slice(&(self.json_plans.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&json_count.to_le_bytes());
         }
 
         for (&k, choice) in &self.gemms {
-            Self::write_shape_key(&mut payload, k);
+            if !Self::write_shape_key(&mut payload, k) {
+                self.unavailable("Invalid .umplan dimension");
+                return;
+            }
             payload.extend_from_slice(&choice.workspace.to_le_bytes());
             let algo_bytes = unsafe {
                 std::slice::from_raw_parts(
@@ -294,7 +308,10 @@ impl CudaPlanCache {
         }
 
         for (&k, choice) in &self.convolutions {
-            Self::write_shape_key(&mut payload, k);
+            if !Self::write_shape_key(&mut payload, k) {
+                self.unavailable("Invalid .umplan dimension");
+                return;
+            }
             payload.extend_from_slice(&choice.algorithm.to_le_bytes());
             payload.extend_from_slice(&choice.math.to_le_bytes());
             payload.extend_from_slice(&choice.workspace.to_le_bytes());
@@ -302,14 +319,20 @@ impl CudaPlanCache {
 
         if self.store_json {
             for (&k, choice) in &self.json_plans {
-                if choice.json.is_empty() || choice.json.len() > Self::MAX_JSON_BYTES {
+                let json_len = u32::try_from(choice.json.len()).ok().filter(|_| {
+                    !choice.json.is_empty() && choice.json.len() <= Self::MAX_JSON_BYTES
+                });
+                let Some(json_len) = json_len else {
                     self.unavailable("Invalid .umplan JSON size");
                     return;
+                };
+                if !Self::write_shape_key(&mut payload, k) {
+                    self.unavailable("Invalid .umplan dimension");
+                    return;
                 }
-                Self::write_shape_key(&mut payload, k);
                 payload.extend_from_slice(&choice.math.to_le_bytes());
                 payload.extend_from_slice(&choice.workspace.to_le_bytes());
-                payload.extend_from_slice(&(choice.json.len() as u32).to_le_bytes());
+                payload.extend_from_slice(&json_len.to_le_bytes());
                 payload.extend_from_slice(choice.json.as_bytes());
             }
         }

@@ -1,6 +1,16 @@
 use crate::model::{IoDesc, Shape};
 use crate::{CommonError, Result};
 
+/// Converts between integer types, failing instead of truncating or wrapping.
+fn convert<T, U>(value: T, what: &str) -> Result<U>
+where
+    T: Copy + std::fmt::Display,
+    U: TryFrom<T>,
+{
+    U::try_from(value)
+        .map_err(|_| CommonError::InvalidInput(format!("Tiling {what} {value} is out of range")))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
 pub enum PageFormat {
@@ -92,7 +102,7 @@ pub struct TilePlan {
     pub replicate: bool,
 }
 
-pub const fn tile_origin(
+pub fn tile_origin(
     index: i32,
     count: i32,
     length: i32,
@@ -102,8 +112,11 @@ pub const fn tile_origin(
     even_scale: i32,
 ) -> i32 {
     if even_scale != 0 && count > 1 {
-        return (((index as i64) * (((length - core) / even_scale) as i64) / ((count - 1) as i64))
-            * (even_scale as i64)) as i32;
+        let origin = i64::from(index) * i64::from((length - core) / even_scale)
+            / i64::from(count - 1)
+            * i64::from(even_scale);
+        // In range for `index < count`, since the origin never passes `length - core`.
+        return i32::try_from(origin).unwrap_or(i32::MAX);
     }
     if flush_edges && index == count - 1 {
         if length > core { length - core } else { 0 }
@@ -136,14 +149,16 @@ pub fn even_tile_size(
     let covered = i64::from(length) + i64::from(count - 1) * i64::from(overlap);
     let needed = i64::from(minimum)
         .max((covered + i64::from(count) - 1) / i64::from(count) + 2 * i64::from(context));
+    // Saturates at `i32::MAX`; a tile that large fails the model's shape checks.
+    let to_i32 = |v: i64| i32::try_from(v).unwrap_or(i32::MAX);
     if !align {
-        return needed as i32;
+        return to_i32(needed);
     }
     let aligned = align_tile(needed, 16);
     if aligned <= i64::from(maximum) {
-        aligned as i32
+        to_i32(aligned)
     } else {
-        needed as i32
+        to_i32(needed)
     }
 }
 
@@ -190,9 +205,16 @@ where
     let step = core - overlap;
     let columns = tile_count(width, overlap, step);
     let rows = tile_count(height, overlap, step);
+    // Sizes and counts become shape dimensions, so they must be non-negative.
+    let batch_n: u32 = convert(batch, "batch")?;
+    let tile_n: u32 = convert(tile, "size")?;
+    let page_tiles = u64::from(convert::<_, u32>(rows, "row count")?)
+        * u64::from(convert::<_, u32>(columns, "column count")?);
+    // Tiles per call: the batch, or fewer when only that many tiles are left.
+    let call_tiles = |useful: u64| batch_n.min(u32::try_from(useful).unwrap_or(u32::MAX));
 
     let fixed = || -> Result<TilePlan> {
-        let shape = Shape::nchw(batch as u32, channels, tile as u32, tile as u32);
+        let shape = Shape::nchw(batch_n, channels, tile_n, tile_n);
         Ok(TilePlan {
             groups: vec![TileGroup {
                 row: 0,
@@ -225,12 +247,16 @@ where
         let minimum = constraints
             .minimum
             .max(tile.min(constraints.fixed_spatial_through));
-        let useful = (rows as u64) * (columns as u64);
-        let n = useful.min(batch as u64) as u32;
-        let tile_h =
-            even_tile_size(height, rows, overlap, context, minimum, tile, align_even) as u32;
-        let tile_w =
-            even_tile_size(width, columns, overlap, context, minimum, tile, align_even) as u32;
+        let useful = page_tiles;
+        let n = call_tiles(useful);
+        let tile_h: u32 = convert(
+            even_tile_size(height, rows, overlap, context, minimum, tile, align_even),
+            "height",
+        )?;
+        let tile_w: u32 = convert(
+            even_tile_size(width, columns, overlap, context, minimum, tile, align_even),
+            "width",
+        )?;
         let mut shape = Shape::nchw(n, channels, tile_h, tile_w);
         let mut groups = vec![TileGroup {
             row: 0,
@@ -242,7 +268,7 @@ where
             first: 0,
             tiles: 0,
         }];
-        let tail = (useful % u64::from(n)) as u32;
+        let tail: u32 = convert(useful % u64::from(n), "tail batch")?;
         if tail != 0 {
             groups[0].tiles = useful - u64::from(tail);
             shape.dimensions[0] = tail;
@@ -269,8 +295,8 @@ where
 
     if tile <= constraints.fixed_spatial_through {
         let mut plan = fixed()?;
-        let useful = (rows as u64) * (columns as u64);
-        let tail = (useful % (batch as u64)) as u32;
+        let useful = page_tiles;
+        let tail: u32 = convert(useful % u64::from(batch_n), "tail batch")?;
         if tail != 0 {
             let mut last = plan.groups[0].clone();
             last.shape.dimensions[0] = tail;
@@ -349,14 +375,14 @@ where
 
     let mut best: Option<TilePlan> = match fixed() {
         Ok(mut plan) => {
-            let useful = (rows as u64) * (columns as u64);
-            let calls = 1 + (useful - 1) / (batch as u64);
+            let useful = page_tiles;
+            let calls = 1 + (useful - 1) / u64::from(batch_n);
             let padded = align_tile(
                 i64::from(tile) + i64::from(constraints.internal_border),
                 i64::from(constraints.alignment),
             ) as f64;
             plan.calls = calls;
-            plan.pixels = ((calls * batch as u64) as f64) * padded * padded;
+            plan.pixels = ((calls * u64::from(batch_n)) as f64) * padded * padded;
             Some(plan)
         }
         Err(e @ CommonError::Allocation(_)) => return Err(e),
@@ -382,9 +408,15 @@ where
                         valid = false;
                         continue;
                     }
-                    let useful = (y.count as u64) * (x.count as u64);
-                    let n = useful.min(batch as u64) as u32;
-                    let shape = Shape::nchw(n, channels, y.tile as u32, x.tile as u32);
+                    let useful = convert::<_, u64>(y.count, "row count")?
+                        * convert::<_, u64>(x.count, "column count")?;
+                    let n = call_tiles(useful);
+                    let shape = Shape::nchw(
+                        n,
+                        channels,
+                        convert(y.tile, "height")?,
+                        convert(x.tile, "width")?,
+                    );
                     match describe(shape) {
                         Ok(io) => {
                             groups.push(TileGroup {

@@ -14,7 +14,7 @@ use umzi_cuda::{
     memcpy_d_to_h_async, memcpy_h_to_d_async, memset_d32_async,
 };
 
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernel::KernelSession;
 
 #[repr(C)]
@@ -51,24 +51,36 @@ struct TileGrid {
 
 impl TileGrid {
     /// Points the grid at `group`'s rectangle of tiles and its tile shape.
-    fn select(&mut self, group: &TileGroup) {
+    fn select(&mut self, group: &TileGroup) -> Result<()> {
         self.row = group.row;
         self.column = group.column;
         self.rows = group.rows;
         self.columns = group.columns;
-        self.batch = group.shape.dimensions[0] as i32;
-        self.tile_h = group.shape.dimensions[2] as i32;
-        self.tile_w = group.shape.dimensions[3] as i32;
+        self.batch = group_dim(group, 0)?;
+        self.tile_h = group_dim(group, 2)?;
+        self.tile_w = group_dim(group, 3)?;
+        Ok(())
+    }
+
+    /// Tiles per row of the selected group's rectangle.
+    fn column_count(&self) -> Result<u64> {
+        narrow(self.columns, "GPU tiling column count")
     }
 
     /// One past the last tile index of `group`, once the grid has selected it.
-    fn group_end(&self, group: &TileGroup) -> u64 {
+    fn group_end(&self, group: &TileGroup) -> Result<u64> {
         if group.tiles != 0 {
-            group.first + group.tiles
+            Ok(group.first + group.tiles)
         } else {
-            (self.columns as u64) * (self.rows as u64)
+            let rows: u64 = narrow(self.rows, "GPU tiling row count")?;
+            Ok(self.column_count()? * rows)
         }
     }
+}
+
+/// Dimension `axis` of a group's tile shape as the `int` the CUDA kernels take.
+fn group_dim(group: &TileGroup, axis: usize) -> Result<i32> {
+    narrow(group.shape.dimensions[axis], "GPU tiling tile dimension")
 }
 
 struct EdgeEntry {
@@ -197,7 +209,7 @@ fn launch_1d(
 ) -> Result<()> {
     let threads = 256u32;
     let blocks = if work > 0 {
-        (1 + (work - 1) / (threads as usize)).min(65535) as u32
+        narrow((1 + (work - 1) / 256).min(65535), "GPU tiling block count")?
     } else {
         1
     };
@@ -264,8 +276,11 @@ fn flush_rows(
     }
     let mut rows_done = ready - *committed_y;
     let threads = 256u32;
-    let bx = (1 + (out_width - 1) / (threads as i32)).min(65535) as u32;
-    let by = rows_done.min(65535) as u32;
+    let bx = narrow(
+        (1 + (out_width - 1) / 256).min(65535),
+        "GPU tiling output width",
+    )?;
+    let by = narrow(rows_done.min(65535), "GPU tiling row count")?;
     let mut cy = *committed_y;
     launch_kernel(
         finish_strip_fn,
@@ -340,14 +355,24 @@ fn submit_range(
         )
     };
 
-    let input_plane = checked_mul(grid.tile_h as usize, grid.tile_w as usize)?;
-    let output_plane = checked_mul(output_h as usize, output_w as usize)?;
+    let input_plane = checked_mul(
+        narrow(grid.tile_h, "GPU tiling tile height")?,
+        narrow(grid.tile_w, "GPU tiling tile width")?,
+    )?;
+    let output_plane = checked_mul(
+        narrow(output_h, "GPU tiling output tile height")?,
+        narrow(output_w, "GPU tiling output tile width")?,
+    )?;
+    let batch: u32 = narrow(grid.batch, "GPU tiling batch size")?;
+    let columns = grid.column_count()?;
 
     let mut first = begin;
     while first < end {
-        let mut real = (grid.batch as u64).min(end - first) as i32;
-        let mut first_column = (first % (grid.columns as u64)) as i32;
-        let mut first_row = (first / (grid.columns as u64)) as i32;
+        // Tiles in this batch: a full batch, or what is left of the range.
+        let real_count = batch.min(u32::try_from(end - first).unwrap_or(u32::MAX));
+        let mut real: i32 = narrow(real_count, "GPU tiling batch size")?;
+        let mut first_column: i32 = narrow(first % columns, "GPU tiling tile column")?;
+        let mut first_row: i32 = narrow(first / columns, "GPU tiling tile row")?;
         let mut grid_arg = grid;
         launch_1d(
             extract_fn,
@@ -361,7 +386,7 @@ fn submit_range(
                 (&mut first_row as *mut i32).cast(),
                 (&mut real as *mut i32).cast(),
             ],
-            grid.batch as u32,
+            batch,
         )?;
         model.enqueue_device(group.shape, tile_input, tile_output, stream)?;
 
@@ -379,19 +404,19 @@ fn submit_range(
                     (&mut first_row as *mut i32).cast(),
                     (&mut real as *mut i32).cast(),
                 ],
-                real as u32,
+                real_count,
             )?;
-            first += grid.batch as u64;
+            first += u64::from(batch);
             continue;
         }
 
-        let last = first + (real as u64) - 1;
-        let last_row = (last / (grid.columns as u64)) as i32;
+        let last = first + u64::from(real_count) - 1;
+        let last_row: i32 = narrow(last / columns, "GPU tiling tile row")?;
         let one_row = first_row == last_row;
         let mut left = column_start(if one_row { first_column } else { 0 });
         let mut top = row_start(first_row);
         let right_start = column_start(if one_row {
-            (last % (grid.columns as u64)) as i32
+            narrow(last % columns, "GPU tiling tile column")?
         } else {
             grid.columns - 1
         });
@@ -410,8 +435,11 @@ fn submit_range(
         }
 
         let threads = 256u32;
-        let bx = (1 + (region_width - 1) / (threads as i32)).min(65535) as u32;
-        let by = region_height.min(65535) as u32;
+        let bx = narrow(
+            (1 + (region_width - 1) / 256).min(65535),
+            "GPU tiling blend width",
+        )?;
+        let by = narrow(region_height.min(65535), "GPU tiling blend height")?;
         let mut first_val = first;
         let mut grid_arg = grid;
         launch_kernel(
@@ -434,13 +462,16 @@ fn submit_range(
             ],
         )?;
 
-        let next_row = if first + (real as u64) < end {
-            ((first + (real as u64)) / (grid.columns as u64)) as i32
+        let next_row = if first + u64::from(real_count) < end {
+            narrow(
+                (first + u64::from(real_count)) / columns,
+                "GPU tiling tile row",
+            )?
         } else {
             -1
         };
         on_batch(launch, next_row, committed_y)?;
-        first += grid.batch as u64;
+        first += u64::from(batch);
     }
     Ok(())
 }
@@ -503,17 +534,27 @@ where
     let flush_edges = centered && !variable;
     let constraints = kernel.tiling_constraints();
 
+    // The check above bounds the page, tile, batch and scale, so these fit the
+    // kernels' `int` arguments; the batch and tile size are positive.
+    let height_i: i32 = narrow(height, "GPU tiling page height")?;
+    let width_i: i32 = narrow(width, "GPU tiling page width")?;
+    let tile_i: i32 = narrow(options.tile_size, "GPU tiling tile size")?;
+    let batch_i: i32 = narrow(options.batch_size, "GPU tiling batch size")?;
+    let overlap_i: i32 = narrow(overlap, "GPU tiling overlap")?;
+    let context_i: i32 = narrow(model.context, "GPU tiling context")?;
+    let scale_i: i32 = narrow(model.scale, "GPU tiling scale")?;
+
     let plan = plan_tiles(
         &PlanTilesInput {
             channels,
             constraints,
-            height: height as i32,
-            width: width as i32,
-            tile: options.tile_size as i32,
-            batch: options.batch_size as i32,
-            overlap: overlap as i32,
-            context: model.context as i32,
-            scale: model.scale as i32,
+            height: height_i,
+            width: width_i,
+            tile: tile_i,
+            batch: batch_i,
+            overlap: overlap_i,
+            context: context_i,
+            scale: scale_i,
             variable,
             even,
             align_even: options.layout == TileLayout::Even,
@@ -538,6 +579,8 @@ where
             "Invalid GPU tiling channel count".into(),
         ));
     }
+    let channels_i: i32 = narrow(channels, "GPU tiling channel count")?;
+    let output_channels_i: i32 = narrow(output_channels, "GPU tiling channel count")?;
 
     let mut max_input = 0usize;
     let mut max_output = 0usize;
@@ -581,9 +624,12 @@ where
         max_output = max_output.max(out_sz);
     }
 
-    let out_width = (width * model.scale) as i32;
-    let out_height = (height * model.scale) as i32;
-    let num_pixels = checked_mul(out_width as usize, out_height as usize)?;
+    let out_width = width_i * scale_i;
+    let out_height = height_i * scale_i;
+    let num_pixels = checked_mul(
+        narrow(out_width, "GPU tiling output width")?,
+        narrow(out_height, "GPU tiling output height")?,
+    )?;
     let num_values = checked_mul(num_pixels, output_channels as usize)?;
     let raw = options.output_format == PageFormat::Float32;
     let source_size = checked_mul(
@@ -597,21 +643,13 @@ where
         ));
     }
 
-    let tile_h = plan.groups[0].shape.dimensions[2] as i32;
-    let tile_w = plan.groups[0].shape.dimensions[3] as i32;
-    let core_h = (if even {
-        tile_h
-    } else {
-        options.tile_size as i32
-    }) - 2 * (model.context as i32);
-    let step_y = 1.max(core_h - (overlap as i32));
-    let core_w = (if even {
-        tile_w
-    } else {
-        options.tile_size as i32
-    }) - 2 * (model.context as i32);
-    let step_x = 1.max(core_w - (overlap as i32));
-    let output_step = step_y * (model.scale as i32);
+    let tile_h = group_dim(&plan.groups[0], 2)?;
+    let tile_w = group_dim(&plan.groups[0], 3)?;
+    let core_h = (if even { tile_h } else { tile_i }) - 2 * context_i;
+    let step_y = 1.max(core_h - overlap_i);
+    let core_w = (if even { tile_w } else { tile_i }) - 2 * context_i;
+    let step_x = 1.max(core_w - overlap_i);
+    let output_step = step_y * scale_i;
 
     let sequential = plan
         .groups
@@ -624,17 +662,22 @@ where
             let max_batch = plan
                 .groups
                 .iter()
-                .map(|g| g.shape.dimensions[0] as i32)
+                .map(|g| g.shape.dimensions[0])
                 .max()
                 .unwrap_or(1);
-            let tile_out_h = core_h * (model.scale as i32);
+            let max_batch: i32 = narrow(max_batch, "GPU tiling batch size")?;
+            let tile_out_h = core_h * scale_i;
             let max_batch_rows = if max_batch > 1 {
                 1 + (max_batch - 2) / plan.columns
             } else {
                 0
             };
-            strip_h = out_height
-                .min(((max_batch_rows as i64) * (output_step as i64) + (tile_out_h as i64)) as i32);
+            let strip_rows =
+                i64::from(max_batch_rows) * i64::from(output_step) + i64::from(tile_out_h);
+            strip_h = narrow(
+                i64::from(out_height).min(strip_rows),
+                "GPU tiling strip height",
+            )?;
         } else {
             let mut b_start = 0usize;
             while b_start < plan.groups.len() {
@@ -644,22 +687,22 @@ where
                 {
                     b_end += 1;
                 }
-                let band_tile_h = plan.groups[b_start].shape.dimensions[2] as i32;
-                let band_out_h = (band_tile_h - 2 * (model.context as i32)) * (model.scale as i32);
+                let band_tile_h = group_dim(&plan.groups[b_start], 2)?;
+                let band_out_h = (band_tile_h - 2 * context_i) * scale_i;
                 if b_end - b_start == 1 {
                     let g = &plan.groups[b_start];
-                    let g_batch = g.shape.dimensions[0] as i32;
+                    let g_batch = group_dim(g, 0)?;
                     let max_batch_rows = (g_batch - 1 + g.columns - 1) / g.columns;
                     strip_h =
                         strip_h.max(out_height.min(max_batch_rows * output_step + band_out_h));
                 } else {
                     let mut chunk_rows = 1i32;
                     for g in &plan.groups[b_start..b_end] {
-                        let g_batch = g.shape.dimensions[0] as i32;
+                        let g_batch = group_dim(g, 0)?;
                         let g_rows = (g_batch + g.columns - 1) / g.columns;
                         chunk_rows = chunk_rows.max(g_rows);
                     }
-                    let b0 = plan.groups[b_start].shape.dimensions[0] as i32;
+                    let b0 = group_dim(&plan.groups[b_start], 0)?;
                     let c0 = plan.groups[b_start].columns;
                     let cycle = b0 / gcd(b0, c0);
                     if cycle <= 4 {
@@ -677,21 +720,21 @@ where
     }
 
     let mut grid = TileGrid {
-        width: width as i32,
-        height: height as i32,
-        input_channels: channels as i32,
-        output_channels: output_channels as i32,
+        width: width_i,
+        height: height_i,
+        input_channels: channels_i,
+        output_channels: output_channels_i,
         tile_h: 0,
         tile_w: 0,
         batch: 0,
-        overlap: overlap as i32,
-        context: model.context as i32,
-        scale: model.scale as i32,
+        overlap: overlap_i,
+        context: context_i,
+        scale: scale_i,
         step_x,
         step_y,
         columns: 0,
         rows: 0,
-        background: options.background as i32,
+        background: narrow(options.background, "GPU tiling background")?,
         input_half: i32::from(first_io.input.dtype == Dtype::Float16),
         output_half: i32::from(first_io.output.dtype == Dtype::Float16),
         raw: i32::from(raw),
@@ -727,7 +770,10 @@ where
 
     let ring_strip = grid.overlap != 0 && !raw && grid.strip_height > 0;
     let accum_pixels = if ring_strip {
-        checked_mul(out_width as usize, grid.strip_height as usize)?
+        checked_mul(
+            narrow(out_width, "GPU tiling output width")?,
+            narrow(grid.strip_height, "GPU tiling strip height")?,
+        )?
     } else {
         num_pixels
     };
@@ -820,7 +866,7 @@ where
         open_edge,
         plan: &plan,
         launch,
-        tile_out_h: core_h * (model.scale as i32),
+        tile_out_h: core_h * scale_i,
         output_step,
         flush_edges,
         committed_y: 0,
@@ -945,8 +991,8 @@ where
     fn run_whole_page(&mut self, grid: &mut TileGrid, pixels: usize) -> Result<()> {
         let plan = self.plan;
         for (i, group) in plan.groups.iter().enumerate() {
-            grid.select(group);
-            let tiles = group.first..grid.group_end(group);
+            grid.select(group)?;
+            let tiles = group.first..grid.group_end(group)?;
             self.submit(i == 0, group, *grid, tiles, &mut |_, _, _| Ok(()))?;
         }
         if grid.overlap != 0 {
@@ -993,20 +1039,21 @@ where
             )
         };
         for (i, group) in plan.groups.iter().enumerate() {
-            grid.select(group);
+            grid.select(group)?;
             let selected = *grid;
+            let columns = selected.column_count()?;
             let next_group_first = plan.groups.get(i + 1).map(|g| g.first);
             let mut on_batch = |launch: &PageLaunch, next_row: i32, committed_y: &mut i32| {
                 let ready = if next_row >= 0 {
                     row_start(next_row)
                 } else if let Some(nf) = next_group_first {
-                    row_start((nf / (selected.columns as u64)) as i32)
+                    row_start(narrow(nf / columns, "GPU tiling tile row")?)
                 } else {
                     out_height
                 };
                 flush_rows(launch, selected, ready, committed_y)
             };
-            let tiles = group.first..selected.group_end(group);
+            let tiles = group.first..selected.group_end(group)?;
             self.submit(i == 0, group, selected, tiles, &mut on_batch)?;
         }
         Ok(())
@@ -1033,7 +1080,7 @@ where
             };
             if b_end - b_start == 1 {
                 let group = &plan.groups[b_start];
-                grid.select(group);
+                grid.select(group)?;
                 let selected = *grid;
                 let mut on_batch = |launch: &PageLaunch, next_row: i32, committed_y: &mut i32| {
                     let target_y = if next_row >= 0 {
@@ -1043,16 +1090,16 @@ where
                     };
                     flush_rows(launch, selected, target_y, committed_y)
                 };
-                let tiles = group.first..selected.group_end(group);
+                let tiles = group.first..selected.group_end(group)?;
                 self.submit(b_start == 0, group, selected, tiles, &mut on_batch)?;
             } else {
                 let mut chunk_rows = 1i32;
                 for g in &plan.groups[b_start..b_end] {
-                    let g_batch = g.shape.dimensions[0] as i32;
+                    let g_batch = group_dim(g, 0)?;
                     let g_rows = (g_batch + g.columns - 1) / g.columns;
                     chunk_rows = chunk_rows.max(g_rows);
                 }
-                let b0 = plan.groups[b_start].shape.dimensions[0] as i32;
+                let b0 = group_dim(&plan.groups[b_start], 0)?;
                 let c0 = plan.groups[b_start].columns;
                 let cycle = b0 / gcd(b0, c0);
                 if cycle <= 4 {
@@ -1062,9 +1109,10 @@ where
                 while r < band_rows {
                     let r_end = band_rows.min(r + chunk_rows);
                     for (gi, group) in (b_start..b_end).zip(&plan.groups[b_start..b_end]) {
-                        grid.select(group);
-                        let begin_idx = (r as u64) * (grid.columns as u64);
-                        let end_idx = (r_end as u64) * (grid.columns as u64);
+                        grid.select(group)?;
+                        let columns = grid.column_count()?;
+                        let begin_idx = narrow::<_, u64>(r, "GPU tiling tile row")? * columns;
+                        let end_idx = narrow::<_, u64>(r_end, "GPU tiling tile row")? * columns;
                         self.submit(gi == 0, group, *grid, begin_idx..end_idx, &mut |_, _, _| {
                             Ok(())
                         })?;

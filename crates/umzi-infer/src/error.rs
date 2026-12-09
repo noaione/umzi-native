@@ -27,10 +27,6 @@ pub enum InferError {
 
 /// Converts an integer to another integer type, failing instead of truncating
 /// or wrapping. `what` names the value in the error, e.g. "GateRV3 tile width".
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "callers arrive with the cast cleanup")
-)]
 pub(crate) fn narrow<T, U>(value: T, what: &str) -> Result<U>
 where
     T: Copy + std::fmt::Display,

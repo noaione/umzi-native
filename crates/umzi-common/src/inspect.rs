@@ -689,15 +689,19 @@ fn read_gaterv3(
             let inputs = &op[2..6];
             let weights = &op[6..9];
             let mut ended = false;
-            let mut invalid =
-                out != (index as i32) + 1 || gaterv3_op_name(kind).is_none() || inputs[0] < 0;
+            let mut invalid = usize::try_from(out) != Ok(index + 1)
+                || gaterv3_op_name(kind).is_none()
+                || inputs[0] < 0;
             invalid |= (kind == 0) != (index == 0) || (kind == 16) != (index + 1 == ops.len());
             for &item in inputs {
-                invalid |= item < -1 || item > index as i32 || (ended && item != -1);
+                invalid |= item < -1
+                    || usize::try_from(item).is_ok_and(|item| item > index)
+                    || (ended && item != -1);
                 ended |= item < 0;
             }
             for &weight in weights {
-                invalid |= weight >= 0 && ((weight % 256 != 0) || (weight as u64) >= weight_bytes);
+                invalid |= u64::try_from(weight)
+                    .is_ok_and(|weight| weight % 256 != 0 || weight >= weight_bytes);
             }
             if invalid {
                 problems.push(format!("Invalid native model operation {index}"));

@@ -188,6 +188,8 @@ impl NvrtcApi {
         }
         let opt_ptrs: Vec<*const std::ffi::c_char> =
             opt_strings.iter().map(|s| s.as_ptr()).collect();
+        let opt_count = i32::try_from(opt_ptrs.len())
+            .map_err(|_| "Too many NVRTC compiler options".to_string())?;
 
         let mut prog: NvrtcProgram = ptr::null_mut();
         let create_status = unsafe {
@@ -207,8 +209,7 @@ impl NvrtcApi {
         }
 
         let result = (|| {
-            let status =
-                unsafe { (self.compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr()) };
+            let status = unsafe { (self.compile_program)(prog, opt_count, opt_ptrs.as_ptr()) };
             let mut log_size = 0usize;
             unsafe { (self.get_program_log_size)(prog, &mut log_size) };
             if log_size > 1 {

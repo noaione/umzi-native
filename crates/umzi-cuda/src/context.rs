@@ -568,8 +568,9 @@ pub fn hash_driver_version(hasher: &mut Sha256) -> Result<()> {
                 "Could not identify the loaded CUDA driver".into(),
             ));
         }
-        let mut path = vec![0u16; 32768];
-        let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
+        const PATH_CAPACITY: u32 = 32768;
+        let mut path = vec![0u16; PATH_CAPACITY as usize];
+        let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), PATH_CAPACITY) };
         if len == 0 || (len as usize) >= path.len() {
             return Err(CudaError::Load(
                 "Could not identify the loaded CUDA driver".into(),
@@ -628,7 +629,7 @@ pub fn hash_driver_version(hasher: &mut Sha256) -> Result<()> {
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos() as i64)
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
             .unwrap_or(0);
         hasher.update(mtime.to_le_bytes());
     }
