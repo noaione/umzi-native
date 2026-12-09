@@ -2,6 +2,10 @@
 
 #[rustfmt::skip]
 #[allow(clippy::all, dead_code, unused_variables, unused_mut)]
+pub mod gaterv2;
+
+#[rustfmt::skip]
+#[allow(clippy::all, dead_code, unused_variables, unused_mut)]
 pub mod gaterv3;
 
 #[rustfmt::skip]

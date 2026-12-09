@@ -152,6 +152,14 @@ def snapshot(family: str, name: str, checkpoint: Path) -> None:
 # Classes whose forward the family lowers by hand into fused kernel operations.
 # Every other architecture class gets its traced forward generated.
 LOWERED = {
+    "gaterv2": {
+        "Attention",
+        "GatedCNNBlock",
+        "InceptionDWConv2d",
+        "MetaGated",
+        "RMSNorm",
+        "SimpleGate",
+    },
     "gaterv3": {
         "Attention",
         "Conv3XC",
