@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -18,15 +19,16 @@ use umzi_cuda::sys::cudnn::{
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
-    CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape,
+    CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanKeyBuilder, PlanShape,
     PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, float_to_half, hash_plan_environment, launch_kernel, memcpy_d_to_d_async,
-    memset_d8_async, require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
+    drain_failure, float_to_half, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
+    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
     set_func_max_shared_carveout,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
+use crate::kernels::ConvDims;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const RGB_LANES: usize = 8;
@@ -43,9 +45,8 @@ const fn lanes(count: usize) -> usize {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-#[allow(dead_code)]
+/// Upsampler ids beyond 0 (plain pixel shuffle).
 enum UpsamplerKind {
-    Ps = 0,
     Gps = 1,
     Dys = 2,
 }
@@ -122,7 +123,7 @@ fn parse_architecture(section: &[u8]) -> Result<Architecture> {
         && (1..=8).contains(&a.scale)
         && (1..=64).contains(&a.blocks)
         && (16..=256).contains(&a.dim)
-        && (a.dim % 8) == 0
+        && a.dim.is_multiple_of(8)
         && a.hidden >= a.dim
         && a.hidden <= 4 * a.dim
         && (a.kernel_size % 2) == 1
@@ -130,7 +131,10 @@ fn parse_architecture(section: &[u8]) -> Result<Architecture> {
         && a.upsampler <= UpsamplerKind::Dys as u32
         && a.flags == 0;
     if a.upsampler == UpsamplerKind::Dys as u32 {
-        valid = valid && a.scale >= 2 && a.dysample_groups > 0 && (a.dim % a.dysample_groups) == 0;
+        valid = valid
+            && a.scale >= 2
+            && a.dysample_groups > 0
+            && a.dim.is_multiple_of(a.dysample_groups);
     } else {
         valid = valid && a.dysample_groups == 0;
     }
@@ -413,7 +417,7 @@ fn pack_fused_fc1(
 }
 
 fn pack_fused_fc2(dst_w: &mut [u8], src_w: &[u8], dim: usize, hidden: usize) -> Result<()> {
-    let ks_slices = (hidden + 15) / 16;
+    let ks_slices = hidden.div_ceil(16);
     let mut stage = 0usize;
     for ks in 0..ks_slices {
         for dy in 0..3 {
@@ -551,10 +555,8 @@ fn pack_half_weights(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 enum KernelFn {
     CopyNchwF32 = 0,
-    LayerNormNchwF32 = 1,
     PlainGateNchwF32 = 2,
     DwGateNchwF32 = 3,
     DwGateNchwF32K7 = 4,
@@ -569,7 +571,6 @@ enum KernelFn {
     AddBiasNchwF32 = 13,
     PackRgbNhwcF32 = 14,
     PackRgbNhwcF16 = 15,
-    LayerNormNhwc = 16,
     PlainGateNhwc = 17,
     PlainGateNhwcVec8 = 18,
     DwGateNhwc = 19,
@@ -896,17 +897,27 @@ impl MosrSession {
         let (cache_environment, cache_environment_error) = if let Some(dir) = &options.cache_dir
             && !dir.as_os_str().is_empty()
         {
-            match Self::compute_cache_env(
+            let mode: u32 = if fp32 {
+                2
+            } else if fp16 {
+                1
+            } else {
+                0
+            };
+            match PlanKeyBuilder::new(
+                ModelFamily::MoSR.id(),
+                PLAN_SCHEMA,
                 &package.digest,
                 image,
                 primary.device,
-                fp32,
-                fp16,
-                fused_gate,
-                fold_gps,
-                workspace_limit,
             ) {
-                Ok(d) => (d, String::new()),
+                Ok(key) => (
+                    key.u32(mode)
+                        .u32(u32::from(fused_gate) | (u32::from(fold_gps) << 1))
+                        .u64(workspace_limit)
+                        .finish(),
+                    String::new(),
+                ),
                 Err(e) => ([0u8; 32], e.to_string()),
             }
         } else {
@@ -974,35 +985,6 @@ impl MosrSession {
             plans: BTreeMap::new(),
             variants: HashMap::new(),
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compute_cache_env(
-        digest: &Digest,
-        image: &KernelImage,
-        device: i32,
-        fp32: bool,
-        fp16: bool,
-        fused_gate: bool,
-        fold_gps: bool,
-        workspace_limit: u64,
-    ) -> Result<Digest> {
-        let base =
-            hash_plan_environment(ModelFamily::MoSR.id(), PLAN_SCHEMA, digest, image, device)?;
-        let mode: u32 = if fp32 {
-            2
-        } else if fp16 {
-            1
-        } else {
-            0
-        };
-        let flags: u32 = u32::from(fused_gate) | (u32::from(fold_gps) << 1);
-        let mut hasher = Sha256::new();
-        hasher.update(base);
-        hasher.update(mode.to_le_bytes());
-        hasher.update(flags.to_le_bytes());
-        hasher.update(workspace_limit.to_le_bytes());
-        Ok(hasher.finalize().into())
     }
 
     fn checked_shape(&self, req: Shape) -> Result<MosrShape> {
@@ -1149,17 +1131,15 @@ impl MosrSession {
         self.plan_cache.open(dir, "mosr", &self.plan_key);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn make_plan(
         &mut self,
-        h: i32,
-        w: i32,
-        cin: usize,
-        cout: usize,
+        dims: ConvDims,
         k: usize,
         in_buf: CUdeviceptr,
         out_buf: CUdeviceptr,
     ) -> Result<()> {
+        let ConvDims { h, w, cin, cout } = dims;
+
         let key = Self::shape_key(h, w, cin, cout, k);
         if self.plans.contains_key(&key) {
             return Ok(());
@@ -1440,16 +1420,96 @@ impl MosrSession {
         self.load_plan_cache();
         let h = self.shape.h;
         let w = self.shape.w;
-        self.make_plan(h, w, rgb_ch, d, 3, self.rgb_buf, self.state)?;
+        self.make_plan(
+            ConvDims {
+                h,
+                w,
+                cin: rgb_ch,
+                cout: d,
+            },
+            3,
+            self.rgb_buf,
+            self.state,
+        )?;
         if !self.fused_gate {
-            self.make_plan(h, w, d, proj_ch, 3, self.norm_out, self.projected)?;
-            self.make_plan(h, w, gated_ch, d, 3, self.gated, self.norm_out)?;
+            self.make_plan(
+                ConvDims {
+                    h,
+                    w,
+                    cin: d,
+                    cout: proj_ch,
+                },
+                3,
+                self.norm_out,
+                self.projected,
+            )?;
+            self.make_plan(
+                ConvDims {
+                    h,
+                    w,
+                    cin: gated_ch,
+                    cout: d,
+                },
+                3,
+                self.gated,
+                self.norm_out,
+            )?;
         }
-        self.make_plan(h, w, d, 2 * d, 3, self.state, self.projected)?;
-        self.make_plan(h, w, 2 * d, d, 3, self.projected, self.gated)?;
-        self.make_plan(h, w, d, d, 1, self.gated, self.state)?;
-        self.make_plan(h, w, d, d, 3, self.norm_out, self.gated)?;
-        self.make_plan(h, w, rgb_ch, d, 1, self.rgb_buf, self.projected)?;
+        self.make_plan(
+            ConvDims {
+                h,
+                w,
+                cin: d,
+                cout: 2 * d,
+            },
+            3,
+            self.state,
+            self.projected,
+        )?;
+        self.make_plan(
+            ConvDims {
+                h,
+                w,
+                cin: 2 * d,
+                cout: d,
+            },
+            3,
+            self.projected,
+            self.gated,
+        )?;
+        self.make_plan(
+            ConvDims {
+                h,
+                w,
+                cin: d,
+                cout: d,
+            },
+            1,
+            self.gated,
+            self.state,
+        )?;
+        self.make_plan(
+            ConvDims {
+                h,
+                w,
+                cin: d,
+                cout: d,
+            },
+            3,
+            self.norm_out,
+            self.gated,
+        )?;
+        self.make_plan(
+            ConvDims {
+                h,
+                w,
+                cin: rgb_ch,
+                cout: d,
+            },
+            1,
+            self.rgb_buf,
+            self.projected,
+        )?;
         if self.arch.upsampler == UpsamplerKind::Dys as u32 {
             let off_ch = if self.fp32 {
                 self.arch.offset_ch()
@@ -1457,12 +1517,24 @@ impl MosrSession {
                 lanes(self.arch.offset_ch())
             };
             let end_out = if self.fp32 { 3 } else { RGB_LANES };
-            self.make_plan(h, w, d, off_ch, 1, self.state, self.dys_off_buf)?;
             self.make_plan(
-                (s as i32) * h,
-                (s as i32) * w,
-                d,
-                end_out,
+                ConvDims {
+                    h,
+                    w,
+                    cin: d,
+                    cout: off_ch,
+                },
+                1,
+                self.state,
+                self.dys_off_buf,
+            )?;
+            self.make_plan(
+                ConvDims {
+                    h: (s as i32) * h,
+                    w: (s as i32) * w,
+                    cin: d,
+                    cout: end_out,
+                },
                 1,
                 self.dys_smp_buf,
                 self.dys_end_buf,
@@ -1475,7 +1547,17 @@ impl MosrSession {
             };
             let up_raw = 3 * s * s * up_ens;
             let up_ch = if self.fp32 { up_raw } else { lanes(up_raw) };
-            self.make_plan(h, w, d, up_ch, 3, self.state, self.upsample_buf)?;
+            self.make_plan(
+                ConvDims {
+                    h,
+                    w,
+                    cin: d,
+                    cout: up_ch,
+                },
+                3,
+                self.state,
+                self.upsample_buf,
+            )?;
         }
 
         self.stream.synchronize()?;
@@ -1567,12 +1649,14 @@ impl MosrSession {
         let weight_ptr = self.weights + (filter.weight as u64);
         let scratch_ptr = self.scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
-        if !self.variants.contains_key(&binding) {
-            let variant = bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?;
-            self.variants.insert(binding, variant);
+        let variant_raw = match self.variants.entry(binding) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => {
+                slot.insert(bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?)
+            }
         }
+        .raw();
         let plan_raw = self.plans[&key].plan.raw();
-        let variant_raw = self.variants[&binding].raw();
         let api = CudaRuntime::cudnn()?;
         check_cudnn(
             unsafe { (api.backend_execute)(self.cudnn_raw(), plan_raw, variant_raw) },
@@ -2780,11 +2864,11 @@ impl KernelSession for MosrSession {
             self.complete.record(target)?;
             Ok(())
         })();
-        if res.is_err() {
-            if let Some(failure) = drain_failure(target) {
-                self.pending = true;
-                self.warnings.push(failure);
-            }
+        if res.is_err()
+            && let Some(failure) = drain_failure(target)
+        {
+            self.pending = true;
+            self.warnings.push(failure);
         }
         res
     }

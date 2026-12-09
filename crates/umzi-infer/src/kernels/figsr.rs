@@ -19,11 +19,11 @@ use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
-    CudnnHandleGuard, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanShape,
-    PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, estimate_many_2d, finalize_cudnn_plan_json, float_to_half,
-    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
-    require_device_memory, run_cudnn_backend_plan, time_cudnn_backend_plan,
+    CudnnHandleGuard, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus, PlanKeyBuilder,
+    PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
+    drain_failure, estimate_many_2d, finalize_cudnn_plan_json, float_to_half, launch_kernel,
+    memcpy_d_to_d_async, memset_d8_async, require_device_memory, run_cudnn_backend_plan,
+    time_cudnn_backend_plan,
 };
 
 use crate::error::{InferError, Result};
@@ -580,28 +580,23 @@ impl FigsrSession {
         let mut cache_environment = [0u8; 32];
         let mut cache_environment_error = String::new();
         if tune_convolutions && let Some(dir) = &options.cache_dir {
-            match hash_plan_environment(
+            match PlanKeyBuilder::new(
                 ModelFamily::FiGSR.id(),
                 PLAN_SCHEMA,
                 &package.digest,
                 image,
                 primary.device,
             ) {
-                Ok(env_hash) => {
-                    let mut hasher = Sha256::new();
-                    hasher.update(env_hash);
-                    for flag in [
-                        fp32,
-                        fp16,
-                        fp32_nchw,
-                        fp16_expand_accumulation,
-                        fuse_row_gate,
-                        fuse_expand_gate,
-                    ] {
-                        hasher.update(i32::from(flag).to_le_bytes());
-                    }
+                Ok(key) => {
                     cache_dir = Some(dir.clone());
-                    cache_environment = hasher.finalize().into();
+                    cache_environment = key
+                        .flag(fp32)
+                        .flag(fp16)
+                        .flag(fp32_nchw)
+                        .flag(fp16_expand_accumulation)
+                        .flag(fuse_row_gate)
+                        .flag(fuse_expand_gate)
+                        .finish();
                 }
                 Err(e) => cache_environment_error = e.to_string(),
             }

@@ -657,3 +657,41 @@ pub fn hash_plan_environment(
     hasher.update(cudnn_ver.to_le_bytes());
     Ok(hasher.finalize().into())
 }
+
+/// Incremental `.umplan` cache key: [`hash_plan_environment`] followed by
+/// family-specific option bytes, all hashed with SHA-256.
+pub struct PlanKeyBuilder(Sha256);
+
+impl PlanKeyBuilder {
+    pub fn new(
+        family: u32,
+        schema: u32,
+        model_digest: &Digest,
+        image: &KernelImage,
+        device: CUdevice,
+    ) -> Result<Self> {
+        let base = hash_plan_environment(family, schema, model_digest, image, device)?;
+        let mut hasher = Sha256::new();
+        hasher.update(base);
+        Ok(Self(hasher))
+    }
+
+    pub fn u32(mut self, value: u32) -> Self {
+        self.0.update(value.to_le_bytes());
+        self
+    }
+
+    pub fn u64(mut self, value: u64) -> Self {
+        self.0.update(value.to_le_bytes());
+        self
+    }
+
+    /// Hashes a flag as a little-endian `u32` 0 or 1.
+    pub fn flag(self, value: bool) -> Self {
+        self.u32(u32::from(value))
+    }
+
+    pub fn finish(self) -> Digest {
+        self.0.finalize().into()
+    }
+}

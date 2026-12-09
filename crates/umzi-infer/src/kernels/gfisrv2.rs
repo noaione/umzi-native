@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -20,16 +21,17 @@ use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
-    CudnnHandleGuard, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, KernelImage,
-    PlanCacheStatus, PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, cufft_version,
+    CudnnHandleGuard, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanCacheStatus,
+    PlanKeyBuilder, PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, cufft_version,
     device_used_bytes, device_vram_info, drain_failure, estimate_many_2d, float_to_half,
-    hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
-    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
-    set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
+    launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
+    restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_dynamic_shared_size,
+    set_func_max_shared_carveout,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
+use crate::kernels::ConvDims;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const CHANNELS: usize = 48;
@@ -331,22 +333,25 @@ fn write_u16(slice: &mut [u8], idx: usize, val: u16) {
     slice[off..off + 2].copy_from_slice(&val.to_le_bytes());
 }
 
-#[allow(clippy::too_many_arguments)]
 fn pack_oihw_to_krsc_half<FOut, FIn>(
     dst_w: &mut [u8],
     dst_b: &mut [u8],
     src: &[u8],
-    from: Filter,
-    cin: usize,
-    cout: usize,
-    to_cin: usize,
-    taps: usize,
+    pack: &KrscPack,
     out_slot: FOut,
     in_slot: FIn,
 ) where
     FOut: Fn(usize) -> usize,
     FIn: Fn(usize) -> usize,
 {
+    let KrscPack {
+        from,
+        cin,
+        cout,
+        to_cin,
+        taps,
+    } = *pack;
+
     let src_w = &src[from.weight..];
     let src_b = &src[from.bias..];
     for o in 0..cout {
@@ -366,17 +371,15 @@ fn pack_oihw_to_krsc_half<FOut, FIn>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pack_oihw_to_krsc_float(
-    dst_w: &mut [u8],
-    dst_b: &mut [u8],
-    src: &[u8],
-    from: Filter,
-    cin: usize,
-    cout: usize,
-    to_cin: usize,
-    taps: usize,
-) {
+fn pack_oihw_to_krsc_float(dst_w: &mut [u8], dst_b: &mut [u8], src: &[u8], pack: &KrscPack) {
+    let KrscPack {
+        from,
+        cin,
+        cout,
+        to_cin,
+        taps,
+    } = *pack;
+
     let src_w = &src[from.weight..];
     let src_b = &src[from.bias..];
     for o in 0..cout {
@@ -470,11 +473,13 @@ fn build_device_weights(
                 &mut w_slice[to_f.weight..],
                 b_slice,
                 src,
-                from_f,
-                cin,
-                cout,
-                to_cin,
-                9,
+                &KrscPack {
+                    from: from_f,
+                    cin,
+                    cout,
+                    to_cin,
+                    taps: 9,
+                },
                 id,
                 id,
             );
@@ -497,11 +502,13 @@ fn build_device_weights(
                 &mut logical,
                 &mut out[d.expand.bias..],
                 src,
-                s.expand,
-                CHANNELS,
-                2 * HIDDEN,
-                CHANNELS,
-                9,
+                &KrscPack {
+                    from: s.expand,
+                    cin: CHANNELS,
+                    cout: 2 * HIDDEN,
+                    to_cin: CHANNELS,
+                    taps: 9,
+                },
                 |o| {
                     let is_value = o >= HIDDEN;
                     let k = if is_value { o - HIDDEN } else { o };
@@ -517,11 +524,13 @@ fn build_device_weights(
                 &mut w_slice[d.expand.weight..],
                 b_slice,
                 src,
-                s.expand,
-                CHANNELS,
-                2 * HIDDEN,
-                CHANNELS,
-                9,
+                &KrscPack {
+                    from: s.expand,
+                    cin: CHANNELS,
+                    cout: 2 * HIDDEN,
+                    to_cin: CHANNELS,
+                    taps: 9,
+                },
                 |o| {
                     let is_value = o >= HIDDEN;
                     let k = if is_value { o - HIDDEN } else { o };
@@ -552,11 +561,13 @@ fn build_device_weights(
                 &mut logical,
                 &mut out[d.fft.project.bias..],
                 src,
-                s.fft.project,
-                2 * FOURIER,
-                2 * FOURIER,
-                FREQ_LANES,
-                1,
+                &KrscPack {
+                    from: s.fft.project,
+                    cin: 2 * FOURIER,
+                    cout: 2 * FOURIER,
+                    to_cin: FREQ_LANES,
+                    taps: 1,
+                },
                 id,
                 id,
             );
@@ -567,11 +578,13 @@ fn build_device_weights(
                 &mut w_slice[d.fft.project.weight..],
                 b_slice,
                 src,
-                s.fft.project,
-                2 * FOURIER,
-                2 * FOURIER,
-                FREQ_LANES,
-                1,
+                &KrscPack {
+                    from: s.fft.project,
+                    cin: 2 * FOURIER,
+                    cout: 2 * FOURIER,
+                    to_cin: FREQ_LANES,
+                    taps: 1,
+                },
             );
         }
 
@@ -594,11 +607,13 @@ fn build_device_weights(
                 &mut logical,
                 &mut out[d.project.bias..],
                 src,
-                s.project,
-                HIDDEN,
-                CHANNELS,
-                HIDDEN,
-                9,
+                &KrscPack {
+                    from: s.project,
+                    cin: HIDDEN,
+                    cout: CHANNELS,
+                    to_cin: HIDDEN,
+                    taps: 9,
+                },
                 id,
                 |k| canon[k],
             );
@@ -609,11 +624,13 @@ fn build_device_weights(
                 &mut w_slice[d.project.weight..],
                 b_slice,
                 src,
-                s.project,
-                HIDDEN,
-                CHANNELS,
-                HIDDEN,
-                9,
+                &KrscPack {
+                    from: s.project,
+                    cin: HIDDEN,
+                    cout: CHANNELS,
+                    to_cin: HIDDEN,
+                    taps: 9,
+                },
                 id,
                 |k| canon[k],
             );
@@ -649,7 +666,6 @@ fn build_device_weights(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 enum KernelFn {
     Rms = 0,
     Depthwise = 1,
@@ -685,7 +701,6 @@ enum KernelFn {
     BiasShuffleRgbF16 = 31,
     BiasShuffleRgbF32 = 32,
     FillNoiseF16 = 33,
-    FillNoiseF32 = 34,
     ExpandGateF16 = 35,
     ExpandGateF32 = 36,
     BranchDwGateCompact = 37,
@@ -1056,18 +1071,28 @@ impl Gfisrv2Session {
             && let Some(dir) = &options.cache_dir
             && !dir.as_os_str().is_empty()
         {
-            match Self::compute_cache_env(
+            let precision_id: u32 = match precision {
+                Precision::Mixed => 0,
+                Precision::Fp16 => 1,
+                Precision::Fp32 => 2,
+            };
+            match PlanKeyBuilder::new(
+                ModelFamily::GFISRv2.id(),
+                PLAN_SCHEMA,
                 &package.digest,
                 image,
                 primary.device,
-                precision,
-                workspace_limit,
-                unexact_erf,
-                fused_conv,
-                fp32_accum,
-                fp32_project_accum,
             ) {
-                Ok(d) => (d, String::new()),
+                Ok(key) => (
+                    key.u32(precision_id)
+                        .u64(workspace_limit)
+                        .flag(unexact_erf)
+                        .flag(fused_conv)
+                        .flag(fp32_accum)
+                        .flag(fp32_project_accum)
+                        .finish(),
+                    String::new(),
+                ),
                 Err(e) => ([0u8; 32], e.to_string()),
             }
         } else {
@@ -1147,41 +1172,6 @@ impl Gfisrv2Session {
             backend_plans: BTreeMap::new(),
             variants: HashMap::new(),
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compute_cache_env(
-        digest: &Digest,
-        image: &KernelImage,
-        device: i32,
-        precision: Precision,
-        workspace_limit: u64,
-        unexact_erf: bool,
-        fused_conv: bool,
-        fp32_accum: bool,
-        fp32_project_accum: bool,
-    ) -> Result<Digest> {
-        let base = hash_plan_environment(
-            ModelFamily::GFISRv2.id(),
-            PLAN_SCHEMA,
-            digest,
-            image,
-            device,
-        )?;
-        let prec_u32: u32 = match precision {
-            Precision::Mixed => 0,
-            Precision::Fp16 => 1,
-            Precision::Fp32 => 2,
-        };
-        let mut hasher = Sha256::new();
-        hasher.update(base);
-        hasher.update(prec_u32.to_le_bytes());
-        hasher.update(workspace_limit.to_le_bytes());
-        hasher.update(u32::from(unexact_erf).to_le_bytes());
-        hasher.update(u32::from(fused_conv).to_le_bytes());
-        hasher.update(u32::from(fp32_accum).to_le_bytes());
-        hasher.update(u32::from(fp32_project_accum).to_le_bytes());
-        Ok(hasher.finalize().into())
     }
 
     const fn half_io(&self) -> bool {
@@ -1355,19 +1345,17 @@ impl Gfisrv2Session {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn make_backend_plan(
         &mut self,
-        h: i32,
-        w: i32,
-        cin: usize,
-        cout: usize,
+        dims: ConvDims,
         k: usize,
         io_type: i32,
         fp16_compute: bool,
         in_buf: CUdeviceptr,
         out_buf: CUdeviceptr,
     ) -> Result<()> {
+        let ConvDims { h, w, cin, cout } = dims;
+
         let key: PlanShape = [self.shape.n, h, w, cin as i32, cout as i32];
         let limit = self.workspace_limit as usize;
         let cudnn = self.cudnn_raw();
@@ -1624,10 +1612,12 @@ impl Gfisrv2Session {
             let gated_ptr = self.gated.as_ptr();
             let proj_ptr = self.projected.as_ptr();
             self.make_backend_plan(
-                h,
-                w,
-                RGB_LANES,
-                CHANNELS,
+                ConvDims {
+                    h,
+                    w,
+                    cin: RGB_LANES,
+                    cout: CHANNELS,
+                },
                 3,
                 CUDNN_DATA_HALF,
                 false,
@@ -1636,10 +1626,12 @@ impl Gfisrv2Session {
             )?;
             if !self.fused_conv {
                 self.make_backend_plan(
-                    h,
-                    w,
-                    CHANNELS,
-                    2 * HIDDEN,
+                    ConvDims {
+                        h,
+                        w,
+                        cin: CHANNELS,
+                        cout: 2 * HIDDEN,
+                    },
                     3,
                     CUDNN_DATA_HALF,
                     fp16_acc,
@@ -1647,10 +1639,12 @@ impl Gfisrv2Session {
                     proj_ptr,
                 )?;
                 self.make_backend_plan(
-                    h,
-                    w,
-                    HIDDEN,
-                    CHANNELS,
+                    ConvDims {
+                        h,
+                        w,
+                        cin: HIDDEN,
+                        cout: CHANNELS,
+                    },
                     3,
                     CUDNN_DATA_HALF,
                     fp16_acc,
@@ -1659,10 +1653,12 @@ impl Gfisrv2Session {
                 )?;
             }
             self.make_backend_plan(
-                h,
-                w,
-                CHANNELS,
-                2 * CHANNELS,
+                ConvDims {
+                    h,
+                    w,
+                    cin: CHANNELS,
+                    cout: 2 * CHANNELS,
+                },
                 3,
                 CUDNN_DATA_HALF,
                 false,
@@ -1670,10 +1666,12 @@ impl Gfisrv2Session {
                 proj_ptr,
             )?;
             self.make_backend_plan(
-                h,
-                w,
-                2 * CHANNELS,
-                CHANNELS,
+                ConvDims {
+                    h,
+                    w,
+                    cin: 2 * CHANNELS,
+                    cout: CHANNELS,
+                },
                 3,
                 CUDNN_DATA_HALF,
                 false,
@@ -1681,10 +1679,12 @@ impl Gfisrv2Session {
                 proj_ptr,
             )?;
             self.make_backend_plan(
-                h,
-                w,
-                CHANNELS,
-                3 * (SCALE as usize) * (SCALE as usize),
+                ConvDims {
+                    h,
+                    w,
+                    cin: CHANNELS,
+                    cout: 3 * (SCALE as usize) * (SCALE as usize),
+                },
                 3,
                 CUDNN_DATA_HALF,
                 false,
@@ -1850,19 +1850,17 @@ impl Gfisrv2Session {
         base + (channel * self.shape.pixels() * 4) as u64
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn conv_fp32(
         &self,
         stream: CUstream,
         out: CUdeviceptr,
         input: CUdeviceptr,
-        h: i32,
-        w: i32,
-        cin: usize,
-        cout: usize,
+        dims: ConvDims,
         k: usize,
         filter: Filter,
     ) -> Result<()> {
+        let ConvDims { h, w, cin, cout } = dims;
+
         let plan = &self.legacy_plans[&[h, w, cin as i32, cout as i32, k as i32]];
         plan.forward(
             self.cudnn_raw(),
@@ -1890,17 +1888,20 @@ impl Gfisrv2Session {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn rms_fp32(
         &self,
         stream: CUstream,
         mut out: CUdeviceptr,
         mut input: CUdeviceptr,
         params: Norm,
-        c: usize,
-        pixels: i32,
-        out_stride: usize,
+        layout: RmsLayout,
     ) -> Result<()> {
+        let RmsLayout {
+            channels: c,
+            pixels,
+            out_stride,
+        } = layout;
+
         let mut s_ptr = self.weights + (params.scale as u64);
         let mut o_ptr = self.weights + (params.offset as u64);
         let mut c1 = c as i32;
@@ -1986,9 +1987,11 @@ impl Gfisrv2Session {
             self.freq_b_ptr,
             self.freq_a_ptr,
             params.pre,
-            spectral_channels,
-            self.bins,
-            spectral_channels,
+            RmsLayout {
+                channels: spectral_channels,
+                pixels: self.bins,
+                out_stride: spectral_channels,
+            },
         )?;
         {
             let mut fa = self.freq_a_ptr;
@@ -2027,10 +2030,12 @@ impl Gfisrv2Session {
             stream,
             self.freq_b_ptr,
             self.freq_a_ptr,
-            self.shape.h,
-            width,
-            spectral_channels,
-            spectral_channels,
+            ConvDims {
+                h: self.shape.h,
+                w: width,
+                cin: spectral_channels,
+                cout: spectral_channels,
+            },
             1,
             params.project,
         )?;
@@ -2069,9 +2074,11 @@ impl Gfisrv2Session {
             output,
             self.gated.as_ptr(),
             params.post,
-            FOURIER,
-            pixels,
-            CHANNELS,
+            RmsLayout {
+                channels: FOURIER,
+                pixels,
+                out_stride: CHANNELS,
+            },
         )?;
         Ok(())
     }
@@ -2096,10 +2103,12 @@ impl Gfisrv2Session {
             stream,
             init_ptr,
             input,
-            h,
-            w,
-            3,
-            CHANNELS,
+            ConvDims {
+                h,
+                w,
+                cin: 3,
+                cout: CHANNELS,
+            },
             3,
             self.model.first,
         )?;
@@ -2108,16 +2117,26 @@ impl Gfisrv2Session {
         for i in 0..BLOCKS {
             let block = self.model.body[i];
             self.rms_fp32(
-                stream, norm_ptr, state_ptr, block.norm, CHANNELS, pixels, CHANNELS,
+                stream,
+                norm_ptr,
+                state_ptr,
+                block.norm,
+                RmsLayout {
+                    channels: CHANNELS,
+                    pixels,
+                    out_stride: CHANNELS,
+                },
             )?;
             self.conv_fp32(
                 stream,
                 proj_ptr,
                 norm_ptr,
-                h,
-                w,
-                CHANNELS,
-                2 * HIDDEN,
+                ConvDims {
+                    h,
+                    w,
+                    cin: CHANNELS,
+                    cout: 2 * HIDDEN,
+                },
                 3,
                 block.expand,
             )?;
@@ -2202,10 +2221,12 @@ impl Gfisrv2Session {
                 stream,
                 proj_ptr,
                 gated_ptr,
-                h,
-                w,
-                HIDDEN,
-                CHANNELS,
+                ConvDims {
+                    h,
+                    w,
+                    cin: HIDDEN,
+                    cout: CHANNELS,
+                },
                 3,
                 block.project,
             )?;
@@ -2234,10 +2255,12 @@ impl Gfisrv2Session {
             stream,
             proj_ptr,
             state_ptr,
-            h,
-            w,
-            CHANNELS,
-            2 * CHANNELS,
+            ConvDims {
+                h,
+                w,
+                cin: CHANNELS,
+                cout: 2 * CHANNELS,
+            },
             3,
             self.model.tail_expand,
         )?;
@@ -2254,10 +2277,12 @@ impl Gfisrv2Session {
             stream,
             norm_ptr,
             proj_ptr,
-            h,
-            w,
-            2 * CHANNELS,
-            CHANNELS,
+            ConvDims {
+                h,
+                w,
+                cin: 2 * CHANNELS,
+                cout: CHANNELS,
+            },
             3,
             self.model.tail_project,
         )?;
@@ -2280,10 +2305,12 @@ impl Gfisrv2Session {
             stream,
             proj_ptr,
             state_ptr,
-            h,
-            w,
-            CHANNELS,
-            3 * (SCALE as usize) * (SCALE as usize),
+            ConvDims {
+                h,
+                w,
+                cin: CHANNELS,
+                cout: 3 * (SCALE as usize) * (SCALE as usize),
+            },
             3,
             self.model.last,
         )?;
@@ -2309,22 +2336,23 @@ impl Gfisrv2Session {
         &mut self,
         out: CUdeviceptr,
         input: CUdeviceptr,
-        h: i32,
-        w: i32,
-        cin: usize,
-        cout: usize,
+        dims: ConvDims,
         filter: Filter,
     ) -> Result<()> {
+        let ConvDims { h, w, cin, cout } = dims;
+
         let key: PlanShape = [self.shape.n, h, w, cin as i32, cout as i32];
         let weight_ptr = self.dev_ptr(filter.weight);
         let scratch_ptr = self.cudnn_scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
-        if !self.variants.contains_key(&binding) {
-            let variant = bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?;
-            self.variants.insert(binding, variant);
+        let variant_raw = match self.variants.entry(binding) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => {
+                slot.insert(bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?)
+            }
         }
+        .raw();
         let plan_raw = self.backend_plans[&key].plan.raw();
-        let variant_raw = self.variants[&binding].raw();
         let api = CudaRuntime::cudnn()?;
         check_cudnn(
             unsafe { (api.backend_execute)(self.cudnn_raw(), plan_raw, variant_raw) },
@@ -2399,7 +2427,17 @@ impl Gfisrv2Session {
 
         let first = self.dev_model.first;
         let b0_norm = self.dev_model.body[0].norm;
-        self.conv_nhwc(proj_ptr, gated_ptr, h, w, RGB_LANES, CHANNELS, first)?;
+        self.conv_nhwc(
+            proj_ptr,
+            gated_ptr,
+            ConvDims {
+                h,
+                w,
+                cin: RGB_LANES,
+                cout: CHANNELS,
+            },
+            first,
+        )?;
         {
             let mut st = state_ptr;
             let mut ini = init_ptr;
@@ -2518,7 +2556,17 @@ impl Gfisrv2Session {
                     )?;
                 }
             } else {
-                self.conv_nhwc(proj_ptr, norm_ptr, h, w, CHANNELS, 2 * HIDDEN, block.expand)?;
+                self.conv_nhwc(
+                    proj_ptr,
+                    norm_ptr,
+                    ConvDims {
+                        h,
+                        w,
+                        cin: CHANNELS,
+                        cout: 2 * HIDDEN,
+                    },
+                    block.expand,
+                )?;
                 {
                     let mut g = gated_ptr;
                     let mut pr = proj_ptr;
@@ -2807,7 +2855,17 @@ impl Gfisrv2Session {
                     )?;
                 }
 
-                self.conv_nhwc(proj_ptr, gated_ptr, h, w, HIDDEN, CHANNELS, block.project)?;
+                self.conv_nhwc(
+                    proj_ptr,
+                    gated_ptr,
+                    ConvDims {
+                        h,
+                        w,
+                        cin: HIDDEN,
+                        cout: CHANNELS,
+                    },
+                    block.project,
+                )?;
                 let (res_k, ns, no) = if i + 1 < BLOCKS {
                     let next_norm = self.dev_model.body[i + 1].norm;
                     let k = if self.half_io() {
@@ -2862,10 +2920,12 @@ impl Gfisrv2Session {
         self.conv_nhwc(
             proj_ptr,
             if self.half_io() { state_ptr } else { norm_ptr },
-            h,
-            w,
-            CHANNELS,
-            2 * CHANNELS,
+            ConvDims {
+                h,
+                w,
+                cin: CHANNELS,
+                cout: 2 * CHANNELS,
+            },
             tail_expand,
         )?;
         {
@@ -2881,10 +2941,12 @@ impl Gfisrv2Session {
         self.conv_nhwc(
             norm_ptr,
             proj_ptr,
-            h,
-            w,
-            2 * CHANNELS,
-            CHANNELS,
+            ConvDims {
+                h,
+                w,
+                cin: 2 * CHANNELS,
+                cout: CHANNELS,
+            },
             tail_project,
         )?;
         {
@@ -2911,10 +2973,12 @@ impl Gfisrv2Session {
         self.conv_nhwc(
             proj_ptr,
             gated_ptr,
-            h,
-            w,
-            CHANNELS,
-            3 * (SCALE as usize) * (SCALE as usize),
+            ConvDims {
+                h,
+                w,
+                cin: CHANNELS,
+                cout: 3 * (SCALE as usize) * (SCALE as usize),
+            },
             last,
         )?;
         let mut out_ptr = output;
@@ -3145,11 +3209,11 @@ impl KernelSession for Gfisrv2Session {
             self.complete.record(target)?;
             Ok(())
         })();
-        if res.is_err() {
-            if let Some(failure) = drain_failure(target) {
-                self.pending = true;
-                self.warnings.push(failure);
-            }
+        if res.is_err()
+            && let Some(failure) = drain_failure(target)
+        {
+            self.pending = true;
+            self.warnings.push(failure);
         }
         res
     }
@@ -3304,4 +3368,23 @@ impl KernelSession for Gfisrv2Session {
             variants: HashMap::new(),
         }))
     }
+}
+
+/// Channel count, pixel count and output channel stride of one RMS norm launch.
+#[derive(Clone, Copy)]
+struct RmsLayout {
+    channels: usize,
+    pixels: i32,
+    out_stride: usize,
+}
+
+/// Source filter and channel layout for repacking OIHW weights to KRSC.
+#[derive(Clone, Copy)]
+struct KrscPack {
+    from: Filter,
+    cin: usize,
+    cout: usize,
+    /// Input channel stride of the packed filter.
+    to_cin: usize,
+    taps: usize,
 }

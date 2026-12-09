@@ -1,8 +1,10 @@
 use std::ffi::c_void;
+use std::ops::Range;
 
 use umzi_common::model::Dtype;
 use umzi_common::tiling::{
-    OverlapMethod, PageFormat, TileGroup, TileLayout, TilingOptions, plan_tiles, tile_origin,
+    OverlapMethod, PageFormat, PlanTilesInput, TileGroup, TileLayout, TilingOptions, plan_tiles,
+    tile_origin,
 };
 use umzi_common::{ModelInfo, Shape};
 use umzi_cuda::kernels::tiling_images;
@@ -195,19 +197,43 @@ fn gcd(mut a: i32, mut b: i32) -> i32 {
     a.abs().max(1)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn flush_rows(
-    finish_strip_fn: CUfunction,
+/// Kernels, stream and device buffers shared by every batch submitted for one page.
+#[derive(Clone, Copy)]
+struct PageLaunch {
     stream: umzi_cuda::sys::cuda::CUstream,
+    extract_fn: CUfunction,
+    copy_fn: CUfunction,
+    blend_fn: CUfunction,
+    finish_strip_fn: CUfunction,
+    page: CUdeviceptr,
+    tile_input: CUdeviceptr,
+    tile_output: CUdeviceptr,
+    sums: CUdeviceptr,
+    weights: CUdeviceptr,
+    destination: CUdeviceptr,
     out_height: i32,
     out_width: i32,
+    /// Rejects batches whose blend region no longer fits the ring strip.
+    check_strip: bool,
+}
+
+/// Normalizes and writes every output row in `[committed_y, ready_y)`.
+fn flush_rows(
+    launch: &PageLaunch,
+    mut grid: TileGrid,
     ready_y: i32,
     committed_y: &mut i32,
-    mut grid: TileGrid,
-    mut sums: CUdeviceptr,
-    mut weights: CUdeviceptr,
-    mut destination: CUdeviceptr,
 ) -> Result<()> {
+    let PageLaunch {
+        stream,
+        finish_strip_fn,
+        mut sums,
+        mut weights,
+        mut destination,
+        out_height,
+        out_width,
+        ..
+    } = *launch;
     let ready = out_height.min(ready_y);
     if ready <= *committed_y {
         return Ok(());
@@ -236,30 +262,30 @@ fn flush_rows(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn submit_range<F>(
+fn submit_range(
     model: &mut dyn KernelSession,
-    stream: umzi_cuda::sys::cuda::CUstream,
-    extract_fn: CUfunction,
-    copy_fn: CUfunction,
-    blend_fn: CUfunction,
-    begin: u64,
-    end: u64,
+    launch: &PageLaunch,
     group: &TileGroup,
     grid: TileGrid,
-    mut page: CUdeviceptr,
-    mut tile_input: CUdeviceptr,
-    mut tile_output: CUdeviceptr,
-    mut sums: CUdeviceptr,
-    mut weights: CUdeviceptr,
-    mut destination: CUdeviceptr,
-    mut on_batch: F,
+    tiles: Range<u64>,
+    on_batch: &mut dyn FnMut(i32, &mut i32) -> Result<()>,
     committed_y: &mut i32,
-    check_strip: bool,
-) -> Result<()>
-where
-    F: FnMut(i32, &mut i32) -> Result<()>,
-{
+) -> Result<()> {
+    let PageLaunch {
+        stream,
+        extract_fn,
+        copy_fn,
+        blend_fn,
+        mut page,
+        mut tile_input,
+        mut tile_output,
+        mut sums,
+        mut weights,
+        mut destination,
+        check_strip,
+        ..
+    } = *launch;
+    let Range { start: begin, end } = tiles;
     let out_width = grid.width * grid.scale;
     let out_height = grid.height * grid.scale;
     let output_w = (grid.tile_w - 2 * grid.context) * grid.scale;
@@ -395,21 +421,31 @@ where
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Host page and result buffers for [`run_tiled`]; both are interleaved HWC.
+pub struct PageBuffers<'a> {
+    pub height: u32,
+    pub width: u32,
+    pub input: &'a [u8],
+    pub output: &'a mut [u8],
+}
+
 pub fn run_tiled<F>(
     kernel: &mut dyn KernelSession,
     tiler_slot: &mut Option<PageTiler>,
     device_id: i32,
-    height: u32,
-    width: u32,
+    page_buffers: PageBuffers<'_>,
     options: TilingOptions,
-    input: &[u8],
-    output: &mut [u8],
     mut open_edge: Option<F>,
 ) -> Result<()>
 where
     F: FnMut(&dyn KernelSession) -> Result<Box<dyn KernelSession>>,
 {
+    let PageBuffers {
+        height,
+        width,
+        input,
+        output,
+    } = page_buffers;
     let model: ModelInfo = kernel.model_info();
     let use_centered = options.overlap_method == OverlapMethod::Centered;
     let even = options.layout != TileLayout::Default;
@@ -444,23 +480,25 @@ where
     let constraints = kernel.tiling_constraints();
 
     let plan = plan_tiles(
-        channels,
-        constraints,
+        &PlanTilesInput {
+            channels,
+            constraints,
+            height: height as i32,
+            width: width as i32,
+            tile: options.tile_size as i32,
+            batch: options.batch_size as i32,
+            overlap: overlap as i32,
+            context: model.context as i32,
+            scale: model.scale as i32,
+            variable,
+            even,
+            align_even: options.layout == TileLayout::Even,
+        },
         |s| {
             kernel
                 .describe(s)
                 .map_err(|e| umzi_common::CommonError::InvalidInput(e.to_string()))
         },
-        height as i32,
-        width as i32,
-        options.tile_size as i32,
-        options.batch_size as i32,
-        overlap as i32,
-        model.context as i32,
-        model.scale as i32,
-        variable,
-        even,
-        options.layout == TileLayout::Even,
     )?;
 
     let first_io = &plan.groups[0].io;
@@ -744,11 +782,23 @@ where
     }
 
     let stream = tiler.stream.raw();
-    let extract_fn = tiler.extract;
-    let copy_fn = tiler.copy;
-    let blend_fn = tiler.blend;
     let finish_fn = tiler.finish;
-    let finish_strip_fn = tiler.finish_strip;
+    let launch = PageLaunch {
+        stream,
+        extract_fn: tiler.extract,
+        copy_fn: tiler.copy,
+        blend_fn: tiler.blend,
+        finish_strip_fn: tiler.finish_strip,
+        page,
+        tile_input,
+        tile_output,
+        sums,
+        weights,
+        destination,
+        out_height,
+        out_width,
+        check_strip: ring_strip,
+    };
 
     let run = (|| -> Result<()> {
         let driver = umzi_cuda::CudaRuntime::driver()?;
@@ -770,62 +820,45 @@ where
             grid.tile_h = g.shape.dimensions[2] as i32;
             grid.tile_w = g.shape.dimensions[3] as i32;
         };
+        let group_end = |group: &TileGroup, grid: &TileGrid| {
+            if group.tiles != 0 {
+                group.first + group.tiles
+            } else {
+                (grid.columns as u64) * (grid.rows as u64)
+            }
+        };
+        // The first group runs on the base kernel; every other group shape runs
+        // on a cached edge session.
+        let mut submit = |base: bool,
+                          group: &TileGroup,
+                          grid: TileGrid,
+                          tiles: Range<u64>,
+                          on_batch: &mut dyn FnMut(i32, &mut i32) -> Result<()>,
+                          committed_y: &mut i32|
+         -> Result<()> {
+            let model: &mut dyn KernelSession = if base {
+                &mut *kernel
+            } else {
+                let oe = open_edge.as_mut().unwrap();
+                tiler.edge_runner(&*kernel, group.shape, oe)?
+            };
+            submit_range(model, &launch, group, grid, tiles, on_batch, committed_y)
+        };
 
         let mut committed_y = 0i32;
 
         if !ring_strip {
             for (i, group) in plan.groups.iter().enumerate() {
                 set_group(group, &mut grid);
-                let total = if group.tiles != 0 {
-                    group.first + group.tiles
-                } else {
-                    (grid.columns as u64) * (grid.rows as u64)
-                };
-                if i == 0 {
-                    submit_range(
-                        kernel,
-                        stream,
-                        extract_fn,
-                        copy_fn,
-                        blend_fn,
-                        group.first,
-                        total,
-                        group,
-                        grid,
-                        page,
-                        tile_input,
-                        tile_output,
-                        sums,
-                        weights,
-                        destination,
-                        |_, _| Ok(()),
-                        &mut committed_y,
-                        false,
-                    )?;
-                } else {
-                    let oe = open_edge.as_mut().unwrap();
-                    let runner = tiler.edge_runner(kernel, group.shape, oe)?;
-                    submit_range(
-                        runner,
-                        stream,
-                        extract_fn,
-                        copy_fn,
-                        blend_fn,
-                        group.first,
-                        total,
-                        group,
-                        grid,
-                        page,
-                        tile_input,
-                        tile_output,
-                        sums,
-                        weights,
-                        destination,
-                        |_, _| Ok(()),
-                        &mut committed_y,
-                        false,
-                    )?;
-                }
+                let total = group_end(group, &grid);
+                submit(
+                    i == 0,
+                    group,
+                    grid,
+                    group.first..total,
+                    &mut |_, _| Ok(()),
+                    &mut committed_y,
+                )?;
             }
             if grid.overlap != 0 {
                 launch_1d(
@@ -856,11 +889,7 @@ where
             };
             for (i, group) in plan.groups.iter().enumerate() {
                 set_group(group, &mut grid);
-                let total = if group.tiles != 0 {
-                    group.first + group.tiles
-                } else {
-                    (grid.columns as u64) * (grid.rows as u64)
-                };
+                let total = group_end(group, &grid);
                 let next_group_first = plan.groups.get(i + 1).map(|g| g.first);
                 let cols = grid.columns;
                 let mut on_batch = |next_row: i32, cy: &mut i32| -> Result<()> {
@@ -871,64 +900,16 @@ where
                     } else {
                         out_height
                     };
-                    flush_rows(
-                        finish_strip_fn,
-                        stream,
-                        out_height,
-                        out_width,
-                        ready,
-                        cy,
-                        grid,
-                        sums,
-                        weights,
-                        destination,
-                    )
+                    flush_rows(&launch, grid, ready, cy)
                 };
-                if i == 0 {
-                    submit_range(
-                        kernel,
-                        stream,
-                        extract_fn,
-                        copy_fn,
-                        blend_fn,
-                        group.first,
-                        total,
-                        group,
-                        grid,
-                        page,
-                        tile_input,
-                        tile_output,
-                        sums,
-                        weights,
-                        destination,
-                        &mut on_batch,
-                        &mut committed_y,
-                        true,
-                    )?;
-                } else {
-                    let oe = open_edge.as_mut().unwrap();
-                    let runner = tiler.edge_runner(kernel, group.shape, oe)?;
-                    submit_range(
-                        runner,
-                        stream,
-                        extract_fn,
-                        copy_fn,
-                        blend_fn,
-                        group.first,
-                        total,
-                        group,
-                        grid,
-                        page,
-                        tile_input,
-                        tile_output,
-                        sums,
-                        weights,
-                        destination,
-                        &mut on_batch,
-                        &mut committed_y,
-                        true,
-                    )?;
-                }
+                submit(
+                    i == 0,
+                    group,
+                    grid,
+                    group.first..total,
+                    &mut on_batch,
+                    &mut committed_y,
+                )?;
             }
         } else {
             let mut b_start = 0usize;
@@ -949,75 +930,23 @@ where
                 if b_end - b_start == 1 {
                     let group = &plan.groups[b_start];
                     set_group(group, &mut grid);
-                    let total = if group.tiles != 0 {
-                        group.first + group.tiles
-                    } else {
-                        (grid.columns as u64) * (grid.rows as u64)
-                    };
+                    let total = group_end(group, &grid);
                     let mut on_batch = |next_row: i32, cy: &mut i32| -> Result<()> {
                         let target_y = if next_row >= 0 {
                             (band_row + next_row) * output_step
                         } else {
                             next_band_y
                         };
-                        flush_rows(
-                            finish_strip_fn,
-                            stream,
-                            out_height,
-                            out_width,
-                            target_y,
-                            cy,
-                            grid,
-                            sums,
-                            weights,
-                            destination,
-                        )
+                        flush_rows(&launch, grid, target_y, cy)
                     };
-                    if b_start == 0 {
-                        submit_range(
-                            kernel,
-                            stream,
-                            extract_fn,
-                            copy_fn,
-                            blend_fn,
-                            group.first,
-                            total,
-                            group,
-                            grid,
-                            page,
-                            tile_input,
-                            tile_output,
-                            sums,
-                            weights,
-                            destination,
-                            &mut on_batch,
-                            &mut committed_y,
-                            true,
-                        )?;
-                    } else {
-                        let oe = open_edge.as_mut().unwrap();
-                        let runner = tiler.edge_runner(kernel, group.shape, oe)?;
-                        submit_range(
-                            runner,
-                            stream,
-                            extract_fn,
-                            copy_fn,
-                            blend_fn,
-                            group.first,
-                            total,
-                            group,
-                            grid,
-                            page,
-                            tile_input,
-                            tile_output,
-                            sums,
-                            weights,
-                            destination,
-                            &mut on_batch,
-                            &mut committed_y,
-                            true,
-                        )?;
-                    }
+                    submit(
+                        b_start == 0,
+                        group,
+                        grid,
+                        group.first..total,
+                        &mut on_batch,
+                        &mut committed_y,
+                    )?;
                 } else {
                     let mut chunk_rows = 1i32;
                     for g in &plan.groups[b_start..b_end] {
@@ -1034,74 +963,25 @@ where
                     let mut r = 0i32;
                     while r < band_rows {
                         let r_end = band_rows.min(r + chunk_rows);
-                        for gi in b_start..b_end {
-                            let group = &plan.groups[gi];
+                        for (gi, group) in (b_start..b_end).zip(&plan.groups[b_start..b_end]) {
                             set_group(group, &mut grid);
                             let begin_idx = (r as u64) * (grid.columns as u64);
                             let end_idx = (r_end as u64) * (grid.columns as u64);
-                            if gi == 0 {
-                                submit_range(
-                                    kernel,
-                                    stream,
-                                    extract_fn,
-                                    copy_fn,
-                                    blend_fn,
-                                    begin_idx,
-                                    end_idx,
-                                    group,
-                                    grid,
-                                    page,
-                                    tile_input,
-                                    tile_output,
-                                    sums,
-                                    weights,
-                                    destination,
-                                    |_, _| Ok(()),
-                                    &mut committed_y,
-                                    true,
-                                )?;
-                            } else {
-                                let oe = open_edge.as_mut().unwrap();
-                                let runner = tiler.edge_runner(kernel, group.shape, oe)?;
-                                submit_range(
-                                    runner,
-                                    stream,
-                                    extract_fn,
-                                    copy_fn,
-                                    blend_fn,
-                                    begin_idx,
-                                    end_idx,
-                                    group,
-                                    grid,
-                                    page,
-                                    tile_input,
-                                    tile_output,
-                                    sums,
-                                    weights,
-                                    destination,
-                                    |_, _| Ok(()),
-                                    &mut committed_y,
-                                    true,
-                                )?;
-                            }
+                            submit(
+                                gi == 0,
+                                group,
+                                grid,
+                                begin_idx..end_idx,
+                                &mut |_, _| Ok(()),
+                                &mut committed_y,
+                            )?;
                         }
                         let ready_y = if r_end < band_rows {
                             (band_row + r_end) * output_step
                         } else {
                             next_band_y
                         };
-                        flush_rows(
-                            finish_strip_fn,
-                            stream,
-                            out_height,
-                            out_width,
-                            ready_y,
-                            &mut committed_y,
-                            grid,
-                            sums,
-                            weights,
-                            destination,
-                        )?;
+                        flush_rows(&launch, grid, ready_y, &mut committed_y)?;
                         r += chunk_rows;
                     }
                 }

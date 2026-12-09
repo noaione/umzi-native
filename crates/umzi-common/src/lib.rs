@@ -15,6 +15,6 @@ pub use model::{ModelFamily, ModelInfo, Precision, Shape};
 pub use package::{Digest, ModelPackage};
 pub use plan_cache::{PlanCacheFile, plan_path};
 pub use tiling::{
-    OverlapMethod, PageFormat, TileGroup, TileLayout, TilePlan, TilingConstraints, TilingOptions,
-    align_tile, even_tile_size, plan_tiles, tile_count,
+    OverlapMethod, PageFormat, PlanTilesInput, TileGroup, TileLayout, TilePlan, TilingConstraints,
+    TilingOptions, align_tile, even_tile_size, plan_tiles, tile_count,
 };

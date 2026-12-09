@@ -740,7 +740,7 @@ impl InferenceSession {
         let mem = sess.estimate_memory(tile_shape).map_err(to_py_err)?;
         let model_shape_bytes = mem.buffer_bytes[1] + mem.buffer_bytes[2] + mem.buffer_bytes[3];
 
-        let align_up = |v: u64| -> u64 { ((v + 255) / 256) * 256 };
+        let align_up = |v: u64| -> u64 { v.next_multiple_of(256) };
         let core_h = tile_h - 2 * context;
         let core_w = tile_w - 2 * context;
         let out_tile_h = core_h * scale;

@@ -26,3 +26,12 @@ pub fn open_kernel(
         ModelFamily::GateRV3 => Ok(Box::new(gaterv3::Gaterv3Session::open(package, options)?)),
     }
 }
+
+/// Spatial size and channel counts of one convolution in a kernel's forward pass.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConvDims {
+    pub h: i32,
+    pub w: i32,
+    pub cin: usize,
+    pub cout: usize,
+}

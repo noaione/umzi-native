@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -16,15 +17,15 @@ use umzi_cuda::sys::cudnn::{CUDNN_DATA_HALF, CUDNN_TENSOR_NHWC};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaEvent, CudaGraphExec, CudaModule, CudaPlanCache,
     CudaRuntime, CudaStream, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, CudnnDescriptor,
-    CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanShape,
-    PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
-    drain_failure, hash_plan_environment, launch_kernel, memcpy_d_to_d_async, memset_d8_async,
-    require_device_memory, restore_cudnn_plan_json, select_fastest_cudnn_plan,
-    set_func_max_dynamic_shared_size,
+    CudnnHandleGuard, DeviceBuffer, JsonPlanChoice, KernelImage, PlanCacheStatus, PlanKeyBuilder,
+    PlanShape, PrimaryContext, bind_conv_variant, check_cudnn, device_used_bytes, device_vram_info,
+    drain_failure, launch_kernel, memcpy_d_to_d_async, memset_d8_async, require_device_memory,
+    restore_cudnn_plan_json, select_fastest_cudnn_plan, set_func_max_dynamic_shared_size,
 };
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
+use crate::kernels::ConvDims;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
 
 const CHANNELS: usize = 64;
@@ -63,7 +64,7 @@ const fn lanes(count: usize) -> usize {
 }
 
 const fn expand_width(hidden: usize) -> usize {
-    8 * ((hidden + 3) / 4)
+    8 * hidden.div_ceil(4)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -305,20 +306,19 @@ impl Network {
     }
 }
 
-fn copy_dense<FOut, FIn>(
-    out: &mut [u8],
-    src: &[u8],
-    to: Filter,
-    from: Filter,
-    cin: usize,
-    cout: usize,
-    to_cin: usize,
-    out_slot: FOut,
-    in_slot: FIn,
-) where
+fn copy_dense<FOut, FIn>(out: &mut [u8], src: &[u8], copy: &DenseCopy, out_slot: FOut, in_slot: FIn)
+where
     FOut: Fn(usize) -> usize,
     FIn: Fn(usize) -> usize,
 {
+    let DenseCopy {
+        to,
+        from,
+        cin,
+        cout,
+        to_cin,
+    } = *copy;
+
     for o in 0..cout {
         let target = out_slot(o);
         for tap in 0..9 {
@@ -409,11 +409,13 @@ fn pack_block(
         copy_dense(
             out,
             src,
-            target.expand,
-            source.expand,
-            CHANNELS,
-            2 * hidden,
-            CHANNELS,
+            &DenseCopy {
+                to: target.expand,
+                from: source.expand,
+                cin: CHANNELS,
+                cout: 2 * hidden,
+                to_cin: CHANNELS,
+            },
             |o| {
                 let value = o >= hidden;
                 let slot = unfused_hidden_slot(if value { o - hidden } else { o }, hidden);
@@ -423,7 +425,7 @@ fn pack_block(
         );
     } else {
         let plain = hidden - 24;
-        let plain_groups = (plain + 3) / 4;
+        let plain_groups = plain.div_ceil(4);
         let total_ch = expand_width(hidden);
         let mut logical = vec![0u8; total_ch * 9 * CHANNELS * 2];
         for o in 0..(2 * hidden) {
@@ -481,11 +483,13 @@ fn pack_block(
         copy_dense(
             out,
             src,
-            target.project,
-            source.project,
-            hidden,
-            CHANNELS,
-            width,
+            &DenseCopy {
+                to: target.project,
+                from: source.project,
+                cin: hidden,
+                cout: CHANNELS,
+                to_cin: width,
+            },
             identity,
             |i| unfused_hidden_slot(i, hidden),
         );
@@ -521,7 +525,17 @@ fn device_weights(
     let identity = |c: usize| c;
 
     copy_dense(
-        &mut out, src, to.first, from.first, 3, CHANNELS, RGB_LANES, identity, identity,
+        &mut out,
+        src,
+        &DenseCopy {
+            to: to.first,
+            from: from.first,
+            cin: 3,
+            cout: CHANNELS,
+            to_cin: RGB_LANES,
+        },
+        identity,
+        identity,
     );
 
     for g in 0..from.groups.len() {
@@ -542,11 +556,13 @@ fn device_weights(
         copy_dense(
             &mut out,
             src,
-            tgroup.down,
-            sgroup.down,
-            CHANNELS,
-            CHANNELS / 4,
-            CHANNELS,
+            &DenseCopy {
+                to: tgroup.down,
+                from: sgroup.down,
+                cin: CHANNELS,
+                cout: CHANNELS / 4,
+                to_cin: CHANNELS,
+            },
             identity,
             identity,
         );
@@ -564,11 +580,13 @@ fn device_weights(
         copy_dense(
             &mut out,
             src,
-            tgroup.up,
-            sgroup.up,
-            CHANNELS,
-            4 * CHANNELS,
-            CHANNELS,
+            &DenseCopy {
+                to: tgroup.up,
+                from: sgroup.up,
+                cin: CHANNELS,
+                cout: 4 * CHANNELS,
+                to_cin: CHANNELS,
+            },
             identity,
             identity,
         );
@@ -577,11 +595,13 @@ fn device_weights(
     copy_dense(
         &mut out,
         src,
-        to.last,
-        from.last,
-        CHANNELS,
-        3 * (SCALE as usize) * (SCALE as usize),
-        CHANNELS,
+        &DenseCopy {
+            to: to.last,
+            from: from.last,
+            cin: CHANNELS,
+            cout: 3 * (SCALE as usize) * (SCALE as usize),
+            to_cin: CHANNELS,
+        },
         identity,
         identity,
     );
@@ -857,14 +877,13 @@ impl MoesrSession {
         fused_gate: bool,
         workspace_limit: u64,
     ) -> Result<Digest> {
-        let base =
-            hash_plan_environment(ModelFamily::MoESR.id(), PLAN_SCHEMA, digest, image, device)?;
-        let mut hasher = Sha256::new();
-        hasher.update(base);
-        hasher.update(u32::from(fp16).to_le_bytes());
-        hasher.update(u32::from(fused_gate).to_le_bytes());
-        hasher.update(workspace_limit.to_le_bytes());
-        Ok(hasher.finalize().into())
+        Ok(
+            PlanKeyBuilder::new(ModelFamily::MoESR.id(), PLAN_SCHEMA, digest, image, device)?
+                .flag(fp16)
+                .flag(fused_gate)
+                .u64(workspace_limit)
+                .finish(),
+        )
     }
 
     fn cudnn_raw(&self) -> umzi_cuda::sys::cudnn::CudnnHandle {
@@ -1310,22 +1329,23 @@ impl MoesrSession {
         &mut self,
         out: CUdeviceptr,
         input: CUdeviceptr,
-        h: i32,
-        w: i32,
-        cin: usize,
-        cout: usize,
+        dims: ConvDims,
         filter: Filter,
     ) -> Result<()> {
+        let ConvDims { h, w, cin, cout } = dims;
+
         let key: PlanShape = [self.padded.n, h, w, cin as i32, cout as i32];
         let weight_ptr = self.weights + (filter.weight as u64);
         let scratch_ptr = self.scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
-        if !self.variants.contains_key(&binding) {
-            let variant = bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?;
-            self.variants.insert(binding, variant);
+        let variant_raw = match self.variants.entry(binding) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => {
+                slot.insert(bind_conv_variant(input, weight_ptr, out, scratch_ptr, 0)?)
+            }
         }
+        .raw();
         let plan_raw = self.plans[&key].plan.raw();
-        let variant_raw = self.variants[&binding].raw();
         let api = CudaRuntime::cudnn()?;
         check_cudnn(
             unsafe { (api.backend_execute)(self.cudnn_raw(), plan_raw, variant_raw) },
@@ -1334,19 +1354,23 @@ impl MoesrSession {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn project_fused(
         &self,
-        stream: CUstream,
+        launch: &FusedLaunch,
         mut value: CUdeviceptr,
         mut norm_out: CUdeviceptr,
         mut input: CUdeviceptr,
         params_block: &Block,
         next: Option<&Block>,
-        mut h: i32,
-        mut w: i32,
-        full: bool,
     ) -> Result<()> {
+        let FusedLaunch {
+            stream,
+            mut h,
+            mut w,
+            full,
+            ..
+        } = *launch;
+
         let mut tiles_x = (w + 15) / 16;
         let mut tiles_y = (h + 15) / 16;
         let mut weight = self.weights + (params_block.project.weight as u64);
@@ -1391,14 +1415,18 @@ impl MoesrSession {
 
     fn expand_gate(
         &self,
-        stream: CUstream,
+        launch: &FusedLaunch,
         mut input: CUdeviceptr,
         filter: Filter,
-        mut h: i32,
-        mut w: i32,
-        mut pixels: i32,
-        full: bool,
     ) -> Result<()> {
+        let FusedLaunch {
+            stream,
+            mut h,
+            mut w,
+            mut pixels,
+            full,
+        } = *launch;
+
         let mut tiles_x = (w + FUSED_COLS - 1) / FUSED_COLS;
         let mut tiles_y = (h + FUSED_ROWS - 1) / FUSED_ROWS;
         let mut out = self.gated.as_ptr();
@@ -1495,7 +1523,7 @@ impl MoesrSession {
         w: i32,
         hidden: usize,
     ) -> Result<()> {
-        let pixels = (self.padded.n * h * w) as i32;
+        let pixels = self.padded.n * h * w;
         let full = hidden == FULL_HIDDEN;
         let norm_ptr = self.normalized.as_ptr();
         let proj_ptr = self.projected.as_ptr();
@@ -1509,27 +1537,26 @@ impl MoesrSession {
                 None
             };
             if self.fused_gate {
-                self.expand_gate(stream, norm_ptr, params_block.expand, h, w, pixels, full)?;
-                self.gate_branch_tiled(stream, &params_block, h, w, pixels, full)?;
-                self.project_fused(
+                let launch = FusedLaunch {
                     stream,
-                    value,
-                    norm_ptr,
-                    gated_ptr,
-                    &params_block,
-                    next,
                     h,
                     w,
+                    pixels,
                     full,
-                )?;
+                };
+                self.expand_gate(&launch, norm_ptr, params_block.expand)?;
+                self.gate_branch_tiled(stream, &params_block, h, w, pixels, full)?;
+                self.project_fused(&launch, value, norm_ptr, gated_ptr, &params_block, next)?;
             } else {
                 self.conv(
                     proj_ptr,
                     norm_ptr,
-                    h,
-                    w,
-                    CHANNELS,
-                    expand_width(hidden),
+                    ConvDims {
+                        h,
+                        w,
+                        cin: CHANNELS,
+                        cout: expand_width(hidden),
+                    },
                     params_block.expand,
                 )?;
                 let mut g_ptr = gated_ptr;
@@ -1565,16 +1592,18 @@ impl MoesrSession {
                     } else {
                         KernelFn::GateReduced
                     },
-                    pixels * (((hidden + 3) / 4) as i32),
+                    pixels * (hidden.div_ceil(4) as i32),
                     &mut gate_params,
                 )?;
                 self.conv(
                     proj_ptr,
                     gated_ptr,
-                    h,
-                    w,
-                    lanes(hidden),
-                    CHANNELS,
+                    ConvDims {
+                        h,
+                        w,
+                        cin: lanes(hidden),
+                        cout: CHANNELS,
+                    },
                     params_block.project,
                 )?;
                 if let Some(nb_block) = next {
@@ -1654,7 +1683,17 @@ impl MoesrSession {
         }
 
         let first_filter = self.device_model.first;
-        self.conv(proj_ptr, norm_ptr, h, w, RGB_LANES, CHANNELS, first_filter)?;
+        self.conv(
+            proj_ptr,
+            norm_ptr,
+            ConvDims {
+                h,
+                w,
+                cin: RGB_LANES,
+                cout: CHANNELS,
+            },
+            first_filter,
+        )?;
 
         let groups = self.device_model.groups;
         let first_block = groups[0].full[0];
@@ -1686,10 +1725,12 @@ impl MoesrSession {
             self.conv(
                 proj_ptr,
                 state_ptr,
-                h,
-                w,
-                CHANNELS,
-                CHANNELS / 4,
+                ConvDims {
+                    h,
+                    w,
+                    cin: CHANNELS,
+                    cout: CHANNELS / 4,
+                },
                 group.down,
             )?;
             {
@@ -1726,10 +1767,12 @@ impl MoesrSession {
             self.conv(
                 proj_ptr,
                 red_ptr,
-                h / 2,
-                w / 2,
-                CHANNELS,
-                4 * CHANNELS,
+                ConvDims {
+                    h: h / 2,
+                    w: w / 2,
+                    cin: CHANNELS,
+                    cout: 4 * CHANNELS,
+                },
                 group.up,
             )?;
             if g + 1 < groups.len() {
@@ -1787,10 +1830,12 @@ impl MoesrSession {
         self.conv(
             proj_ptr,
             state_ptr,
-            h,
-            w,
-            CHANNELS,
-            3 * (SCALE as usize) * (SCALE as usize),
+            ConvDims {
+                h,
+                w,
+                cin: CHANNELS,
+                cout: 3 * (SCALE as usize) * (SCALE as usize),
+            },
             last_filter,
         )?;
         let mut out_ptr = output;
@@ -2011,11 +2056,11 @@ impl KernelSession for MoesrSession {
             self.complete.record(target)?;
             Ok(())
         })();
-        if res.is_err() {
-            if let Some(failure) = drain_failure(target) {
-                self.pending = true;
-                self.warnings.push(failure);
-            }
+        if res.is_err()
+            && let Some(failure) = drain_failure(target)
+        {
+            self.pending = true;
+            self.warnings.push(failure);
         }
         res
     }
@@ -2142,4 +2187,25 @@ impl KernelSession for MoesrSession {
             variants: HashMap::new(),
         }))
     }
+}
+
+/// Source and packed filters of one dense 3x3 conv copy, with their channel counts.
+#[derive(Clone, Copy)]
+struct DenseCopy {
+    to: Filter,
+    from: Filter,
+    cin: usize,
+    cout: usize,
+    /// Input channel stride of the packed filter.
+    to_cin: usize,
+}
+
+/// Stream and plane shared by the fused expand/gate/project kernels of one block.
+#[derive(Clone, Copy)]
+struct FusedLaunch {
+    stream: CUstream,
+    h: i32,
+    w: i32,
+    pixels: i32,
+    full: bool,
 }

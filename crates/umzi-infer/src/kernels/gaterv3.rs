@@ -677,8 +677,7 @@ impl ModelFile {
                 continue;
             }
             let mut conv_consumers_only = true;
-            for c in (i + 1)..self.ops.len() {
-                let consumer = self.ops[c];
+            for &consumer in &self.ops[(i + 1)..] {
                 for (slot, &cid) in consumer.input.iter().enumerate() {
                     if cid != out_id {
                         continue;
@@ -937,22 +936,21 @@ struct ActiveRunner {
 unsafe impl Send for ActiveRunner {}
 
 impl ActiveRunner {
-    #[allow(clippy::too_many_arguments)]
     fn initialize_shape(
+        shared: &SharedResources,
         shape: GateShape,
-        flags: u32,
-        cache_dir: &Option<PathBuf>,
-        selected_device: i32,
-        context: umzi_cuda::sys::cuda::CUcontext,
-        module: CUmodule,
-        weights: CUdeviceptr,
         cudnn: umzi_cuda::sys::cudnn::CudnnHandle,
         blas: umzi_cuda::sys::cublaslt::CublasLtHandle,
-        build: &Digest,
-        model: &ModelFile,
         resolved: ResolvedModel,
-        workspace_limit: usize,
     ) -> Result<Self> {
+        let flags = shared.flags;
+        let selected_device = shared.primary.device;
+        let context = shared.primary.context;
+        let module = shared.module.raw();
+        let weights = shared.weights.as_ptr();
+        let model = &shared.model;
+        let workspace_limit = shared.workspace_limit;
+
         let stage_start = Instant::now();
         let fp16 = (flags & GT_CREATE_FP16) != 0;
         let fuse_silu = (flags & GT_CREATE_FUSE_SILU) != 0;
@@ -974,19 +972,10 @@ impl ActiveRunner {
 
         let mut plan_cache = CudaPlanCache::new(ModelFamily::GateRV3.id(), PLAN_SCHEMA, false);
         let mut plan_key = [0u8; 32];
-        if let Some(dir) = cache_dir
+        if let Some(dir) = &shared.cache
             && !dir.as_os_str().is_empty()
         {
-            match Self::compute_plan_key(
-                selected_device,
-                build,
-                &model.content_digest,
-                shape,
-                workspace_limit,
-                fp16,
-                tune_projections,
-                fp16_qkv,
-            ) {
+            match Self::compute_plan_key(shared, shape, fp16, tune_projections, fp16_qkv) {
                 Ok(key) => {
                     plan_key = key;
                     plan_cache.open(dir, "gaterv3", &plan_key);
@@ -1079,17 +1068,18 @@ impl ActiveRunner {
         Ok(runner)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn compute_plan_key(
-        device: i32,
-        build: &Digest,
-        content_digest: &Digest,
+        shared: &SharedResources,
         shape: GateShape,
-        scratch_limit_bytes: usize,
         fp16: bool,
         tune_projections: bool,
         fp16_qkv: bool,
     ) -> Result<Digest> {
+        let device = shared.primary.device;
+        let build = &shared.build;
+        let content_digest = &shared.model.content_digest;
+        let scratch_limit_bytes = shared.workspace_limit;
+
         let driver = CudaRuntime::driver()?;
         let cudnn_api = CudaRuntime::cudnn()?;
         let mut uuid = umzi_cuda::sys::cuda::CUuuid::default();
@@ -1330,24 +1320,22 @@ impl ActiveRunner {
         Ok(elapsed[1] / (launches as f32))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_matmul(
-        &mut self,
-        index: usize,
-        cin: i32,
-        cout: i32,
-        count: i32,
-        ld_in: i32,
-        ld_w: i32,
-        bias_offset: i32,
-        cache_tag: i32,
-        input_tensor: usize,
-        weight_offset: usize,
-        accumulate: bool,
-        selective: bool,
-        replay: bool,
-        op: &Op,
-    ) -> Result<MatmulPlan> {
+    fn build_matmul(&mut self, index: usize, spec: &MatmulSpec, op: &Op) -> Result<MatmulPlan> {
+        let MatmulSpec {
+            cin,
+            cout,
+            count,
+            ld_in,
+            ld_w,
+            bias_offset,
+            cache_tag,
+            input_tensor,
+            weight_offset,
+            accumulate,
+            selective,
+            replay,
+        } = *spec;
+
         if selective {
             self.optimization_stats[STAT_FP16_QKV_PROJECTIONS] += 1;
         }
@@ -1505,18 +1493,20 @@ impl ActiveRunner {
         let ld_in = self.conv_ld_in[index];
         let plan = self.build_matmul(
             index,
-            cin,
-            out.c,
-            count,
-            ld_in,
-            cin,
-            op.weight[1],
-            i32::from(op.weight[1] >= 0),
-            op.input[0] as usize,
-            0,
-            false,
-            selective,
-            replay,
+            &MatmulSpec {
+                cin,
+                cout: out.c,
+                count,
+                ld_in,
+                ld_w: cin,
+                bias_offset: op.weight[1],
+                cache_tag: i32::from(op.weight[1] >= 0),
+                input_tensor: op.input[0] as usize,
+                weight_offset: 0,
+                accumulate: false,
+                selective,
+                replay,
+            },
             op,
         )?;
         self.matmuls[index].push(plan);
@@ -1536,8 +1526,7 @@ impl ActiveRunner {
         let count = out.pixels() * self.batch;
         let ld_w = cat_out.c;
         let mut ch_off = 0usize;
-        for k in 0..4 {
-            let cid = cat.input[k];
+        for (k, &cid) in cat.input.iter().enumerate().take(4) {
             if cid < 0 {
                 break;
             }
@@ -1551,18 +1540,20 @@ impl ActiveRunner {
             let tag = base_tag | (ld_w << 3);
             let plan = self.build_matmul(
                 index,
-                part.c,
-                out.c,
-                count,
-                part.c,
-                ld_w,
-                bias_off,
-                tag,
-                cid as usize,
-                ch_off * 2,
-                k > 0,
-                selective,
-                replay,
+                &MatmulSpec {
+                    cin: part.c,
+                    cout: out.c,
+                    count,
+                    ld_in: part.c,
+                    ld_w,
+                    bias_offset: bias_off,
+                    cache_tag: tag,
+                    input_tensor: cid as usize,
+                    weight_offset: ch_off * 2,
+                    accumulate: k > 0,
+                    selective,
+                    replay,
+                },
                 op,
             )?;
             self.matmuls[index].push(plan);
@@ -3228,21 +3219,7 @@ impl Gaterv3Session {
             .as_ref()
             .unwrap_or(&self.shared.blas_shared)
             .raw();
-        let runner = ActiveRunner::initialize_shape(
-            padded,
-            self.shared.flags,
-            &self.shared.cache,
-            self.shared.primary.device,
-            self.shared.primary.context,
-            self.shared.module.raw(),
-            self.shared.weights.as_ptr(),
-            cudnn,
-            blas,
-            &self.shared.build,
-            &self.shared.model,
-            resolved,
-            self.shared.workspace_limit,
-        )?;
+        let runner = ActiveRunner::initialize_shape(&self.shared, padded, cudnn, blas, resolved)?;
         self.active = Some(runner);
         Ok(())
     }
@@ -3397,11 +3374,11 @@ impl KernelSession for Gaterv3Session {
             self.completed.record(target)?;
             Ok(())
         })();
-        if res.is_err() {
-            if let Some(failure) = drain_failure(target) {
-                self.pending = true;
-                self.warnings.push(failure);
-            }
+        if res.is_err()
+            && let Some(failure) = drain_failure(target)
+        {
+            self.pending = true;
+            self.warnings.push(failure);
         }
         res
     }
@@ -3489,4 +3466,24 @@ impl KernelSession for Gaterv3Session {
             warnings: self.warnings.clone(),
         }))
     }
+}
+
+/// Extents, operands and tuning options of one cuBLASLt projection plan.
+#[derive(Clone, Copy)]
+struct MatmulSpec {
+    cin: i32,
+    cout: i32,
+    count: i32,
+    ld_in: i32,
+    ld_w: i32,
+    /// Bias weight offset, or negative for no bias.
+    bias_offset: i32,
+    cache_tag: i32,
+    input_tensor: usize,
+    weight_offset: usize,
+    accumulate: bool,
+    /// Runs this projection in FP16 inside an FP32 session.
+    selective: bool,
+    /// Times candidates by CUDA graph replay instead of direct launches.
+    replay: bool,
 }

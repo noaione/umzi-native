@@ -10,7 +10,7 @@ use umzi_cuda::load_cuda_libraries;
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::open_kernel;
-use crate::tiler::{PageTiler, run_tiled as tiler_run};
+use crate::tiler::{PageBuffers, PageTiler, run_tiled as tiler_run};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
@@ -169,11 +169,13 @@ impl InferenceSession {
                 kernel,
                 tiler,
                 device_id,
-                height,
-                width,
+                PageBuffers {
+                    height,
+                    width,
+                    input,
+                    output,
+                },
                 options,
-                input,
-                output,
                 Some(edge_open),
             )
         } else {
@@ -181,11 +183,13 @@ impl InferenceSession {
                 &mut *self.kernel,
                 &mut self.tiler,
                 self.options.device_id,
-                height,
-                width,
+                PageBuffers {
+                    height,
+                    width,
+                    input,
+                    output,
+                },
                 options,
-                input,
-                output,
                 None,
             )
         }

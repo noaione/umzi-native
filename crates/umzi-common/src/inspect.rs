@@ -1176,8 +1176,8 @@ fn read_gfisrv2(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-fn mosr_parameter_sizes(
+/// Architecture fields that determine the MoSR parameter layout.
+struct MosrLayoutSpec {
     input_channels: u32,
     output_channels: u32,
     scale: u32,
@@ -1187,7 +1187,20 @@ fn mosr_parameter_sizes(
     kernel_size: u32,
     upsampler: u32,
     dysample_groups: u32,
-) -> Option<Vec<u64>> {
+}
+
+fn mosr_parameter_sizes(spec: &MosrLayoutSpec) -> Option<Vec<u64>> {
+    let MosrLayoutSpec {
+        input_channels,
+        output_channels,
+        scale,
+        blocks,
+        dim,
+        hidden,
+        kernel_size,
+        upsampler,
+        dysample_groups,
+    } = *spec;
     let input_channels = u64::from(input_channels);
     let output_channels = u64::from(output_channels);
     let scale = u64::from(scale);
@@ -1315,7 +1328,7 @@ fn read_mosr(
         problems.push("Unsupported MoSR model architecture".to_string());
         return None;
     };
-    let expected = mosr_parameter_sizes(
+    let expected = mosr_parameter_sizes(&MosrLayoutSpec {
         input_channels,
         output_channels,
         scale,
@@ -1325,7 +1338,7 @@ fn read_mosr(
         kernel_size,
         upsampler,
         dysample_groups,
-    )
+    })
     .and_then(|s| sum_aligned_256(&s));
     if table.is_some() || expected != Some(weight_bytes) {
         problems.push("Invalid MoSR weight layout".to_string());

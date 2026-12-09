@@ -515,9 +515,9 @@ impl SmosrSession {
         if fuse_silu && fp16 {
             let mut biases = Vec::with_capacity(source.blocks.len() * 2 * (FEATURES as usize) * 2);
             for block in &source.blocks {
-                for j in 0..2 {
+                for conv in &block[..2] {
                     for i in 0..(FEATURES as usize) {
-                        let off = block[j].bias + i * 4;
+                        let off = conv.bias + i * 4;
                         let val = f32::from_le_bytes(data[off..off + 4].try_into().unwrap());
                         biases.extend_from_slice(&float_to_half(val).to_le_bytes());
                     }
@@ -1005,11 +1005,15 @@ impl SmosrSession {
         target: CUstream,
         mut out: CUdeviceptr,
         mut bias: CUdeviceptr,
-        mut area: i32,
-        mut elements_i32: i32,
-        mut pairs: i32,
-        mut table: CUdeviceptr,
+        silu: &SiluLaunch,
     ) -> Result<()> {
+        let SiluLaunch {
+            mut area,
+            mut elements_i32,
+            mut pairs,
+            mut table,
+        } = *silu;
+
         if self.fp32 {
             self.launch(
                 target,
@@ -1112,10 +1116,12 @@ impl SmosrSession {
                     target,
                     hidden,
                     w_base + block[0].bias as u64,
-                    area,
-                    elements_i32,
-                    pairs,
-                    table,
+                    &SiluLaunch {
+                        area,
+                        elements_i32,
+                        pairs,
+                        table,
+                    },
                 )?;
             }
             let b1 = self.fused_bias(i, 1);
@@ -1124,10 +1130,12 @@ impl SmosrSession {
                     target,
                     activated,
                     w_base + block[1].bias as u64,
-                    area,
-                    elements_i32,
-                    pairs,
-                    table,
+                    &SiluLaunch {
+                        area,
+                        elements_i32,
+                        pairs,
+                        table,
+                    },
                 )?;
             }
             self.conv(projection, activated, block[2], 0)?;
@@ -1693,4 +1701,13 @@ impl KernelSession for SmosrSession {
             variants: HashMap::new(),
         }))
     }
+}
+
+/// Extents and FP16 lookup table shared by every SiLU launch of one forward pass.
+#[derive(Clone, Copy)]
+struct SiluLaunch {
+    area: i32,
+    elements_i32: i32,
+    pairs: i32,
+    table: CUdeviceptr,
 }

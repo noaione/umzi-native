@@ -147,25 +147,45 @@ pub fn even_tile_size(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn plan_tiles<F>(
-    channels: u32,
-    constraints: TilingConstraints,
-    describe: F,
-    height: i32,
-    width: i32,
-    tile: i32,
-    batch: i32,
-    overlap: i32,
-    context: i32,
-    scale: i32,
-    variable: bool,
-    even: bool,
-    align_even: bool,
-) -> Result<TilePlan>
+/// Page and tiling parameters for [`plan_tiles`].
+#[derive(Debug, Clone, Copy)]
+pub struct PlanTilesInput {
+    pub channels: u32,
+    pub constraints: TilingConstraints,
+    pub height: i32,
+    pub width: i32,
+    pub tile: i32,
+    pub batch: i32,
+    pub overlap: i32,
+    /// Border pixels each tile reads beyond its core.
+    pub context: i32,
+    pub scale: i32,
+    /// Allows edge groups with their own tile shapes.
+    pub variable: bool,
+    /// Splits the page into evenly sized tiles.
+    pub even: bool,
+    /// Aligns even tile sizes to the model's alignment.
+    pub align_even: bool,
+}
+
+pub fn plan_tiles<F>(input: &PlanTilesInput, describe: F) -> Result<TilePlan>
 where
     F: Fn(Shape) -> Result<IoDesc>,
 {
+    let PlanTilesInput {
+        channels,
+        constraints,
+        height,
+        width,
+        tile,
+        batch,
+        overlap,
+        context,
+        scale,
+        variable,
+        even,
+        align_even,
+    } = *input;
     let core = tile - 2 * context;
     let step = core - overlap;
     let columns = tile_count(width, overlap, step);

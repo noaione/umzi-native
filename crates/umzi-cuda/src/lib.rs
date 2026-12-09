@@ -10,9 +10,10 @@ pub mod plan_cache;
 pub mod sys;
 
 pub use context::{
-    ContextScope, CudaEvent, CudaGraphExec, CudaModule, CudaStream, KernelImage, PrimaryContext,
-    check_cuda, drain_failure, func_num_regs, hash_driver_version, hash_plan_environment,
-    launch_kernel, set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
+    ContextScope, CudaEvent, CudaGraphExec, CudaModule, CudaStream, KernelImage, PlanKeyBuilder,
+    PrimaryContext, check_cuda, drain_failure, func_num_regs, hash_driver_version,
+    hash_plan_environment, launch_kernel, set_func_max_dynamic_shared_size,
+    set_func_max_shared_carveout,
 };
 pub use cublaslt::{
     CublasLtGemmPlan, CublasLtHandleGuard, CublasLtPreferenceGuard, GemmDesc, GemmIo, MatrixShape,
