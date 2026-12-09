@@ -24,7 +24,7 @@ use umzi_cuda::{
     device_vram_info, set_func_max_dynamic_shared_size,
 };
 
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernel::KernelSession;
 use crate::kernels::{drain_on_failure, flag_option, mib_option};
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
@@ -33,20 +33,25 @@ use self::memory::checked_shape;
 use self::network::Network;
 use self::weights::device_weights;
 
-const CHANNELS: usize = 64;
+// The architecture constants are defined as `u32` because the model file stores them as `u32`;
+// the `usize` forms widen losslessly.
+const CHANNELS_U32: u32 = 64;
+const FULL_HIDDEN_U32: u32 = 170;
+const REDUCED_HIDDEN_U32: u32 = 96;
+const CHANNELS: usize = CHANNELS_U32 as usize;
 const SCALE: i32 = 4;
-const FULL_HIDDEN: usize = 170;
-const REDUCED_HIDDEN: usize = 96;
+const FULL_HIDDEN: usize = FULL_HIDDEN_U32 as usize;
+const REDUCED_HIDDEN: usize = REDUCED_HIDDEN_U32 as usize;
 const THREADS: i32 = 256;
 const RGB_LANES: usize = 8;
 const FUSED_ROWS: i32 = 8;
 const FUSED_COLS: i32 = 16;
-const HALO_HALVES: usize = 180 * 64;
-const FUSED_SHARED_FULL_F16: usize = (HALO_HALVES + 2 * 192 * 32) * 2;
-const FUSED_SHARED_FULL_F32: usize = (HALO_HALVES + 3 * 88 * 32) * 2;
-const FUSED_SHARED_REDUCED_F16: usize = (HALO_HALVES + 2 * 192 * 32) * 2;
-const FUSED_SHARED_REDUCED_F32: usize = (HALO_HALVES + 3 * 96 * 32) * 2;
-const PROJECT_SHARED_BYTES: usize = (2 * 324 * 16 + 2 * 3 * 64 * 16) * 2;
+const HALO_HALVES: u32 = 180 * 64;
+const FUSED_SHARED_FULL_F16: u32 = (HALO_HALVES + 2 * 192 * 32) * 2;
+const FUSED_SHARED_FULL_F32: u32 = (HALO_HALVES + 3 * 88 * 32) * 2;
+const FUSED_SHARED_REDUCED_F16: u32 = (HALO_HALVES + 2 * 192 * 32) * 2;
+const FUSED_SHARED_REDUCED_F32: u32 = (HALO_HALVES + 3 * 96 * 32) * 2;
+const PROJECT_SHARED_BYTES: u32 = (2 * 324 * 16 + 2 * 3 * 64 * 16) * 2;
 const DEFAULT_WORKSPACE_MIB: u64 = 512;
 const MAX_WORKSPACE_MIB: u64 = 4096;
 const PLAN_SCHEMA: u32 = 7;
@@ -56,13 +61,22 @@ const CONFIGURATION: [u32; 10] = [
     3,
     SCALE as u32,
     2,
-    CHANNELS as u32,
+    CHANNELS_U32,
     9,
     4,
     3,
-    FULL_HIDDEN as u32,
-    REDUCED_HIDDEN as u32,
+    FULL_HIDDEN_U32,
+    REDUCED_HIDDEN_U32,
 ];
+
+/// Per-pixel element count as the `int` multiplier kernels expect.
+fn count_per_pixel(per_pixel: usize) -> Result<i32> {
+    narrow(per_pixel, "MoESR per-pixel element count")
+}
+
+fn saturating_i64(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
 
 const fn lanes(count: usize) -> usize {
     (count + 7) & !7
@@ -149,16 +163,35 @@ impl MoesrShape {
         }
     }
 
+    // `checked_shape` guarantees n, h and w are positive, so the sign reinterpretations below
+    // are lossless.
     const fn pixels(self) -> usize {
-        (self.n as usize) * (self.h as usize) * (self.w as usize)
+        (self.n.cast_unsigned() as usize)
+            * (self.h.cast_unsigned() as usize)
+            * (self.w.cast_unsigned() as usize)
+    }
+
+    /// Pixel count for kernel arguments. `checked_shape` bounds the padded pixel count times
+    /// the widest per-pixel element count (344) below `i32::MAX`, so this cannot overflow.
+    const fn pixels_i32(self) -> i32 {
+        self.n * self.h * self.w
+    }
+
+    const fn rgb_len(self, fp16: bool) -> usize {
+        self.pixels() * 3 * if fp16 { 2 } else { 4 }
     }
 
     const fn rgb_bytes(self, fp16: bool) -> u64 {
-        (self.pixels() as u64) * 3 * if fp16 { 2 } else { 4 }
+        self.rgb_len(fp16) as u64
     }
 
     const fn nchw(self) -> Shape {
-        Shape::nchw(self.n as u32, 3, self.h as u32, self.w as u32)
+        Shape::nchw(
+            self.n.cast_unsigned(),
+            3,
+            self.h.cast_unsigned(),
+            self.w.cast_unsigned(),
+        )
     }
 }
 
@@ -298,7 +331,7 @@ impl MoesrSession {
             (KernelFn::ProjectReducedNormF32, PROJECT_SHARED_BYTES),
             (KernelFn::ProjectReducedResF32, PROJECT_SHARED_BYTES),
         ] {
-            set_func_max_dynamic_shared_size(functions[kernel as usize], shared_bytes)?;
+            set_func_max_dynamic_shared_size(functions[kernel as usize], shared_bytes as usize)?;
         }
 
         let stream = CudaStream::new_non_blocking(primary.context)?;
@@ -554,7 +587,7 @@ impl KernelSession for MoesrSession {
         self.prepare_with_fallback(concrete)?;
         self.wait()?;
         self.ensure_staging()?;
-        let input_bytes = concrete.rgb_bytes(self.fp16) as usize;
+        let input_bytes = concrete.rgb_len(self.fp16);
         let output_bytes = input_bytes * (SCALE as usize) * (SCALE as usize);
         self.round_trip(&input[..input_bytes], &mut output[..output_bytes])
             .inspect_err(|_| {
@@ -633,11 +666,11 @@ impl KernelSession for MoesrSession {
     fn diagnostics(&self) -> Vec<(&'static str, i64)> {
         vec![
             ("timed_plans", i64::from(self.timed_plans)),
-            ("plan_workspace_bytes", self.workspace_bytes as i64),
+            ("plan_workspace_bytes", saturating_i64(self.workspace_bytes)),
             ("fused_gate", i64::from(self.fused_gate)),
             (
                 "peak_plan_workspace_bytes",
-                self.peak_workspace_bytes as i64,
+                saturating_i64(self.peak_workspace_bytes),
             ),
         ]
     }

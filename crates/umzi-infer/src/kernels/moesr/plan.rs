@@ -10,7 +10,7 @@ use umzi_cuda::{
 };
 
 use super::{MoesrSession, PLAN_SCHEMA, SAVED_PLAN_MARKER};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 
 impl MoesrSession {
     pub(super) fn compute_cache_env(
@@ -48,9 +48,20 @@ impl MoesrSession {
         self.plan_cache.open(dir, "moesr", &self.plan_key);
     }
 
+    /// Plan-cache key for one convolution; channel counts are fixed architecture constants.
+    pub(super) fn plan_shape(&self, h: i32, w: i32, cin: usize, cout: usize) -> Result<PlanShape> {
+        Ok([
+            self.padded.n,
+            h,
+            w,
+            narrow(cin, "MoESR input channels")?,
+            narrow(cout, "MoESR output channels")?,
+        ])
+    }
+
     pub(super) fn make_plan(&mut self, h: i32, w: i32, cin: usize, cout: usize) -> Result<()> {
-        let key: PlanShape = [self.padded.n, h, w, cin as i32, cout as i32];
-        let limit = self.workspace_limit as usize;
+        let key = self.plan_shape(h, w, cin, cout)?;
+        let limit = narrow::<u64, usize>(self.workspace_limit, "MoESR workspace limit")?;
         let cudnn = self.cudnn_raw();
         let stream = self.stream.raw();
         let in_buf = self.gated.as_ptr();
@@ -99,8 +110,8 @@ impl MoesrSession {
                     n: self.padded.n,
                     h,
                     w,
-                    cin: cin as i32,
-                    cout: cout as i32,
+                    cin: key[3],
+                    cout: key[4],
                     kh: 3,
                     kw: 3,
                 },

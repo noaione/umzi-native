@@ -10,9 +10,9 @@ use umzi_cuda::{
 
 use super::{
     CHANNELS, FULL_HIDDEN, KernelFn, MoesrSession, MoesrShape, PLAN_SCHEMA, REDUCED_HIDDEN,
-    RGB_LANES, SCALE, THREADS, expand_width, lanes,
+    RGB_LANES, SCALE, THREADS, count_per_pixel, expand_width, lanes,
 };
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::ensure_staging;
 
 pub(super) fn checked_shape(shape: Shape) -> Result<MoesrShape> {
@@ -47,10 +47,12 @@ pub(super) fn checked_shape(shape: Shape) -> Result<MoesrShape> {
             "Requested MoESR shape exceeds native tensor indexing limits".into(),
         ));
     }
+    // Guarantees for the rest of the session: n, h and w are positive `i32`s, and the padded
+    // pixel count times 344 stays below `i32::MAX`, so kernel element counts fit `int`.
     Ok(MoesrShape {
-        n: n as i32,
-        h: h as i32,
-        w: w as i32,
+        n: narrow(n, "MoESR batch size")?,
+        h: narrow(h, "MoESR height")?,
+        w: narrow(w, "MoESR width")?,
     })
 }
 
@@ -99,7 +101,7 @@ impl MoesrSession {
     }
 
     pub(super) fn ensure_staging(&mut self) -> Result<()> {
-        let bytes = self.shape.rgb_bytes(self.fp16) as usize;
+        let bytes = self.shape.rgb_len(self.fp16);
         ensure_staging(
             &self.shared.primary,
             &mut self.stage_in,
@@ -130,7 +132,7 @@ impl MoesrSession {
         let sizes = self.activation_sizes(self.padded);
         let total_act: usize = sizes.iter().sum();
         let stage_bytes = if self.graph {
-            (requested.rgb_bytes(self.fp16) as usize) * (1 + (SCALE as usize) * (SCALE as usize))
+            requested.rgb_len(self.fp16) * (1 + (SCALE as usize) * (SCALE as usize))
         } else {
             0
         };
@@ -148,7 +150,7 @@ impl MoesrSession {
         let t1 = Instant::now();
         let stream_raw = self.stream.raw();
         self.bind_stream(stream_raw)?;
-        let count = (self.padded.pixels() * lanes(FULL_HIDDEN)) as i32;
+        let count = self.padded.pixels_i32() * count_per_pixel(lanes(FULL_HIDDEN))?;
         self.elementwise(
             stream_raw,
             KernelFn::FillNoise,
@@ -193,12 +195,7 @@ impl MoesrSession {
             self.ensure_staging()?;
             let st_in = self.stage_in.as_ptr();
             let st_out = self.stage_out.as_ptr();
-            memset_d8_async(
-                st_in,
-                0,
-                requested.rgb_bytes(self.fp16) as usize,
-                stream_raw,
-            )?;
+            memset_d8_async(st_in, 0, requested.rgb_len(self.fp16), stream_raw)?;
             self.forward(st_in, st_out, stream_raw)?;
             self.stream.synchronize()?;
             self.setup_ms[2] = t2.elapsed().as_secs_f64() * 1000.0;

@@ -4,20 +4,24 @@ use std::collections::hash_map::Entry;
 use std::ffi::c_void;
 
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUstream};
-use umzi_cuda::{
-    PlanShape, bind_conv_variant, cudnn_backend_execute, launch_kernel, memcpy_d_to_d_async,
-};
+use umzi_cuda::{bind_conv_variant, cudnn_backend_execute, launch_kernel, memcpy_d_to_d_async};
 
 use super::network::{Block, Filter};
 use super::{
     CHANNELS, FULL_HIDDEN, FUSED_COLS, FUSED_ROWS, FUSED_SHARED_FULL_F16, FUSED_SHARED_FULL_F32,
     FUSED_SHARED_REDUCED_F16, FUSED_SHARED_REDUCED_F32, KernelFn, MoesrSession,
-    PROJECT_SHARED_BYTES, REDUCED_HIDDEN, RGB_LANES, SCALE, THREADS, expand_width, lanes,
+    PROJECT_SHARED_BYTES, REDUCED_HIDDEN, RGB_LANES, SCALE, THREADS, count_per_pixel, expand_width,
+    lanes,
 };
-use crate::error::Result;
+use crate::error::{Result, narrow};
 use crate::kernels::ConvDims;
 
 impl MoesrSession {
+    /// Grid size of the tiled kernels, one block per tile of the whole batch.
+    fn tile_blocks(&self, tiles_x: i32, tiles_y: i32) -> Result<u32> {
+        narrow(tiles_x * tiles_y * self.padded.n, "MoESR tile count")
+    }
+
     fn launch(
         &self,
         stream: CUstream,
@@ -30,12 +34,12 @@ impl MoesrSession {
         } else {
             THREADS
         };
-        let grid_x = ((lanes_count + block - 1) / block) as u32;
+        let grid_x = narrow((lanes_count + block - 1) / block, "MoESR launch size")?;
         launch_kernel(
             self.shared.functions[kernel as usize],
             stream,
             (grid_x, 1, 1),
-            (block as u32, 1, 1),
+            (narrow(block, "MoESR block size")?, 1, 1),
             0,
             params,
         )?;
@@ -65,7 +69,7 @@ impl MoesrSession {
     ) -> Result<()> {
         let ConvDims { h, w, cin, cout } = dims;
 
-        let key: PlanShape = [self.padded.n, h, w, cin as i32, cout as i32];
+        let key = self.plan_shape(h, w, cin, cout)?;
         let weight_ptr = self.weights + (filter.weight as u64);
         let scratch_ptr = self.scratch.as_ptr();
         let binding = [out, input, weight_ptr, scratch_ptr];
@@ -131,9 +135,9 @@ impl MoesrSession {
         launch_kernel(
             self.shared.functions[kernel as usize],
             stream,
-            ((tiles_x * tiles_y * self.padded.n) as u32, 1, 1),
+            (self.tile_blocks(tiles_x, tiles_y)?, 1, 1),
             (128, 1, 1),
-            PROJECT_SHARED_BYTES as u32,
+            PROJECT_SHARED_BYTES,
             &mut params,
         )?;
         Ok(())
@@ -180,9 +184,9 @@ impl MoesrSession {
         launch_kernel(
             self.shared.functions[kernel as usize],
             stream,
-            ((tiles_x * tiles_y * self.padded.n) as u32, 1, 1),
+            (self.tile_blocks(tiles_x, tiles_y)?, 1, 1),
             (256, 1, 1),
-            shared as u32,
+            shared,
             &mut params,
         )?;
         Ok(())
@@ -232,7 +236,7 @@ impl MoesrSession {
         launch_kernel(
             self.shared.functions[kernel as usize],
             stream,
-            ((tiles_x * tiles_y * self.padded.n) as u32, 1, 1),
+            (self.tile_blocks(tiles_x, tiles_y)?, 1, 1),
             (256, 1, 1),
             0,
             &mut params,
@@ -318,7 +322,7 @@ impl MoesrSession {
                     } else {
                         KernelFn::GateReduced
                     },
-                    pixels * (hidden.div_ceil(4) as i32),
+                    pixels * count_per_pixel(hidden.div_ceil(4))?,
                     &mut gate_params,
                 )?;
                 self.conv(
@@ -360,7 +364,7 @@ impl MoesrSession {
                     self.elementwise(
                         stream,
                         KernelFn::Residual,
-                        pixels * (CHANNELS as i32),
+                        pixels * count_per_pixel(CHANNELS)?,
                         &mut [
                             (&mut v_ptr as *mut u64).cast(),
                             (&mut pr_ptr as *mut u64).cast(),
@@ -380,7 +384,7 @@ impl MoesrSession {
         output: CUdeviceptr,
         stream: CUstream,
     ) -> Result<()> {
-        let pixels = self.padded.pixels() as i32;
+        let pixels = self.padded.pixels_i32();
         let mut h = self.padded.h;
         let mut w = self.padded.w;
         let mut sh = self.shape.h;
@@ -401,7 +405,7 @@ impl MoesrSession {
                 } else {
                     KernelFn::PackF32
                 },
-                pixels * (RGB_LANES as i32),
+                pixels * count_per_pixel(RGB_LANES)?,
                 &mut [
                     (&mut n_ptr as *mut u64).cast(),
                     (&mut in_ptr as *mut u64).cast(),
@@ -544,7 +548,7 @@ impl MoesrSession {
                 self.elementwise(
                     stream,
                     KernelFn::ExpandResidualAdd,
-                    pixels * (CHANNELS as i32),
+                    pixels * count_per_pixel(CHANNELS)?,
                     &mut [
                         (&mut st as *mut u64).cast(),
                         (&mut ini as *mut u64).cast(),
@@ -581,7 +585,7 @@ impl MoesrSession {
             } else {
                 KernelFn::OutputF32
             },
-            (self.shape.pixels() as i32) * 3 * SCALE * SCALE,
+            self.shape.pixels_i32() * 3 * SCALE * SCALE,
             &mut [
                 (&mut out_ptr as *mut u64).cast(),
                 (&mut pr as *mut u64).cast(),
@@ -602,7 +606,7 @@ impl MoesrSession {
         target: CUstream,
     ) -> Result<()> {
         if let Some(exec) = &self.executable {
-            let input_bytes = self.shape.rgb_bytes(self.fp16) as usize;
+            let input_bytes = self.shape.rgb_len(self.fp16);
             if input != self.stage_in.as_ptr() {
                 memcpy_d_to_d_async(self.stage_in.as_ptr(), input, input_bytes, target)?;
             }
