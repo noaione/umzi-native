@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -38,7 +39,7 @@ def main() -> None:
             assert isinstance(info.payload, GateRV3Model)
             name = "gaterv3.ummodel" if info.payload.alignment == 16 else f"{args.model.stem}.ummodel"
             output = info.path.replace(OUTPUT_DIR / name)
-            info = info.with_path(output)
+            info = replace(info, path=output)
     assert isinstance(info.payload, GateRV3Model)
     print(f"Exported {info.path} with {info.payload.operations} operations\nCheckpoint {info.payload.checkpoint}")
 

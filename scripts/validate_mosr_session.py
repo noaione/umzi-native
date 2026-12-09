@@ -85,7 +85,7 @@ def verify_packages(checkpoint: Path, model: Path, library: Path) -> dict[str, A
     }
 
 
-def check_io(session: Any, sample: Tensor, output: Tensor) -> dict[str, Any]:
+def check_io(session: InferenceSession, sample: Tensor, output: Tensor) -> dict[str, Any]:
     dims = ShapeABI.from_dimensions(sample.shape)
     dll, handle = session._dll, session._handle
     try:

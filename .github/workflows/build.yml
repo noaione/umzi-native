@@ -61,16 +61,16 @@ jobs:
           python -m pip install --target $installDir $wheels[0].FullName
           $smoke = @'
           import sys
-          from importlib.resources import files
+          from pathlib import Path
 
           sys.path.insert(0, sys.argv[1])
-          import umzi_native
+          import umzi_native_rs
 
-          assert callable(umzi_native.InferenceSession)
-          assert callable(umzi_native.peek_model)
-          assert files(umzi_native).joinpath("_native.pyd").is_file()
+          assert callable(umzi_native_rs.InferenceSession)
+          assert callable(umzi_native_rs.peek_model)
+          assert umzi_native_rs.__file__ is not None and Path(umzi_native_rs.__file__).is_file()
           assert "torch" not in sys.modules
-          print("Wheel imports and contains umzi_native._native")
+          print("Wheel imports:", umzi_native_rs.__file__)
           '@
           python -I -c $smoke $installDir
 
@@ -132,23 +132,23 @@ jobs:
           import re
           import subprocess
           import sys
-          from importlib.resources import files
           from pathlib import Path
 
           sys.path.insert(0, sys.argv[1])
-          import umzi_native
+          import umzi_native_rs
 
-          assert callable(umzi_native.InferenceSession)
-          assert callable(umzi_native.peek_model)
-          native_libs = [p for p in Path(str(files(umzi_native))).glob("_native*.so") if p.is_file()]
-          assert len(native_libs) == 1, f"Expected one _native*.so, found {native_libs}"
-          syms = subprocess.check_output(["readelf", "-sW", "--dyn-syms", str(native_libs[0])], text=True)
+          assert callable(umzi_native_rs.InferenceSession)
+          assert callable(umzi_native_rs.peek_model)
+          assert umzi_native_rs.__file__ is not None
+          native_lib = Path(umzi_native_rs.__file__)
+          assert native_lib.is_file(), f"Missing extension binary: {native_lib}"
+          syms = subprocess.check_output(["readelf", "-sW", "--dyn-syms", str(native_lib)], text=True)
           glibc = [(int(a), int(b)) for a, b in re.findall(r"@GLIBC_(\d+)\.(\d+)", syms)]
           max_glibc = max(glibc, default=(0, 0))
           print("Max GLIBC:", max_glibc)
           assert max_glibc <= (2, 34), f"Exceeds manylinux_2_34 baseline: GLIBC_{max_glibc[0]}.{max_glibc[1]}"
           assert "torch" not in sys.modules
-          print("Wheel imports and contains _native extension:", native_libs[0].name)
+          print("Wheel imports and contains extension:", native_lib.name)
           PY
 
       - name: Upload Linux wheel

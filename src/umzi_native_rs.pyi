@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Self
 
 import numpy as np
 
-from ._loader import PathArg
+PathArg = str | os.PathLike[str]
+__version__: str
 
 class TensorInfo:
     @property

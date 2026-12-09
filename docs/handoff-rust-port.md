@@ -43,10 +43,10 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    - `main.rs`: `umzi_native` CLI with `read` and `run` subcommands.
 
 5. **`crates/umzi-py` & Python Packaging (`maturin`)**
-   - `Cargo.toml`: Builds `umzi_native._native` (`cdylib`, `PyO3` `0.30.1` `abi3-py312` + `numpy` `0.30.0` with `half`).
+   - `Cargo.toml`: Currently builds standalone `umzi_native_rs` (`umzi-native-rs` distribution, `cdylib`, `PyO3` `0.30.1` `abi3-py312` + `numpy` `0.30.0` with `half`) so it can be installed and tested side-by-side against the C++ `umzi_native` build.
    - `lib.rs` & `model_info.rs`: Exposes `SessionOptions` (including backward-compatible optional `dll_path`), `TensorInfo`, `InferenceSession`, `ModelSection`, `ModelInfo`, `GateRV3Model`, `GateRV2Model`, `MoESRModel`, `GFISRv2Model`, `SMoSRModel`, `FiGSRModel`, `MoSRModel`, `peek_model`, `whole_page_tile`, and `load_cuda_libraries` (`dict[str, Path]`).
-   - `src/umzi_native/`: Re-exports `._native` in `__init__.py`, adds `_native.pyi` type stubs, and preserves `umzi_native.exporter` + `python -m umzi_native`.
-   - `pyproject.toml` & `.github/workflows/build.yml`: Switched build backend to `maturin` (`module-name = "umzi_native._native"`, `python-source = "src"`) building `cp312-abi3` wheels + standalone `umzi-cli`.
+   - `src/umzi_native_rs.pyi`: Type stub for `umzi_native_rs`, while `src/umzi_native/` stays intact for side-by-side C++ testing and `umzi_native.exporter`.
+   - `pyproject.toml` & `.github/workflows/build.yml`: Configured for `maturin` (`module-name = "umzi_native_rs"`) building `cp312-abi3` wheels + standalone `umzi-cli`.
 
 ---
 
@@ -78,12 +78,12 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    ```
    Then run `smosr` on `output\vram-check\models\smosr.ummodel` (via `umzi_native.exe run` or a Rust test) and compare output vs. the existing C++ `umzi_native.dll` / FP32 reference.
 
-2. **Build the `umzi_native._native` wheel / editable install via Maturin:**
+2. **Build the `umzi_native_rs` wheel / editable install via Maturin (side-by-side with C++ `umzi_native`):**
    ```powershell
    $env:UMZI_CUDA_ROOT = "C:\Python314\Lib\site-packages\nvidia\cu13"
    $env:PYO3_PYTHON = "C:\Python314\python.exe"
    $env:UMZI_CUDA_ARCHES = "sm_86"
    maturin develop --release
-   C:\Python314\python.exe -m umzi_native read output\native\gaterv3.ummodel
+   C:\Python314\python.exe -c "import umzi_native, umzi_native_rs; print(umzi_native_rs.peek_model('output/native/gaterv3.ummodel'))"
    ```
    Then run `smosr`, `gaterv3`, etc. against their `.ummodel` packages and compare outputs vs. FP32/C++ baselines.

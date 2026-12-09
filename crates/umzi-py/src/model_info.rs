@@ -25,7 +25,7 @@ pub(crate) fn to_py_path(py: Python<'_>, path: &Path) -> PyResult<Py<PyAny>> {
     Ok(cls.call1((path.as_os_str(),))?.unbind())
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct ModelSection {
     #[pyo3(get)]
     pub id: u32,
@@ -56,7 +56,7 @@ impl ModelSection {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct GateRV3Model {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -117,7 +117,7 @@ impl GateRV3Model {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct GateRV2Model {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -180,7 +180,7 @@ impl GateRV2Model {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct MoESRModel {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -235,7 +235,7 @@ impl MoESRModel {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct GFISRv2Model {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -281,7 +281,7 @@ impl GFISRv2Model {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct SMoSRModel {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -330,7 +330,7 @@ impl SMoSRModel {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct FiGSRModel {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -388,7 +388,7 @@ impl FiGSRModel {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct MoSRModel {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -443,7 +443,7 @@ impl MoSRModel {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct ModelInfo {
     path: Py<PyAny>,
     #[pyo3(get)]

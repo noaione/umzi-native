@@ -27,7 +27,7 @@ fn to_py_err(err: InferError) -> PyErr {
     }
 }
 
-#[pyclass(module = "umzi_native", frozen)]
+#[pyclass(module = "umzi_native_rs", frozen)]
 pub struct TensorInfo {
     #[pyo3(get)]
     pub name: String,
@@ -44,7 +44,7 @@ impl TensorInfo {
     }
 }
 
-#[pyclass(module = "umzi_native", from_py_object)]
+#[pyclass(module = "umzi_native_rs", from_py_object)]
 #[derive(Clone)]
 pub struct SessionOptions {
     #[pyo3(get, set)]
@@ -96,7 +96,7 @@ impl SessionOptions {
     }
 }
 
-#[pyclass(module = "umzi_native")]
+#[pyclass(module = "umzi_native_rs")]
 pub struct InferenceSession {
     inner: Mutex<Option<RustSession>>,
 }
@@ -837,7 +837,8 @@ fn load_cuda_libraries<'py>(
 }
 
 #[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn umzi_native_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<SessionOptions>()?;
     m.add_class::<TensorInfo>()?;
     m.add_class::<InferenceSession>()?;
