@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use candle_core::pickle::{TensorInfo, read_pth_tensor_info};
 use candle_core::{Device, Tensor};
 
 use crate::{ExportError, Result};
@@ -74,13 +75,98 @@ fn read_pth(path: &Path) -> Result<Vec<(String, Tensor)>> {
             path.display()
         ))
     };
+    let mut infos = Vec::new();
     for key in WRAPPERS {
         // A missing wrapper key is an error from candle; move on to the next one.
-        if let Ok(tensors) = candle_core::pickle::read_all_with_key(path, Some(key))
-            && !tensors.is_empty()
+        if let Ok(found) = read_pth_tensor_info(path, false, Some(key))
+            && !found.is_empty()
         {
-            return Ok(tensors);
+            infos = found;
+            break;
         }
     }
-    candle_core::pickle::read_all(path).map_err(unreadable)
+    if infos.is_empty() {
+        infos = read_pth_tensor_info(path, false, None).map_err(unreadable)?;
+    }
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path)?))
+        .map_err(|e| unreadable(e.into()))?;
+    infos
+        .into_iter()
+        .map(|info| {
+            let tensor = read_dense(&mut zip, &info).map_err(unreadable)?;
+            Ok((info.name, tensor))
+        })
+        .collect()
+}
+
+/// Read one tensor whose strides are any permutation of a dense layout, such
+/// as channels-last convolution weights, which candle's own reader refuses.
+fn read_dense<R: std::io::Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    info: &TensorInfo,
+) -> candle_core::Result<Tensor> {
+    use std::io::Read;
+    let dims = info.layout.dims();
+    let strides = info.layout.stride();
+    // Stored order: outermost (largest stride) first; size-1 dims keep their place.
+    let mut order: Vec<usize> = (0..dims.len()).collect();
+    order.sort_by_key(|&d| (std::cmp::Reverse(strides[d]), d));
+    let stored: Vec<usize> = order.iter().map(|&d| dims[d]).collect();
+    let mut expected = 1;
+    for &d in order.iter().rev() {
+        if dims[d] != 1 && strides[d] != expected {
+            candle_core::bail!("{} is not densely stored: {:?}", info.name, info.layout);
+        }
+        expected *= dims[d];
+    }
+    let mut reader = zip.by_name(&info.path).map_err(candle_core::Error::wrap)?;
+    let skip = info.layout.start_offset() * info.dtype.size_in_bytes();
+    std::io::copy(&mut reader.by_ref().take(skip as u64), &mut std::io::sink())?;
+    let mut bytes = vec![0; dims.iter().product::<usize>() * info.dtype.size_in_bytes()];
+    reader.read_exact(&mut bytes)?;
+    let tensor = Tensor::from_raw_buffer(&bytes, info.dtype, &stored, &Device::Cpu)?;
+    let mut inverse = vec![0; order.len()];
+    for (position, &d) in order.iter().enumerate() {
+        inverse[d] = position;
+    }
+    tensor.permute(inverse)?.contiguous()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::{DType, Layout};
+
+    #[test]
+    fn channels_last_weight_reads_back_in_logical_order() {
+        // A [2, 3, 1, 2] tensor stored channels-last: values in N, H, W, C order.
+        let stored: Vec<f32> = (0..12).map(|v| v as f32).collect();
+        let bytes: Vec<u8> = stored.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        writer
+            .start_file("archive/data/0", zip::write::SimpleFileOptions::default())
+            .expect("start a zip entry");
+        std::io::Write::write_all(&mut writer, &bytes).expect("write the tensor bytes");
+        writer.finish().expect("finish the zip");
+        let mut zip = zip::ZipArchive::new(buffer).expect("reopen the zip");
+        let info = TensorInfo {
+            name: "w".into(),
+            dtype: DType::F32,
+            layout: Layout::new((2, 3, 1, 2).into(), vec![6, 1, 6, 3], 0),
+            path: "archive/data/0".into(),
+            storage_size: 12,
+        };
+        let tensor = read_dense(&mut zip, &info).expect("read the tensor");
+        let expected = Tensor::new(stored.as_slice(), &Device::Cpu)
+            .and_then(|t| t.reshape((2, 1, 2, 3)))
+            .and_then(|t| t.permute((0, 3, 1, 2)))
+            .expect("build the expected tensor");
+        let difference = (tensor - expected)
+            .and_then(|t| t.abs())
+            .and_then(|t| t.sum_all())
+            .and_then(|t| t.to_scalar::<f32>())
+            .expect("compare");
+        assert_eq!(difference, 0.0);
+    }
 }

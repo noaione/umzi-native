@@ -1635,6 +1635,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "umzi-common",
+ "zip",
 ]
 
 [[package]]
