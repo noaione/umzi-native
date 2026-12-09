@@ -222,6 +222,10 @@ unsafe impl Send for CudaModule {}
 unsafe impl Sync for CudaModule {}
 
 impl CudaModule {
+    pub const fn raw(&self) -> CUmodule {
+        self.module
+    }
+
     pub fn function(&self, name: &str) -> Result<CUfunction> {
         let api = CudaRuntime::driver()?;
         let cname = CString::new(name)
@@ -471,6 +475,16 @@ pub fn set_func_max_dynamic_shared_size(function: CUfunction, bytes: usize) -> R
         },
         "cuFuncSetAttribute",
     )
+}
+
+pub fn func_num_regs(function: CUfunction) -> Result<i32> {
+    let api = CudaRuntime::driver()?;
+    let mut value: c_int = 0;
+    check_cuda(
+        unsafe { (api.cu_func_get_attribute)(&mut value, CU_FUNC_ATTRIBUTE_NUM_REGS, function) },
+        "cuFuncGetAttribute",
+    )?;
+    Ok(value)
 }
 
 pub fn set_func_max_shared_carveout(function: CUfunction) -> Result<()> {

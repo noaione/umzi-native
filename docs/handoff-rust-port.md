@@ -20,13 +20,13 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    - `build.rs`: Discovers CUDA 13 (`UMZI_CUDA_ROOT` → `python` `nvidia.cu13` → `CUDA_PATH` / `/usr/local/cuda*`) and NVRTC (`UMZI_NVRTC_ROOT` → same roots), compiles `native/kernels/*/kernels.cu` + `native/tiling/kernels.cu` via NVRTC into `$OUT_DIR/kernels/*.cubin` + `compute_86.ptx`, and emits `$OUT_DIR/embedded_kernels.rs` using `include_bytes!()`. Supports `UMZI_CUDA_ARCHES` and `UMZI_SKIP_NVRTC=1`.
    - `sys/`: Raw FFI definitions and constants for CUDA Driver (`cuda.rs`), cuBLASLt 13 (`cublaslt.rs`), cuDNN 9 legacy + Backend Graph API (`cudnn.rs`), cuFFT 12 (`cufft.rs`), and NVML (`nvml.rs`).
    - `loader.rs`: `libloading`-based dynamic loader (`CudaRuntime`, `load_cuda_libraries`) checking already-loaded modules (`GetModuleHandleW` / `dlopen(..., RTLD_NOLOAD)`) before loading explicit directories (with `cudnn_graph*` loaded first).
-   - `context.rs` & `memory.rs`: `PrimaryContext`, `ContextScope`, `CudaModule`, `CudaStream`, `CudaEvent`, `CudaGraphExec`, `launch_kernel`, `set_func_max_dynamic_shared_size`, `set_func_max_shared_carveout`, `drain_failure`, `hash_driver_version`, `hash_plan_environment`, `DeviceBuffer`, `PinnedBuffer`, `device_used_bytes`, `device_vram_info`, `require_device_memory`, `float_to_half`, async `memcpy`/`memset` helpers.
-   - `cublaslt.rs`: `CublasLtHandleGuard`, `CublasLtPreferenceGuard`, `CublasLtGemmPlan`, `check_cublas`, `cublaslt_version` (EPILOGUE_BIAS, FP16/FP32 compute, algo check & heuristics).
-   - `cudnn_graph.rs`: `CudnnHandleGuard`, `CudnnDescriptor`, `CudnnConvGraph`, `CudnnBackendPlan`, `CudnnLegacyConv`, `bind_conv_variant`, `run_cudnn_backend_plan`, `time_cudnn_backend_plan`, `finalize_cudnn_plan_json`, `restore_cudnn_plan_json`, `select_fastest_cudnn_plan`.
+   - `context.rs` & `memory.rs`: `PrimaryContext`, `ContextScope`, `CudaModule`, `CudaStream`, `CudaEvent`, `CudaGraphExec`, `launch_kernel`, `func_num_regs`, `set_func_max_dynamic_shared_size`, `set_func_max_shared_carveout`, `drain_failure`, `hash_driver_version`, `hash_plan_environment`, `DeviceBuffer`, `PinnedBuffer`, `device_used_bytes`, `device_vram_info`, `require_device_memory`, `float_to_half`, async `memcpy`/`memset` helpers.
+   - `cublaslt.rs`: `CublasLtHandleGuard`, `CublasLtPreferenceGuard`, `CublasLtGemmPlan` (`matmul_status_with_accum`), `check_cublas`, `cublaslt_version` (EPILOGUE_BIAS, FP16/FP32 compute, algo check & heuristics).
+   - `cudnn_graph.rs`: `CudnnHandleGuard`, `CudnnDescriptor`, `CudnnConvGraph`, `CudnnBackendPlan`, `CudnnLegacyConv`, `CudnnSiluPlan`, `bind_conv_variant`, `run_cudnn_backend_plan`, `time_cudnn_backend_plan`, `finalize_cudnn_plan_json`, `restore_cudnn_plan_json`, `select_fastest_cudnn_plan`.
    - `cufft.rs`: `CufftPlan` (RAII 2D R2C/C2R plans with external work area & stream binding), `cufft_version`, and `estimate_many_2d`.
    - `plan_cache.rs`: `CudaPlanCache` (`PlanShape`, `GemmChoice`, `ConvChoice`, `JsonPlanChoice` `.umplan` serialization).
 
-3. **`crates/umzi-infer`** (`InferenceSession`, `PageTiler`, `smosr`, `figsr`, `moesr`, `mosr`, `gfisrv2`, and `gaterv2` ported; `gaterv3` remaining)
+3. **`crates/umzi-infer`** (All 7 kernel runners plus `InferenceSession` and `PageTiler` ported)
    - `session.rs` & `kernel.rs`: `InferenceSession`, `SessionOptions`, `SessionInfo`, `MemoryInfo`, `CacheStatus`, `KernelSession` trait.
    - `tiler.rs`: Full port of `PageTiler` and `run_tiled` (`native/runtime/tiling.cpp`), including fixed/variable/even/fewest-even layouts, centered & linear overlap blending, ring-strip finalization, and LRU edge runner cache (`clone_shared` + package reload fallback).
    - `kernels/smosr.rs`: Full 1:1 port of `native/kernels/smosr/runner.cpp`.
@@ -35,7 +35,8 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    - `kernels/mosr.rs`: Full 1:1 port of `native/kernels/mosr/runner.cpp` (FP32/mixed/FP16, `fused_gate`, `dw_fp16`, `fold_gps`, PS/GPS/DySample upsamplers, carveout hints, FP16 compute fallback, `CudaPlanCache`, `clone_shared`).
    - `kernels/gfisrv2.rs`: Full 1:1 port of `native/kernels/gfisrv2/runner.cpp` (FP32 legacy cuDNN + cuFFT, mixed/FP16 backend graph + swizzle16 + compact expand/project + unfused fallback, `unexact_erf`, `fp32_accum`, `fp32_project_accum`, `CudaPlanCache`, `clone_shared`).
    - `kernels/gaterv2.rs`: Full 1:1 port of `native/kernels/gaterv2/runner.cpp` (mixed/FP16 with FP32 linear attention, cuBLASLt 1x1 BIAS GEMMs, legacy cuDNN NHWC 3x3 convs, `tune_plans`, `workspace_mib`, CUDA Graph, `clone_shared`).
-   - `kernels/mod.rs`: Dispatches `SMoSR`, `FiGSR`, `MoESR`, `MoSR`, `GFISRv2`, and `GateRV2`; `gaterv3` returns `InferError::Unimplemented`.
+   - `kernels/gaterv3.rs`: Full 1:1 port of `native/kernels/gaterv3/{model_file.h, silu_plan.h, runner.cpp}` (schedule/arena layout & tensor aliasing, `CudnnSiluPlan` fusion, cuBLASLt replay tuning & `fp16_qkv`, `gate_pool` fusion, legacy cuDNN NHWC 3x3 convs, CUDA Graph, `clone_shared`).
+   - `kernels/mod.rs`: Dispatches all 7 `ModelFamily` variants (`SMoSR`, `FiGSR`, `MoESR`, `MoSR`, `GFISRv2`, `GateRV2`, `GateRV3`).
 
 4. **`crates/umzi-cli`**
    - `main.rs`: `umzi_native` CLI with `read` and `run` subcommands.
@@ -75,5 +76,5 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    Then run `smosr` on `output\vram-check\models\smosr.ummodel` (via `umzi_native.exe run` or a Rust test) and compare output vs. the existing C++ `umzi_native.dll` / FP32 reference.
 
 2. **Next implementation milestones:**
-   - Port the final kernel runner: `gaterv3` (`ModelFile` schedule/arena packing, `SiluPlan`, `cuBLASLt` replay tuning, `gate_pool` fusion).
    - Expose `peek_model` / model info dataclasses in `crates/umzi-py`, then switch `pyproject.toml` to `maturin` (`abi3-py312`) while preserving `umzi_native.exporter`.
+   - Update `.github/workflows/build.yml` for the Rust + Maturin wheel/SDK build if in scope.

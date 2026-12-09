@@ -277,7 +277,7 @@ impl CublasLtGemmPlan {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn matmul_status(
+    pub fn matmul_status_with_accum(
         &self,
         blas: CublasLtHandle,
         algo: &CublasLtMatmulAlgo,
@@ -287,6 +287,7 @@ impl CublasLtGemmPlan {
         input: CUdeviceptr,
         weight: CUdeviceptr,
         bias: Option<CUdeviceptr>,
+        accumulate: bool,
         stream: CUstream,
     ) -> Result<CublasStatus> {
         let api = CudaRuntime::cublaslt()?;
@@ -313,7 +314,9 @@ impl CublasLtGemmPlan {
             (&one as *const f32).cast()
         };
         let beta: *const c_void = if self.half_compute {
-            (&half_zero as *const u16).cast()
+            if accumulate { &half_one as *const u16 } else { &half_zero as *const u16 }.cast()
+        } else if accumulate {
+            (&one as *const f32).cast()
         } else {
             (&zero as *const f32).cast()
         };
@@ -342,6 +345,33 @@ impl CublasLtGemmPlan {
                 stream,
             )
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_status(
+        &self,
+        blas: CublasLtHandle,
+        algo: &CublasLtMatmulAlgo,
+        workspace: CUdeviceptr,
+        workspace_bytes: usize,
+        out: CUdeviceptr,
+        input: CUdeviceptr,
+        weight: CUdeviceptr,
+        bias: Option<CUdeviceptr>,
+        stream: CUstream,
+    ) -> Result<CublasStatus> {
+        self.matmul_status_with_accum(
+            blas,
+            algo,
+            workspace,
+            workspace_bytes,
+            out,
+            input,
+            weight,
+            bias,
+            false,
+            stream,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

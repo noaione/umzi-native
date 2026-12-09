@@ -1,5 +1,6 @@
 pub mod figsr;
 pub mod gaterv2;
+pub mod gaterv3;
 pub mod gfisrv2;
 pub mod moesr;
 pub mod mosr;
@@ -7,7 +8,7 @@ pub mod smosr;
 
 use umzi_common::{ModelFamily, ModelPackage};
 
-use crate::error::{InferError, Result};
+use crate::error::Result;
 use crate::kernel::KernelSession;
 use crate::session::SessionOptions;
 
@@ -19,6 +20,6 @@ pub fn open_kernel(package: &ModelPackage, options: &SessionOptions) -> Result<B
         ModelFamily::MoSR => Ok(Box::new(mosr::MosrSession::open(package, options)?)),
         ModelFamily::GFISRv2 => Ok(Box::new(gfisrv2::Gfisrv2Session::open(package, options)?)),
         ModelFamily::GateRV2 => Ok(Box::new(gaterv2::Gaterv2Session::open(package, options)?)),
-        ModelFamily::GateRV3 => Err(InferError::Unimplemented("gaterv3 kernel runner")),
+        ModelFamily::GateRV3 => Ok(Box::new(gaterv3::Gaterv3Session::open(package, options)?)),
     }
 }

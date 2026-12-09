@@ -305,6 +305,26 @@ impl PinnedBuffer {
     pub const fn len(&self) -> usize {
         self.bytes
     }
+
+    pub const fn is_empty(&self) -> bool {
+        self.bytes == 0
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        if self.bytes == 0 || self.ptr.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.bytes) }
+        }
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.bytes == 0 || self.ptr.is_null() {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(self.ptr.cast::<u8>(), self.bytes) }
+        }
+    }
 }
 
 impl Drop for PinnedBuffer {

@@ -11,15 +11,15 @@ pub mod sys;
 
 pub use context::{
     ContextScope, CudaEvent, CudaGraphExec, CudaModule, CudaStream, KernelImage, PrimaryContext,
-    check_cuda, drain_failure, hash_driver_version, hash_plan_environment, launch_kernel,
-    set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
+    check_cuda, drain_failure, func_num_regs, hash_driver_version, hash_plan_environment,
+    launch_kernel, set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
 };
 pub use cublaslt::{
     CublasLtGemmPlan, CublasLtHandleGuard, CublasLtPreferenceGuard, check_cublas, cublaslt_version,
 };
 pub use cudnn_graph::{
     CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard,
-    CudnnLegacyConv, bind_conv_variant, check_cudnn, finalize_cudnn_plan_json,
+    CudnnLegacyConv, CudnnSiluPlan, bind_conv_variant, check_cudnn, finalize_cudnn_plan_json,
     restore_cudnn_plan_json, run_cudnn_backend_plan, select_fastest_cudnn_plan,
     time_cudnn_backend_plan,
 };
