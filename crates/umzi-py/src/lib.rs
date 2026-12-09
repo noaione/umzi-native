@@ -8,7 +8,11 @@ use model_info::{
     FiGSRModel, GFISRv2Model, GateRV2Model, GateRV3Model, MoESRModel, MoSRModel, ModelInfo,
     ModelSection, SMoSRModel, peek_model, to_py_path,
 };
-use numpy::{IntoPyArray, PyArray3, PyArray4, PyArrayMethods, PyUntypedArrayMethods, ndarray};
+use numpy::npyffi::PY_ARRAY_API;
+use numpy::{
+    IntoPyArray, PyArray3, PyArray4, PyArrayDescr, PyArrayDescrMethods, PyArrayMethods,
+    PyUntypedArray, PyUntypedArrayMethods, dtype, ndarray,
+};
 use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -18,6 +22,48 @@ use umzi_infer::{
     CacheStatus, InferError, InferenceSession as RustSession, Precision,
     SessionOptions as RustOptions, Shape,
 };
+
+/// Reads `output_dtype`: `True` for float32 output, `False` for uint8 or when omitted.
+fn raw_output(output_dtype: Option<Bound<'_, PyAny>>) -> PyResult<bool> {
+    let Some(dt) = output_dtype else {
+        return Ok(false);
+    };
+    let py = dt.py();
+    let requested = PyArrayDescr::new(py, &dt)?;
+    if requested.is_equiv_to(&dtype::<f32>(py)) {
+        Ok(true)
+    } else if requested.is_equiv_to(&dtype::<u8>(py)) {
+        Ok(false)
+    } else {
+        Err(PyValueError::new_err(
+            "output_dtype must be uint8 or float32",
+        ))
+    }
+}
+
+/// Turns any array-like (NumPy array, torch tensor, nested list) into an ndarray
+/// with its own dtype, as `np.asarray` does; the caller checks the dtype.
+fn as_ndarray<'py>(ob: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyUntypedArray>> {
+    if let Ok(array) = ob.cast::<PyUntypedArray>() {
+        return Ok(array.clone());
+    }
+    let py = ob.py();
+    // SAFETY: `ob` is a live object; a null dtype and zero flags ask NumPy for a
+    // plain conversion, and the returned new reference is owned by the `Bound`.
+    let converted = unsafe {
+        let ptr = PY_ARRAY_API.PyArray_FromAny(
+            py,
+            ob.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+        );
+        Bound::from_owned_ptr_or_err(py, ptr)?
+    };
+    Ok(converted.cast_into::<PyUntypedArray>()?)
+}
 
 fn to_py_err(err: InferError) -> PyErr {
     match err {
@@ -376,9 +422,7 @@ impl InferenceSession {
                 io_meta.input.name
             )));
         }
-        let sample = &input_feed[io_meta.input.name];
-        let np = py.import("numpy")?;
-        let sample = np.call_method1("ascontiguousarray", (sample,))?;
+        let sample = as_ndarray(&input_feed[io_meta.input.name])?;
 
         match io_meta.input.dtype {
             Dtype::Float32 => {
@@ -386,13 +430,15 @@ impl InferenceSession {
                     PyTypeError::new_err("input must be a 4D float32 NumPy ndarray")
                 })?;
                 let ro = arr.readonly();
-                let dims: Vec<u32> = ro.shape().iter().map(|&d| d as u32).collect();
+                let view = ro.as_array();
+                let dims: Vec<u32> = view.shape().iter().map(|&d| d as u32).collect();
                 let shape =
                     Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
                 let io = sess.describe(shape).map_err(to_py_err)?;
-                let in_slice = ro
+                let contiguous = view.as_standard_layout();
+                let in_slice = contiguous
                     .as_slice()
-                    .map_err(|_| PyValueError::new_err("input must be contiguous"))?;
+                    .ok_or_else(|| PyValueError::new_err("input must be contiguous"))?;
                 let in_bytes: &[u8] = unsafe {
                     std::slice::from_raw_parts(
                         in_slice.as_ptr().cast(),
@@ -425,13 +471,15 @@ impl InferenceSession {
                     PyTypeError::new_err("input must be a 4D float16 NumPy ndarray")
                 })?;
                 let ro = arr.readonly();
-                let dims: Vec<u32> = ro.shape().iter().map(|&d| d as u32).collect();
+                let view = ro.as_array();
+                let dims: Vec<u32> = view.shape().iter().map(|&d| d as u32).collect();
                 let shape =
                     Shape::from_dims(&dims).map_err(|e| PyValueError::new_err(e.to_string()))?;
                 let io = sess.describe(shape).map_err(to_py_err)?;
-                let in_slice = ro
+                let contiguous = view.as_standard_layout();
+                let in_slice = contiguous
                     .as_slice()
-                    .map_err(|_| PyValueError::new_err("input must be contiguous"))?;
+                    .ok_or_else(|| PyValueError::new_err("input must be contiguous"))?;
                 let in_bytes: &[u8] = unsafe {
                     std::slice::from_raw_parts(
                         in_slice.as_ptr().cast(),
@@ -515,23 +563,7 @@ impl InferenceSession {
                 ));
             }
         };
-        let np = py.import("numpy")?;
-        let raw_out = if let Some(dt) = output_dtype {
-            let dtype = np.call_method1("dtype", (dt,))?;
-            let f32_dt = np.call_method1("dtype", ("float32",))?;
-            let u8_dt = np.call_method1("dtype", ("uint8",))?;
-            if dtype.eq(&f32_dt)? {
-                true
-            } else if dtype.eq(&u8_dt)? {
-                false
-            } else {
-                return Err(PyValueError::new_err(
-                    "output_dtype must be uint8 or float32",
-                ));
-            }
-        } else {
-            false
-        };
+        let raw_out = raw_output(output_dtype)?;
 
         let arr = image
             .cast::<PyArray3<u8>>()
@@ -645,23 +677,7 @@ impl InferenceSession {
                 "overlap_method must be 'centered' or 'linear'",
             ));
         }
-        let raw = if let Some(dt) = output_dtype {
-            let np = py.import("numpy")?;
-            let dtype = np.call_method1("dtype", (dt,))?;
-            let f32_dt = np.call_method1("dtype", ("float32",))?;
-            let u8_dt = np.call_method1("dtype", ("uint8",))?;
-            if dtype.eq(&f32_dt)? {
-                true
-            } else if dtype.eq(&u8_dt)? {
-                false
-            } else {
-                return Err(PyValueError::new_err(
-                    "output_dtype must be uint8 or float32",
-                ));
-            }
-        } else {
-            false
-        };
+        let raw = raw_output(output_dtype)?;
 
         let guard = self.lock_session()?;
         let sess = open_ref(&guard)?;
