@@ -3,15 +3,15 @@ use std::ops::Range;
 
 use umzi_common::model::Dtype;
 use umzi_common::tiling::{
-    OverlapMethod, PageFormat, PlanTilesInput, TileGroup, TileLayout, TilingOptions, plan_tiles,
-    tile_origin,
+    OverlapMethod, PageFormat, PlanTilesInput, TileGroup, TileLayout, TilePlan, TilingOptions,
+    plan_tiles, tile_origin,
 };
 use umzi_common::{ModelInfo, Shape};
 use umzi_cuda::kernels::tiling_images;
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction};
 use umzi_cuda::{
     CudaError, CudaModule, CudaStream, DeviceBuffer, PinnedBuffer, PrimaryContext, launch_kernel,
-    memset_d32_async,
+    memcpy_d_to_h_async, memcpy_h_to_d_async, memset_d32_async,
 };
 
 use crate::error::{InferError, Result};
@@ -47,6 +47,28 @@ struct TileGrid {
     centered: i32,
     flush_edges: i32,
     even: i32,
+}
+
+impl TileGrid {
+    /// Points the grid at `group`'s rectangle of tiles and its tile shape.
+    fn select(&mut self, group: &TileGroup) {
+        self.row = group.row;
+        self.column = group.column;
+        self.rows = group.rows;
+        self.columns = group.columns;
+        self.batch = group.shape.dimensions[0] as i32;
+        self.tile_h = group.shape.dimensions[2] as i32;
+        self.tile_w = group.shape.dimensions[3] as i32;
+    }
+
+    /// One past the last tile index of `group`, once the grid has selected it.
+    fn group_end(&self, group: &TileGroup) -> u64 {
+        if group.tiles != 0 {
+            group.first + group.tiles
+        } else {
+            (self.columns as u64) * (self.rows as u64)
+        }
+    }
 }
 
 struct EdgeEntry {
@@ -93,12 +115,16 @@ impl PageTiler {
         })
     }
 
-    fn host_staging(&mut self, bytes: usize) -> Result<*mut u8> {
-        if bytes > self.staging.len() {
-            self.staging = PinnedBuffer::alloc(0)?;
-            self.staging = PinnedBuffer::alloc(bytes)?;
+    /// Lends out the reusable pinned page buffer, grown to at least `bytes`.
+    /// Put it back in `self.staging` once the page is done.
+    fn take_staging(&mut self, bytes: usize) -> Result<PinnedBuffer> {
+        let staging = std::mem::replace(&mut self.staging, PinnedBuffer::alloc(0)?);
+        if bytes <= staging.len() {
+            return Ok(staging);
         }
-        Ok(self.staging.as_mut_ptr().cast())
+        // Free the smaller buffer before pinning the larger one.
+        drop(staging);
+        Ok(PinnedBuffer::alloc(bytes)?)
     }
 
     fn edge_runner<F>(
@@ -266,7 +292,7 @@ fn submit_range(
     group: &TileGroup,
     grid: TileGrid,
     tiles: Range<u64>,
-    on_batch: &mut dyn FnMut(i32, &mut i32) -> Result<()>,
+    on_batch: &mut dyn FnMut(&PageLaunch, i32, &mut i32) -> Result<()>,
     committed_y: &mut i32,
 ) -> Result<()> {
     let PageLaunch {
@@ -413,7 +439,7 @@ fn submit_range(
         } else {
             -1
         };
-        on_batch(next_row, committed_y)?;
+        on_batch(launch, next_row, committed_y)?;
         first += grid.batch as u64;
     }
     Ok(())
@@ -433,7 +459,7 @@ pub fn run_tiled<F>(
     device_id: i32,
     page_buffers: PageBuffers<'_>,
     options: TilingOptions,
-    mut open_edge: Option<F>,
+    open_edge: Option<F>,
 ) -> Result<()>
 where
     F: FnMut(&dyn KernelSession) -> Result<Box<dyn KernelSession>>,
@@ -719,17 +745,6 @@ where
     let reuse_sums = raw && grid.overlap != 0;
     let host_size = source_size.max(result_size);
 
-    let mut raw_staging = if raw {
-        Some(PinnedBuffer::alloc(host_size)?)
-    } else {
-        None
-    };
-    let host_ptr: *mut u8 = if let Some(buf) = &mut raw_staging {
-        buf.as_mut_ptr().cast()
-    } else {
-        tiler.host_staging(host_size)?
-    };
-
     let mut arena_bytes = 0usize;
     let mut reserve = |bytes: usize| -> Result<usize> {
         let alignment = 256usize;
@@ -767,243 +782,304 @@ where
         }
         Err(err) => return Err(err.into()),
     };
+    let base = arena.as_ptr();
 
-    let page = arena.as_ptr() + page_offset as u64;
-    let tile_input = arena.as_ptr() + input_offset as u64;
-    let tile_output = arena.as_ptr() + output_offset as u64;
-    let mut sums = arena.as_ptr() + sums_offset as u64;
-    let mut weights = arena.as_ptr() + weights_offset as u64;
-    let mut destination = arena.as_ptr() + result_offset as u64;
+    let mut host = if raw {
+        PinnedBuffer::alloc(host_size)?
+    } else {
+        tiler.take_staging(host_size)?
+    };
+    host.as_mut_slice()[..source_size].copy_from_slice(&input[..source_size]);
 
-    unsafe {
-        std::ptr::copy_nonoverlapping(input.as_ptr(), host_ptr, source_size);
-    }
-
-    let stream = tiler.stream.raw();
-    let finish_fn = tiler.finish;
     let launch = PageLaunch {
-        stream,
+        stream: tiler.stream.raw(),
         extract_fn: tiler.extract,
         copy_fn: tiler.copy,
         blend_fn: tiler.blend,
         finish_strip_fn: tiler.finish_strip,
-        page,
-        tile_input,
-        tile_output,
-        sums,
-        weights,
-        destination,
+        page: base + page_offset as u64,
+        tile_input: base + input_offset as u64,
+        tile_output: base + output_offset as u64,
+        sums: base + sums_offset as u64,
+        weights: base + weights_offset as u64,
+        destination: base + result_offset as u64,
         out_height,
         out_width,
         check_strip: ring_strip,
     };
+    let sizes = PageSizes {
+        source: source_size,
+        result: result_size,
+        pixels: num_pixels,
+        accum_values,
+        accum_pixels,
+    };
+    let run = PageRun {
+        kernel,
+        tiler: &mut *tiler,
+        open_edge,
+        plan: &plan,
+        launch,
+        tile_out_h: core_h * (model.scale as i32),
+        output_step,
+        flush_edges,
+        committed_y: 0,
+    }
+    .run(&mut host, &mut grid, sizes, sequential);
 
-    let run = (|| -> Result<()> {
-        let driver = umzi_cuda::CudaRuntime::driver()?;
-        umzi_cuda::check_cuda(
-            unsafe { (driver.cu_memcpy_h_to_d_async)(page, host_ptr.cast(), source_size, stream) },
-            "Upload input page",
-        )?;
+    if run.is_err() {
+        // Copies may still be in flight; wait before `host` is reused or freed.
+        let _ = tiler.stream.synchronize();
+    } else {
+        output[..result_size].copy_from_slice(&host.as_slice()[..result_size]);
+    }
+    if !raw {
+        tiler.staging = host;
+    }
+    run
+}
+
+/// Host-side byte and element counts for one page.
+struct PageSizes {
+    source: usize,
+    result: usize,
+    pixels: usize,
+    accum_values: usize,
+    accum_pixels: usize,
+}
+
+/// One page in flight: the sessions that run its tiles, where their batches go,
+/// and how far the output has been normalized. The three ways of walking the
+/// tile plan below share it.
+struct PageRun<'a, F> {
+    kernel: &'a mut dyn KernelSession,
+    tiler: &'a mut PageTiler,
+    open_edge: Option<F>,
+    plan: &'a TilePlan,
+    launch: PageLaunch,
+    /// Output height of one tile's core, and the output rows between tile rows.
+    tile_out_h: i32,
+    output_step: i32,
+    flush_edges: bool,
+    committed_y: i32,
+}
+
+impl<F> PageRun<'_, F>
+where
+    F: FnMut(&dyn KernelSession) -> Result<Box<dyn KernelSession>>,
+{
+    /// Uploads the page from `host`, runs every tile, and downloads the result
+    /// into `host`, returning once the download has finished.
+    fn run(
+        mut self,
+        host: &mut PinnedBuffer,
+        grid: &mut TileGrid,
+        sizes: PageSizes,
+        sequential: bool,
+    ) -> Result<()> {
+        let PageLaunch {
+            stream,
+            page,
+            sums,
+            weights,
+            destination,
+            ..
+        } = self.launch;
+        memcpy_h_to_d_async(page, &host.as_slice()[..sizes.source], stream)
+            .map_err(|e| e.with_operation("Upload input page"))?;
         if grid.overlap != 0 {
-            memset_d32_async(sums, 0, accum_values, stream)?;
-            memset_d32_async(weights, 0, accum_pixels, stream)?;
+            memset_d32_async(sums, 0, sizes.accum_values, stream)?;
+            memset_d32_async(weights, 0, sizes.accum_pixels, stream)?;
         }
 
-        let set_group = |g: &TileGroup, grid: &mut TileGrid| {
-            grid.row = g.row;
-            grid.column = g.column;
-            grid.rows = g.rows;
-            grid.columns = g.columns;
-            grid.batch = g.shape.dimensions[0] as i32;
-            grid.tile_h = g.shape.dimensions[2] as i32;
-            grid.tile_w = g.shape.dimensions[3] as i32;
-        };
-        let group_end = |group: &TileGroup, grid: &TileGrid| {
-            if group.tiles != 0 {
-                group.first + group.tiles
-            } else {
-                (grid.columns as u64) * (grid.rows as u64)
-            }
-        };
-        // The first group runs on the base kernel; every other group shape runs
-        // on a cached edge session.
-        let mut submit = |base: bool,
-                          group: &TileGroup,
-                          grid: TileGrid,
-                          tiles: Range<u64>,
-                          on_batch: &mut dyn FnMut(i32, &mut i32) -> Result<()>,
-                          committed_y: &mut i32|
-         -> Result<()> {
-            let model: &mut dyn KernelSession = if base {
-                &mut *kernel
-            } else {
-                let oe = open_edge.as_mut().unwrap();
-                tiler.edge_runner(&*kernel, group.shape, oe)?
-            };
-            submit_range(model, &launch, group, grid, tiles, on_batch, committed_y)
-        };
-
-        let mut committed_y = 0i32;
-
-        if !ring_strip {
-            for (i, group) in plan.groups.iter().enumerate() {
-                set_group(group, &mut grid);
-                let total = group_end(group, &grid);
-                submit(
-                    i == 0,
-                    group,
-                    grid,
-                    group.first..total,
-                    &mut |_, _| Ok(()),
-                    &mut committed_y,
-                )?;
-            }
-            if grid.overlap != 0 {
-                launch_1d(
-                    finish_fn,
-                    stream,
-                    num_pixels,
-                    &mut [
-                        (&mut grid as *mut TileGrid).cast(),
-                        (&mut sums as *mut CUdeviceptr).cast(),
-                        (&mut weights as *mut CUdeviceptr).cast(),
-                        (&mut destination as *mut CUdeviceptr).cast(),
-                    ],
-                    1,
-                )?;
-            }
+        if !self.launch.check_strip {
+            self.run_whole_page(grid, sizes.pixels)?;
         } else if sequential {
-            let even_scale = if grid.even != 0 { grid.scale } else { 0 };
-            let row_start_fn = |row: i32| -> i32 {
-                tile_origin(
-                    row,
-                    plan.rows,
-                    out_height,
-                    core_h * (model.scale as i32),
-                    output_step,
-                    flush_edges,
-                    even_scale,
-                )
-            };
-            for (i, group) in plan.groups.iter().enumerate() {
-                set_group(group, &mut grid);
-                let total = group_end(group, &grid);
-                let next_group_first = plan.groups.get(i + 1).map(|g| g.first);
-                let cols = grid.columns;
-                let mut on_batch = |next_row: i32, cy: &mut i32| -> Result<()> {
-                    let ready = if next_row >= 0 {
-                        row_start_fn(next_row)
-                    } else if let Some(nf) = next_group_first {
-                        row_start_fn((nf / (cols as u64)) as i32)
-                    } else {
-                        out_height
-                    };
-                    flush_rows(&launch, grid, ready, cy)
-                };
-                submit(
-                    i == 0,
-                    group,
-                    grid,
-                    group.first..total,
-                    &mut on_batch,
-                    &mut committed_y,
-                )?;
-            }
+            self.run_sequential_strips(grid)?;
         } else {
-            let mut b_start = 0usize;
-            while b_start < plan.groups.len() {
-                let mut b_end = b_start + 1;
-                while b_end < plan.groups.len()
-                    && plan.groups[b_end].row == plan.groups[b_start].row
-                {
-                    b_end += 1;
-                }
-                let band_rows = plan.groups[b_start].rows;
-                let band_row = plan.groups[b_start].row;
-                let next_band_y = if b_end < plan.groups.len() {
-                    plan.groups[b_end].row * output_step
+            self.run_banded_strips(grid)?;
+        }
+
+        memcpy_d_to_h_async(
+            &mut host.as_mut_slice()[..sizes.result],
+            destination,
+            stream,
+        )
+        .map_err(|e| e.with_operation("Download result page"))?;
+        self.tiler.stream.synchronize()?;
+        Ok(())
+    }
+
+    /// Runs `tiles` of `group`. The first group runs on the base kernel; every
+    /// other group shape runs on a cached edge session.
+    fn submit(
+        &mut self,
+        base: bool,
+        group: &TileGroup,
+        grid: TileGrid,
+        tiles: Range<u64>,
+        on_batch: &mut dyn FnMut(&PageLaunch, i32, &mut i32) -> Result<()>,
+    ) -> Result<()> {
+        let model: &mut dyn KernelSession = if base {
+            &mut *self.kernel
+        } else {
+            let open_edge = self
+                .open_edge
+                .as_mut()
+                .expect("a tile plan with several group shapes needs an edge-session opener");
+            self.tiler
+                .edge_runner(&*self.kernel, group.shape, open_edge)?
+        };
+        submit_range(
+            model,
+            &self.launch,
+            group,
+            grid,
+            tiles,
+            on_batch,
+            &mut self.committed_y,
+        )
+    }
+
+    /// Without a ring strip: runs every group, then normalizes the whole page.
+    fn run_whole_page(&mut self, grid: &mut TileGrid, pixels: usize) -> Result<()> {
+        let plan = self.plan;
+        for (i, group) in plan.groups.iter().enumerate() {
+            grid.select(group);
+            let tiles = group.first..grid.group_end(group);
+            self.submit(i == 0, group, *grid, tiles, &mut |_, _, _| Ok(()))?;
+        }
+        if grid.overlap != 0 {
+            let PageLaunch {
+                stream,
+                mut sums,
+                mut weights,
+                mut destination,
+                ..
+            } = self.launch;
+            launch_1d(
+                self.tiler.finish,
+                stream,
+                pixels,
+                &mut [
+                    (grid as *mut TileGrid).cast(),
+                    (&mut sums as *mut CUdeviceptr).cast(),
+                    (&mut weights as *mut CUdeviceptr).cast(),
+                    (&mut destination as *mut CUdeviceptr).cast(),
+                ],
+                1,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Ring strip with one band: normalizes output rows as soon as no later
+    /// batch can blend into them.
+    fn run_sequential_strips(&mut self, grid: &mut TileGrid) -> Result<()> {
+        let plan = self.plan;
+        let out_height = self.launch.out_height;
+        let (tile_out_h, output_step, flush_edges) =
+            (self.tile_out_h, self.output_step, self.flush_edges);
+        let even_scale = if grid.even != 0 { grid.scale } else { 0 };
+        let row_start = |row: i32| -> i32 {
+            tile_origin(
+                row,
+                plan.rows,
+                out_height,
+                tile_out_h,
+                output_step,
+                flush_edges,
+                even_scale,
+            )
+        };
+        for (i, group) in plan.groups.iter().enumerate() {
+            grid.select(group);
+            let selected = *grid;
+            let next_group_first = plan.groups.get(i + 1).map(|g| g.first);
+            let mut on_batch = |launch: &PageLaunch, next_row: i32, committed_y: &mut i32| {
+                let ready = if next_row >= 0 {
+                    row_start(next_row)
+                } else if let Some(nf) = next_group_first {
+                    row_start((nf / (selected.columns as u64)) as i32)
                 } else {
                     out_height
                 };
-                if b_end - b_start == 1 {
-                    let group = &plan.groups[b_start];
-                    set_group(group, &mut grid);
-                    let total = group_end(group, &grid);
-                    let mut on_batch = |next_row: i32, cy: &mut i32| -> Result<()> {
-                        let target_y = if next_row >= 0 {
-                            (band_row + next_row) * output_step
-                        } else {
-                            next_band_y
-                        };
-                        flush_rows(&launch, grid, target_y, cy)
-                    };
-                    submit(
-                        b_start == 0,
-                        group,
-                        grid,
-                        group.first..total,
-                        &mut on_batch,
-                        &mut committed_y,
-                    )?;
-                } else {
-                    let mut chunk_rows = 1i32;
-                    for g in &plan.groups[b_start..b_end] {
-                        let g_batch = g.shape.dimensions[0] as i32;
-                        let g_rows = (g_batch + g.columns - 1) / g.columns;
-                        chunk_rows = chunk_rows.max(g_rows);
-                    }
-                    let b0 = plan.groups[b_start].shape.dimensions[0] as i32;
-                    let c0 = plan.groups[b_start].columns;
-                    let cycle = b0 / gcd(b0, c0);
-                    if cycle <= 4 {
-                        chunk_rows = chunk_rows.max(cycle);
-                    }
-                    let mut r = 0i32;
-                    while r < band_rows {
-                        let r_end = band_rows.min(r + chunk_rows);
-                        for (gi, group) in (b_start..b_end).zip(&plan.groups[b_start..b_end]) {
-                            set_group(group, &mut grid);
-                            let begin_idx = (r as u64) * (grid.columns as u64);
-                            let end_idx = (r_end as u64) * (grid.columns as u64);
-                            submit(
-                                gi == 0,
-                                group,
-                                grid,
-                                begin_idx..end_idx,
-                                &mut |_, _| Ok(()),
-                                &mut committed_y,
-                            )?;
-                        }
-                        let ready_y = if r_end < band_rows {
-                            (band_row + r_end) * output_step
-                        } else {
-                            next_band_y
-                        };
-                        flush_rows(&launch, grid, ready_y, &mut committed_y)?;
-                        r += chunk_rows;
-                    }
-                }
-                b_start = b_end;
-            }
+                flush_rows(launch, selected, ready, committed_y)
+            };
+            let tiles = group.first..selected.group_end(group);
+            self.submit(i == 0, group, selected, tiles, &mut on_batch)?;
         }
-
-        umzi_cuda::check_cuda(
-            unsafe {
-                (driver.cu_memcpy_d_to_h_async)(host_ptr.cast(), destination, result_size, stream)
-            },
-            "Download result page",
-        )?;
-        tiler.stream.synchronize()?;
         Ok(())
-    })();
-
-    if run.is_err() {
-        let _ = tiler.stream.synchronize();
-        return run;
     }
 
-    unsafe {
-        std::ptr::copy_nonoverlapping(host_ptr, output.as_mut_ptr(), result_size);
+    /// Ring strip with several bands of group shapes: runs each band chunk by
+    /// chunk and normalizes rows as each chunk finishes.
+    fn run_banded_strips(&mut self, grid: &mut TileGrid) -> Result<()> {
+        let plan = self.plan;
+        let out_height = self.launch.out_height;
+        let output_step = self.output_step;
+        let mut b_start = 0usize;
+        while b_start < plan.groups.len() {
+            let mut b_end = b_start + 1;
+            while b_end < plan.groups.len() && plan.groups[b_end].row == plan.groups[b_start].row {
+                b_end += 1;
+            }
+            let band_rows = plan.groups[b_start].rows;
+            let band_row = plan.groups[b_start].row;
+            let next_band_y = if b_end < plan.groups.len() {
+                plan.groups[b_end].row * output_step
+            } else {
+                out_height
+            };
+            if b_end - b_start == 1 {
+                let group = &plan.groups[b_start];
+                grid.select(group);
+                let selected = *grid;
+                let mut on_batch = |launch: &PageLaunch, next_row: i32, committed_y: &mut i32| {
+                    let target_y = if next_row >= 0 {
+                        (band_row + next_row) * output_step
+                    } else {
+                        next_band_y
+                    };
+                    flush_rows(launch, selected, target_y, committed_y)
+                };
+                let tiles = group.first..selected.group_end(group);
+                self.submit(b_start == 0, group, selected, tiles, &mut on_batch)?;
+            } else {
+                let mut chunk_rows = 1i32;
+                for g in &plan.groups[b_start..b_end] {
+                    let g_batch = g.shape.dimensions[0] as i32;
+                    let g_rows = (g_batch + g.columns - 1) / g.columns;
+                    chunk_rows = chunk_rows.max(g_rows);
+                }
+                let b0 = plan.groups[b_start].shape.dimensions[0] as i32;
+                let c0 = plan.groups[b_start].columns;
+                let cycle = b0 / gcd(b0, c0);
+                if cycle <= 4 {
+                    chunk_rows = chunk_rows.max(cycle);
+                }
+                let mut r = 0i32;
+                while r < band_rows {
+                    let r_end = band_rows.min(r + chunk_rows);
+                    for (gi, group) in (b_start..b_end).zip(&plan.groups[b_start..b_end]) {
+                        grid.select(group);
+                        let begin_idx = (r as u64) * (grid.columns as u64);
+                        let end_idx = (r_end as u64) * (grid.columns as u64);
+                        self.submit(gi == 0, group, *grid, begin_idx..end_idx, &mut |_, _, _| {
+                            Ok(())
+                        })?;
+                    }
+                    let ready_y = if r_end < band_rows {
+                        (band_row + r_end) * output_step
+                    } else {
+                        next_band_y
+                    };
+                    flush_rows(&self.launch, *grid, ready_y, &mut self.committed_y)?;
+                    r += chunk_rows;
+                }
+            }
+            b_start = b_end;
+        }
+        Ok(())
     }
-    Ok(())
 }

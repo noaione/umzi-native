@@ -33,3 +33,18 @@ pub enum CudaError {
     #[error("{0}")]
     Unsupported(String),
 }
+
+impl CudaError {
+    /// Replaces the failed operation's name, for callers whose step name says more.
+    pub fn with_operation(mut self, name: &'static str) -> Self {
+        match &mut self {
+            Self::OutOfMemory { operation }
+            | Self::Driver { operation, .. }
+            | Self::CublasLt { operation, .. }
+            | Self::Cudnn { operation, .. }
+            | Self::Cufft { operation, .. } => *operation = name,
+            Self::Load(_) | Self::Unsupported(_) => {}
+        }
+        self
+    }
+}
