@@ -9,3 +9,5 @@ pub mod gaterv3;
 pub mod smosr;
 #[allow(clippy::all, dead_code, unused_variables, unused_mut)]
 pub mod mosr;
+#[allow(clippy::all, dead_code, non_snake_case, unused_variables, unused_mut)]
+pub mod figsr;

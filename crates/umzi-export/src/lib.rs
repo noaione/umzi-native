@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use umzi_common::inspect::{PackageModelInfo, inspect_model};
 
 pub mod checkpoint;
+mod figsr;
 mod gaterv3;
 mod generated;
 mod mosr;
@@ -39,10 +40,13 @@ type Exporter = fn(&checkpoint::State) -> Result<Model>;
 
 /// Native families: the Resselt architecture name, the top-level checkpoint
 /// module that identifies the family, and its exporter.
-const FAMILIES: [(&str, &str, Exporter); 3] = [
+const FAMILIES: [(&str, &str, Exporter); 5] = [
     ("gaterv3", "gater_encode", gaterv3::export),
     ("smosr", "blocks_1", smosr::export),
     ("mosr", "gblocks", mosr::export),
+const FAMILIES: [(&str, &str, Exporter); 5] = [
+    ("gaterv3", "gater_encode", gaterv3::export),
+    ("figsr", "gfisr_body_half", figsr::export),
 ];
 
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {

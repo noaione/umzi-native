@@ -164,6 +164,14 @@ LOWERED = {
     },
     "smosr": {"ConvNXC", "DOConv2d", "SMB"},
     "mosr": {"DySample", "GatedCNNBlock", "GPS", "LayerNorm"},
+    "figsr": {
+        "CustomIrfft2Wrap",
+        "CustomRfft2Wrap",
+        "FourierUnit",
+        "GatedCNNBlock",
+        "InceptionConv2d",
+        "RMSNorm",
+    },
 }
 # torch.nn leaf modules with a hand-written Rust counterpart in `nn.rs`.
 BUILTINS = {
@@ -646,6 +654,7 @@ class Generator:
             "use crate::{Result, unsupported};",
             "",
         ]
+        header = len(out)
         for name in self.order:
             info = self.types[name]
             if info["kind"] == "struct":
@@ -692,6 +701,9 @@ class Generator:
         code = "\n".join(out)
         # Only families with a uniform nn.Sequential use `Seq`.
         return code if "Seq<" in code else code.replace(" Seq,", "", 1)
+        if "unsupported(" not in "\n".join(out[header:]):
+            code = code.replace("use crate::{Result, unsupported};", "use crate::Result;", 1)
+        return code
 
 
 def generate(family: str) -> None:
