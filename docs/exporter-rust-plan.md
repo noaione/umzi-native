@@ -22,9 +22,27 @@ family is ported and checked on its own.
 | GateRV3 | `1x_umzi_digital_decompress_gaterv3_1.pth`, `1x_umzi_idc_gaterv3.safetensors` |
 | Must be rejected | The six `*_DAT2_*` / `*_FDAT_*` IllustrationJaNai checkpoints |
 
-The check script exports every checkpoint with both exporters and compares the
-files byte for byte. For rejected checkpoints it checks that both exporters
-fail. It runs after each family is ported.
+`scripts/export_parity.py` exports every checkpoint with both exporters and
+compares the files byte for byte. For rejected checkpoints it checks that both
+exporters fail. Run it after each family is ported (build the CLI with
+`cargo build --release -p umzi-cli` first).
+
+## Status
+
+| Family | State |
+|---|---|
+| GateRV3 | Ported. Both checkpoints are byte-identical; the six DAT2/FDAT checkpoints are rejected by both. |
+| Others | Not ported. Rust reports them as unsupported. |
+
+**Derived weights in float64:** the Python exporter computes some weights:
+- the fused Conv3XC `eval_conv`;
+- the composed GateRV3 QKV projection.
+
+In FP32 these depended on torch/MKL summation order, which Rust can't
+reproduce: 10,700 FP16 values in the decompress model and 103 in IDC differed
+by 1 ulp. Both exporters now compute derived weights in float64 and round
+through float32 to FP16, which makes the output independent of the CPU.
+Packages exported before this change differ in those values by 1 ulp.
 
 ## Why
 
@@ -59,25 +77,42 @@ a missed permute, or FP16 vs FP32 at the same size would still pass.
 3. **Bindings:** `umzi_native_rs` exposes `export_model` with the same signature,
    and `python -m umzi_native export` calls it. Exporting no longer needs torch or
    Resselt.
-4. **`torch.fx` as the codegen base (dev only):**
-   - A script traces each reference checkpoint's Resselt model with `torch.fx`.
-   - It writes a canonical snapshot: the operations in order, each layer's
-     settings (type, kernel size, padding, groups, eps, slopes), and the
-     parameter names and shapes. The snapshot is committed as a fixture.
-   - A generator turns the snapshot into Rust code: the family's slot list,
-     topology checks, and the state-dict mapping for the candle loader.
-   - The generated code is a starting point. We adjust it by hand, for example
-     turning a traced constant into a config value for MoSR, GateRV2 and GateRV3,
-     whose layouts vary. Then we commit it.
-   - Tests check the Rust layout against the snapshot. A Resselt change shows up
-     as a snapshot diff, and the generator can be rerun to see what moved.
+4. **Model code generated from `torch.fx` (`scripts/export_codegen.py`, dev only):**
+   - `snapshot` loads a reference checkpoint through Resselt. It finds the
+     architecture's `nn.Module` subclasses with `inspect` and traces every
+     instance with `torch.fx`, keeping child modules as leaves. Each instance's
+     class, settings, parameters, children and graph go into
+     `crates/umzi-export/snapshots/<family>-<name>.json`.
+   - `generate` merges a family's snapshots into
+     `crates/umzi-export/src/generated/<family>.rs`:
+     - **Structs and enums:** one struct per class. A class becomes an enum
+       when its instances differ in children, parameters or traced dataflow
+       (for example GateRV3's encoder and decoder `Block`s).
+     - **Containers:** each `nn.Sequential` becomes `Seq<T>`, or a typed tuple
+       struct when its children differ. Each `nn.ModuleList` becomes `Vec<T>`.
+     - **Settings:** a setting that is constant for a field is kept. One that
+       varies, such as `groups`, is left out, and the lowering derives it from
+       tensor shapes.
+     - **Loaders:** they rebuild the model from a state dictionary and require
+       the checkpoint's tensors to match exactly.
+     - **Forwards:** every class the family doesn't lower by hand gets its
+       traced forward as generated Rust.
+   - Hand-written per family (`src/<family>.rs`): lowering for the classes the
+     CUDA kernels fuse (`LOWERED` in the script), for torch.nn leaves and for
+     the Python functions the graphs call. It works on the typed structs, with
+     no string paths. It also holds the topology checks for what the kernel
+     supports.
+   - Generated files aren't edited. Regenerating from unchanged snapshots
+     gives identical output, so a Resselt change shows up as a snapshot and
+     code diff.
+   - Top-level loops over `ModuleList`s are unrolled in the trace. Each traced
+     depth is its own variant, so a depth not traced is rejected.
 5. **Optional, later:** candle forward passes as an FP32 CPU reference for testing
    the CUDA kernels without PyTorch.
 
 ## Order
 
-SMoSR, MoESR, FiGSR, GFISRv2, MoSR, GateRV2, GateRV3. These go from the simplest
-layout to the configurable ones, and GateRV3 goes last because of its schedule.
+GateRV3 first (done), then SMoSR, MoESR, FiGSR, GFISRv2, MoSR, GateRV2.
 
 For each family:
 1. Add its layout.
@@ -94,8 +129,9 @@ it is removed together with the `exporter` extra's torch and Resselt dependencie
 
 - **FP16 rounding:** torch's `.half()` and the `half` crate should both round to
   nearest-even. The byte-identical check is the proof.
-- **Pickle coverage:** checkpoints with wrapper keys (`params_ema`, `state_dict`)
-  or unusual pickles may not load with candle's reader.
+- **Pickle coverage:** the MoSR `.pth` files wrap their weights in
+  `{'params': OrderedDict}`. candle's pickle reader only accepts a plain `dict`
+  under a key, so it finds no tensors. This needs fixing before the MoSR port.
 - **Detection parity:** the Rust code must accept and reject exactly the
   configurations Resselt plus the Python packers do. The rejected checkpoints
   and the configurable families cover this.
