@@ -4,13 +4,23 @@ use std::ptr;
 use crate::context::{ContextScope, check_cuda};
 use crate::error::{CudaError, Result};
 use crate::loader::CudaRuntime;
-use crate::sys::cuda::{CUcontext, CUdevice, CUdeviceptr, CUuuid, CUDA_SUCCESS};
+use crate::sys::cuda::{CUcontext, CUdevice, CUdeviceptr, CUstream, CUuuid, CUDA_SUCCESS};
 use crate::sys::nvml::NvmlMemory;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VramInfo {
     pub free_bytes: usize,
     pub total_bytes: usize,
+}
+
+pub fn device_used_bytes() -> Result<u64> {
+    let api = CudaRuntime::driver()?;
+    let (mut available, mut total) = (0usize, 0usize);
+    check_cuda(
+        unsafe { (api.cu_mem_get_info)(&mut available, &mut total) },
+        "cuMemGetInfo",
+    )?;
+    Ok((total.saturating_sub(available)) as u64)
 }
 
 pub fn device_vram_info(device: CUdevice) -> Result<VramInfo> {
@@ -31,7 +41,9 @@ pub fn device_vram_info(device: CUdevice) -> Result<VramInfo> {
             .ok();
             if let Some(uuid_c) = text {
                 let mut handle: *mut c_void = ptr::null_mut();
-                if unsafe { (nvml.handle_by_uuid)(uuid_c.as_ptr(), &mut handle) } == 0 && !handle.is_null() {
+                if unsafe { (nvml.handle_by_uuid)(uuid_c.as_ptr(), &mut handle) } == 0
+                    && !handle.is_null()
+                {
                     let mut mem = NvmlMemory::default();
                     if unsafe { (nvml.memory_info)(handle, &mut mem) } == 0 {
                         free_bytes = free_bytes.min(mem.free as usize);
@@ -64,14 +76,20 @@ pub struct DeviceBuffer {
     bytes: usize,
 }
 
+unsafe impl Send for DeviceBuffer {}
+
 impl DeviceBuffer {
+    pub const fn empty(context: CUcontext) -> Self {
+        Self {
+            context,
+            ptr: 0,
+            bytes: 0,
+        }
+    }
+
     pub fn alloc(context: CUcontext, device: CUdevice, bytes: usize, what: &'static str) -> Result<Self> {
         if bytes == 0 {
-            return Ok(Self {
-                context,
-                ptr: 0,
-                bytes: 0,
-            });
+            return Ok(Self::empty(context));
         }
         let _scope = ContextScope::push(context)?;
         require_device_memory(bytes, what, device)?;
@@ -83,6 +101,102 @@ impl DeviceBuffer {
             ptr,
             bytes,
         })
+    }
+
+    pub fn alloc_unchecked(context: CUcontext, bytes: usize, what: &'static str) -> Result<Self> {
+        if bytes == 0 {
+            return Ok(Self::empty(context));
+        }
+        let _scope = ContextScope::push(context)?;
+        let api = CudaRuntime::driver()?;
+        let mut ptr: CUdeviceptr = 0;
+        check_cuda(unsafe { (api.cu_mem_alloc)(&mut ptr, bytes) }, what)?;
+        Ok(Self {
+            context,
+            ptr,
+            bytes,
+        })
+    }
+
+    pub fn upload(&self, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe { (api.cu_memcpy_h_to_d)(self.ptr, data.as_ptr().cast(), data.len()) },
+            "cuMemcpyHtoD",
+        )
+    }
+
+    pub fn upload_at(&self, offset: usize, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe {
+                (api.cu_memcpy_h_to_d)(self.ptr + offset as u64, data.as_ptr().cast(), data.len())
+            },
+            "cuMemcpyHtoD",
+        )
+    }
+
+    pub fn upload_async(&self, data: &[u8], stream: CUstream) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe {
+                (api.cu_memcpy_h_to_d_async)(self.ptr, data.as_ptr().cast(), data.len(), stream)
+            },
+            "cuMemcpyHtoDAsync",
+        )
+    }
+
+    pub fn download_async(&self, dst: &mut [u8], stream: CUstream) -> Result<()> {
+        if dst.is_empty() {
+            return Ok(());
+        }
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe {
+                (api.cu_memcpy_d_to_h_async)(dst.as_mut_ptr().cast(), self.ptr, dst.len(), stream)
+            },
+            "cuMemcpyDtoHAsync",
+        )
+    }
+
+    pub fn ensure_scratch(&mut self, stream: CUstream, required: usize) -> Result<bool> {
+        if required <= self.bytes {
+            return Ok(true);
+        }
+        let api = CudaRuntime::driver()?;
+        let mut owner: CUcontext = ptr::null_mut();
+        check_cuda(unsafe { (api.cu_stream_get_ctx)(stream, &mut owner) }, "cuStreamGetCtx")?;
+        let _scope = ContextScope::push(owner)?;
+        check_cuda(unsafe { (api.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+        if self.ptr != 0 {
+            check_cuda(unsafe { (api.cu_mem_free)(self.ptr) }, "cuMemFree")?;
+            self.ptr = 0;
+            self.bytes = 0;
+        }
+        let mut dev = 0;
+        check_cuda(unsafe { (api.cu_ctx_get_device)(&mut dev) }, "cuCtxGetDevice")?;
+        if required > device_vram_info(dev)?.free_bytes {
+            return Ok(false);
+        }
+        let mut ptr: CUdeviceptr = 0;
+        let status = unsafe { (api.cu_mem_alloc)(&mut ptr, required) };
+        if status == crate::sys::cuda::CUDA_ERROR_OUT_OF_MEMORY {
+            return Ok(false);
+        }
+        check_cuda(status, "cuMemAlloc")?;
+        self.context = owner;
+        self.ptr = ptr;
+        self.bytes = required;
+        Ok(true)
     }
 
     pub const fn as_ptr(&self) -> CUdeviceptr {
@@ -111,11 +225,57 @@ impl Drop for DeviceBuffer {
     }
 }
 
+pub fn memcpy_d_to_d_async(dst: CUdeviceptr, src: CUdeviceptr, bytes: usize, stream: CUstream) -> Result<()> {
+    if bytes == 0 {
+        return Ok(());
+    }
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe { (api.cu_memcpy_d_to_d_async)(dst, src, bytes, stream) },
+        "cuMemcpyDtoDAsync",
+    )
+}
+
+pub fn memset_d8_async(dst: CUdeviceptr, value: u8, count: usize, stream: CUstream) -> Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe { (api.cu_memset_d8_async)(dst, value, count, stream) },
+        "cuMemsetD8Async",
+    )
+}
+
+pub fn memset_d16_async(dst: CUdeviceptr, value: u16, count: usize, stream: CUstream) -> Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe { (api.cu_memset_d16_async)(dst, value, count, stream) },
+        "cuMemsetD16Async",
+    )
+}
+
+pub fn memset_d32_async(dst: CUdeviceptr, value: u32, count: usize, stream: CUstream) -> Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe { (api.cu_memset_d32_async)(dst, value, count, stream) },
+        "cuMemsetD32Async",
+    )
+}
+
 /// RAII pinned host memory buffer allocated via `cuMemAllocHost`.
 pub struct PinnedBuffer {
     ptr: *mut c_void,
     bytes: usize,
 }
+
+unsafe impl Send for PinnedBuffer {}
 
 impl PinnedBuffer {
     pub fn alloc(bytes: usize) -> Result<Self> {

@@ -1,5 +1,9 @@
-use std::ffi::CStr;
+use std::ffi::{CStr, CString, c_void};
 use std::ptr;
+
+use sha2::{Digest as Sha2Digest, Sha256};
+use umzi_common::Digest;
+use umzi_common::plan_cache::PLAN_FORMAT_VERSION;
 
 use crate::error::{CudaError, Result};
 use crate::loader::CudaRuntime;
@@ -35,6 +39,18 @@ pub fn check_cuda(status: CUresult, operation: &'static str) -> Result<()> {
         code: status,
         detail,
     })
+}
+
+pub fn drain_failure(stream: CUstream) -> Option<String> {
+    let api = CudaRuntime::driver().ok()?;
+    let status = unsafe { (api.cu_stream_synchronize)(stream) };
+    if status == CUDA_SUCCESS {
+        None
+    } else {
+        Some(format!(
+            "Stream synchronize failed after an earlier error (CUDA status {status}); the batch may still be in flight"
+        ))
+    }
 }
 
 /// Pushes a CUDA context on construction if not already current, and pops it on drop.
@@ -123,7 +139,8 @@ impl PrimaryContext {
         &self,
         cubins: &[KernelImage],
         ptx: &'static KernelImage,
-    ) -> Result<(CUmodule, &'static KernelImage)> {
+    ) -> Result<(CudaModule, &'static KernelImage)> {
+        let _scope = self.scope()?;
         let api = CudaRuntime::driver()?;
         let (major, minor) = self.compute_capability()?;
         let capability = 10 * major + minor;
@@ -141,8 +158,6 @@ impl PrimaryContext {
                 && cubin.capability <= capability
                 && selected.is_none_or(|prev| cubin.capability > prev.capability)
             {
-                // SAFETY: `cubins` entries come from static tables generated in build.rs;
-                // callers pass `'static` slices.
                 let static_cubin: &'static KernelImage = unsafe { &*(cubin as *const KernelImage) };
                 selected = Some(static_cubin);
             }
@@ -163,7 +178,13 @@ impl PrimaryContext {
             )?;
         }
         check_cuda(status, "Load Umzi CUDA kernels")?;
-        Ok((module, image))
+        Ok((
+            CudaModule {
+                context: self.context,
+                module,
+            },
+            image,
+        ))
     }
 }
 
@@ -175,4 +196,368 @@ impl Drop for PrimaryContext {
             }
         }
     }
+}
+
+pub struct CudaModule {
+    context: CUcontext,
+    module: CUmodule,
+}
+
+unsafe impl Send for CudaModule {}
+unsafe impl Sync for CudaModule {}
+
+impl CudaModule {
+    pub fn function(&self, name: &str) -> Result<CUfunction> {
+        let api = CudaRuntime::driver()?;
+        let cname = CString::new(name)
+            .map_err(|_| CudaError::Unsupported(format!("Invalid kernel name: {name}")))?;
+        let mut func: CUfunction = ptr::null_mut();
+        check_cuda(
+            unsafe { (api.cu_module_get_function)(&mut func, self.module, cname.as_ptr()) },
+            "cuModuleGetFunction",
+        )?;
+        Ok(func)
+    }
+}
+
+impl Drop for CudaModule {
+    fn drop(&mut self) {
+        if !self.module.is_null() {
+            if let Ok(api) = CudaRuntime::driver() {
+                let _scope = ContextScope::push(self.context);
+                unsafe {
+                    (api.cu_module_unload)(self.module);
+                }
+            }
+        }
+    }
+}
+
+pub struct CudaStream {
+    context: CUcontext,
+    stream: CUstream,
+}
+
+unsafe impl Send for CudaStream {}
+
+impl CudaStream {
+    pub fn new_non_blocking(context: CUcontext) -> Result<Self> {
+        let _scope = ContextScope::push(context)?;
+        let api = CudaRuntime::driver()?;
+        let mut stream: CUstream = ptr::null_mut();
+        check_cuda(
+            unsafe { (api.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) },
+            "cuStreamCreate",
+        )?;
+        Ok(Self { context, stream })
+    }
+
+    pub const fn raw(&self) -> CUstream {
+        self.stream
+    }
+
+    pub fn synchronize(&self) -> Result<()> {
+        let api = CudaRuntime::driver()?;
+        check_cuda(unsafe { (api.cu_stream_synchronize)(self.stream) }, "cuStreamSynchronize")
+    }
+
+    pub fn wait_event(&self, event: &CudaEvent) -> Result<()> {
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe { (api.cu_stream_wait_event)(self.stream, event.raw(), CU_EVENT_WAIT_DEFAULT) },
+            "cuStreamWaitEvent",
+        )
+    }
+}
+
+impl Drop for CudaStream {
+    fn drop(&mut self) {
+        if !self.stream.is_null() {
+            if let Ok(api) = CudaRuntime::driver() {
+                let _scope = ContextScope::push(self.context);
+                unsafe {
+                    (api.cu_stream_destroy)(self.stream);
+                }
+            }
+        }
+    }
+}
+
+pub struct CudaEvent {
+    context: CUcontext,
+    event: CUevent,
+}
+
+unsafe impl Send for CudaEvent {}
+
+impl CudaEvent {
+    pub fn new(context: CUcontext, disable_timing: bool) -> Result<Self> {
+        let _scope = ContextScope::push(context)?;
+        let api = CudaRuntime::driver()?;
+        let mut event: CUevent = ptr::null_mut();
+        let flags = if disable_timing {
+            CU_EVENT_DISABLE_TIMING
+        } else {
+            CU_EVENT_DEFAULT
+        };
+        check_cuda(unsafe { (api.cu_event_create)(&mut event, flags) }, "cuEventCreate")?;
+        Ok(Self { context, event })
+    }
+
+    pub const fn raw(&self) -> CUevent {
+        self.event
+    }
+
+    pub fn record(&self, stream: CUstream) -> Result<()> {
+        let api = CudaRuntime::driver()?;
+        check_cuda(unsafe { (api.cu_event_record)(self.event, stream) }, "cuEventRecord")
+    }
+
+    pub fn synchronize(&self) -> Result<()> {
+        let api = CudaRuntime::driver()?;
+        check_cuda(unsafe { (api.cu_event_synchronize)(self.event) }, "cuEventSynchronize")
+    }
+
+    pub fn elapsed_ms_since(&self, start: &CudaEvent) -> Result<f32> {
+        let api = CudaRuntime::driver()?;
+        let mut elapsed = 0.0f32;
+        check_cuda(
+            unsafe { (api.cu_event_elapsed_time)(&mut elapsed, start.event, self.event) },
+            "cuEventElapsedTime",
+        )?;
+        Ok(elapsed)
+    }
+}
+
+impl Drop for CudaEvent {
+    fn drop(&mut self) {
+        if !self.event.is_null() {
+            if let Ok(api) = CudaRuntime::driver() {
+                let _scope = ContextScope::push(self.context);
+                unsafe {
+                    (api.cu_event_destroy)(self.event);
+                }
+            }
+        }
+    }
+}
+
+pub struct CudaGraphExec {
+    context: CUcontext,
+    executable: CUgraphExec,
+}
+
+unsafe impl Send for CudaGraphExec {}
+
+impl CudaGraphExec {
+    pub fn capture<F>(context: CUcontext, stream: CUstream, forward: F) -> Result<Self>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        let _scope = ContextScope::push(context)?;
+        let api = CudaRuntime::driver()?;
+        check_cuda(
+            unsafe { (api.cu_stream_begin_capture)(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL) },
+            "cuStreamBeginCapture",
+        )?;
+        if let Err(err) = forward() {
+            let mut graph: CUgraph = ptr::null_mut();
+            unsafe {
+                (api.cu_stream_end_capture)(stream, &mut graph);
+                if !graph.is_null() {
+                    (api.cu_graph_destroy)(graph);
+                }
+            }
+            return Err(err);
+        }
+        let mut graph: CUgraph = ptr::null_mut();
+        check_cuda(unsafe { (api.cu_stream_end_capture)(stream, &mut graph) }, "cuStreamEndCapture")?;
+
+        let mut executable: CUgraphExec = ptr::null_mut();
+        let build = (|| -> Result<()> {
+            check_cuda(
+                unsafe { (api.cu_graph_instantiate)(&mut executable, graph, 0) },
+                "cuGraphInstantiate",
+            )?;
+            check_cuda(unsafe { (api.cu_graph_upload)(executable, stream) }, "cuGraphUpload")?;
+            check_cuda(unsafe { (api.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+            Ok(())
+        })();
+
+        unsafe {
+            if build.is_err() && !executable.is_null() {
+                (api.cu_graph_exec_destroy)(executable);
+            }
+            if !graph.is_null() {
+                let _ = (api.cu_graph_destroy)(graph);
+            }
+        }
+        build?;
+        Ok(Self {
+            context,
+            executable,
+        })
+    }
+
+    pub fn launch(&self, stream: CUstream) -> Result<()> {
+        let api = CudaRuntime::driver()?;
+        check_cuda(unsafe { (api.cu_graph_launch)(self.executable, stream) }, "cuGraphLaunch")
+    }
+}
+
+impl Drop for CudaGraphExec {
+    fn drop(&mut self) {
+        if !self.executable.is_null() {
+            if let Ok(api) = CudaRuntime::driver() {
+                let _scope = ContextScope::push(self.context);
+                unsafe {
+                    (api.cu_graph_exec_destroy)(self.executable);
+                }
+            }
+        }
+    }
+}
+
+pub fn launch_kernel(
+    function: CUfunction,
+    stream: CUstream,
+    grid: (u32, u32, u32),
+    block: (u32, u32, u32),
+    shared_mem_bytes: u32,
+    params: &mut [*mut c_void],
+) -> Result<()> {
+    let api = CudaRuntime::driver()?;
+    check_cuda(
+        unsafe {
+            (api.cu_launch_kernel)(
+                function,
+                grid.0,
+                grid.1,
+                grid.2,
+                block.0,
+                block.1,
+                block.2,
+                shared_mem_bytes,
+                stream,
+                params.as_mut_ptr(),
+                ptr::null_mut(),
+            )
+        },
+        "cuLaunchKernel",
+    )
+}
+
+#[cfg(windows)]
+#[link(name = "version")]
+unsafe extern "system" {
+    fn GetFileVersionInfoSizeW(filename: *const u16, handle: *mut u32) -> u32;
+    fn GetFileVersionInfoW(filename: *const u16, handle: u32, len: u32, data: *mut c_void) -> i32;
+    fn VerQueryValueW(
+        block: *const c_void,
+        sub_block: *const u16,
+        buffer: *mut *mut c_void,
+        len: *mut u32,
+    ) -> i32;
+}
+
+pub fn hash_driver_version(hasher: &mut Sha256) -> Result<()> {
+    let api = CudaRuntime::driver()?;
+    let mut driver_api = 0i32;
+    check_cuda(
+        unsafe { (api.cu_driver_get_version)(&mut driver_api) },
+        "Could not query the CUDA driver version",
+    )?;
+    hasher.update(driver_api.to_le_bytes());
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+        let name: Vec<u16> = "nvcuda.dll\0".encode_utf16().collect();
+        let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+        if module.is_null() {
+            return Err(CudaError::Load("Could not identify the loaded CUDA driver".into()));
+        }
+        let mut path = vec![0u16; 32768];
+        let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
+        if len == 0 || (len as usize) >= path.len() {
+            return Err(CudaError::Load("Could not identify the loaded CUDA driver".into()));
+        }
+        let mut unused = 0u32;
+        let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &mut unused) };
+        if size == 0 {
+            return Err(CudaError::Load("Could not read the CUDA driver file version".into()));
+        }
+        let mut buf = vec![0u8; size as usize];
+        if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, buf.as_mut_ptr().cast()) } == 0 {
+            return Err(CudaError::Load("Could not read the CUDA driver file version".into()));
+        }
+        let root: Vec<u16> = "\\\0".encode_utf16().collect();
+        let mut value: *mut c_void = ptr::null_mut();
+        let mut bytes = 0u32;
+        if unsafe { VerQueryValueW(buf.as_ptr().cast(), root.as_ptr(), &mut value, &mut bytes) } == 0
+            || (bytes as usize) < 16
+        {
+            return Err(CudaError::Load("Could not read the CUDA driver file version".into()));
+        }
+        // VS_FIXEDFILEINFO: dwFileVersionMS at offset 8, dwFileVersionLS at offset 12.
+        let fixed = unsafe { std::slice::from_raw_parts(value as *const u32, 4) };
+        hasher.update(fixed[2].to_le_bytes());
+        hasher.update(fixed[3].to_le_bytes());
+    }
+
+    #[cfg(not(windows))]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::time::UNIX_EPOCH;
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        let fn_ptr = api.cu_driver_get_version as *const c_void;
+        if unsafe { libc::dladdr(fn_ptr, &mut info) } == 0 || info.dli_fname.is_null() {
+            return Err(CudaError::Load("Could not identify the loaded CUDA driver".into()));
+        }
+        let cstr = unsafe { CStr::from_ptr(info.dli_fname) };
+        let path = std::fs::canonicalize(OsStr::from_bytes(cstr.to_bytes()))
+            .map_err(|e| CudaError::Load(format!("Could not canonicalize driver path: {e}")))?;
+        hasher.update(path.as_os_str().as_bytes());
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| CudaError::Load(format!("Could not stat driver path: {e}")))?;
+        hasher.update((meta.len() as u64).to_le_bytes());
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
+        hasher.update(mtime.to_le_bytes());
+    }
+
+    Ok(())
+}
+
+pub fn hash_plan_environment(
+    family: u32,
+    schema: u32,
+    model_digest: &Digest,
+    image: &KernelImage,
+    device: CUdevice,
+) -> Result<Digest> {
+    let api = CudaRuntime::driver()?;
+    let cudnn = CudaRuntime::cudnn()?;
+    let mut hasher = Sha256::new();
+    hasher.update(PLAN_FORMAT_VERSION.to_le_bytes());
+    hasher.update(family.to_le_bytes());
+    hasher.update(schema.to_le_bytes());
+    hasher.update(std::mem::size_of::<usize>().to_le_bytes());
+    hasher.update(model_digest);
+    hasher.update(image.data);
+    let mut uuid = CUuuid::default();
+    check_cuda(
+        unsafe { (api.cu_device_get_uuid)(&mut uuid, device) },
+        "cuDeviceGetUuid",
+    )?;
+    hasher.update(uuid.bytes);
+    hash_driver_version(&mut hasher)?;
+    let cudnn_ver = unsafe { (cudnn.get_version)() };
+    hasher.update(cudnn_ver.to_le_bytes());
+    Ok(hasher.finalize().into())
 }

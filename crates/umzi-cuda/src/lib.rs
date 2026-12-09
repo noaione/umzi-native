@@ -1,11 +1,24 @@
 pub mod context;
+pub mod cudnn_graph;
 pub mod error;
 pub mod kernels;
 pub mod loader;
 pub mod memory;
 pub mod sys;
 
-pub use context::{ContextScope, KernelImage, PrimaryContext};
+pub use context::{
+    ContextScope, CudaEvent, CudaGraphExec, CudaModule, CudaStream, KernelImage, PrimaryContext,
+    check_cuda, drain_failure, hash_driver_version, hash_plan_environment, launch_kernel,
+};
+pub use cudnn_graph::{
+    CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard,
+    bind_conv_variant, check_cudnn, finalize_cudnn_plan_json, run_cudnn_backend_plan,
+    time_cudnn_backend_plan,
+};
 pub use error::{CudaError, Result};
 pub use loader::{CudaRuntime, load_cuda_libraries};
-pub use memory::{DeviceBuffer, PinnedBuffer, VramInfo, float_to_half};
+pub use memory::{
+    DeviceBuffer, PinnedBuffer, VramInfo, device_used_bytes, device_vram_info, float_to_half,
+    memcpy_d_to_d_async, memset_d8_async, memset_d16_async, memset_d32_async,
+    require_device_memory,
+};

@@ -138,4 +138,16 @@ impl InferenceSession {
         info.model_load_ms = self.model_load_ms;
         info
     }
+
+    pub fn cache_message(&self) -> &str {
+        self.kernel.cache_message()
+    }
+
+    pub fn kernel_message(&self) -> String {
+        self.kernel.kernel_message()
+    }
+
+    pub fn diagnostics(&self) -> Vec<(&'static str, i64)> {
+        self.kernel.diagnostics()
+    }
 }

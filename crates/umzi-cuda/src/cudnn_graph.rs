@@ -1,0 +1,709 @@
+use std::ffi::{CStr, c_int, c_void};
+use std::ptr;
+
+use crate::context::{CudaEvent, check_cuda};
+use crate::error::{CudaError, Result};
+use crate::loader::CudaRuntime;
+use crate::memory::DeviceBuffer;
+use crate::sys::cuda::{CUdeviceptr, CUstream};
+use crate::sys::cudnn::*;
+
+pub fn check_cudnn(status: CudnnStatus, operation: &'static str) -> Result<()> {
+    if status == CUDNN_STATUS_SUCCESS {
+        return Ok(());
+    }
+    if status == CUDNN_STATUS_ALLOC_FAILED {
+        return Err(CudaError::OutOfMemory { operation });
+    }
+    let detail = CudaRuntime::cudnn()
+        .ok()
+        .and_then(|api| {
+            let msg = unsafe { (api.get_error_string)(status) };
+            if msg.is_null() {
+                None
+            } else {
+                Some(unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned())
+            }
+        })
+        .unwrap_or_else(|| format!("cuDNN status {status}"));
+    Err(CudaError::Cudnn {
+        operation,
+        code: status,
+        detail,
+    })
+}
+
+pub struct CudnnHandleGuard {
+    handle: CudnnHandle,
+}
+
+unsafe impl Send for CudnnHandleGuard {}
+
+impl CudnnHandleGuard {
+    pub fn create() -> Result<Self> {
+        let api = CudaRuntime::cudnn()?;
+        let mut handle: CudnnHandle = ptr::null_mut();
+        check_cudnn(unsafe { (api.create)(&mut handle) }, "cudnnCreate")?;
+        Ok(Self { handle })
+    }
+
+    pub const fn raw(&self) -> CudnnHandle {
+        self.handle
+    }
+
+    pub fn set_stream(&self, stream: CUstream) -> Result<()> {
+        let api = CudaRuntime::cudnn()?;
+        check_cudnn(unsafe { (api.set_stream)(self.handle, stream) }, "cudnnSetStream")
+    }
+}
+
+impl Drop for CudnnHandleGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            if let Ok(api) = CudaRuntime::cudnn() {
+                unsafe {
+                    (api.destroy)(self.handle);
+                }
+            }
+        }
+    }
+}
+
+pub struct CudnnDescriptor {
+    handle: CudnnBackendDescriptor,
+}
+
+unsafe impl Send for CudnnDescriptor {}
+
+impl CudnnDescriptor {
+    pub fn new(kind: c_int) -> Result<Self> {
+        let api = CudaRuntime::cudnn()?;
+        let mut handle: CudnnBackendDescriptor = ptr::null_mut();
+        check_cudnn(
+            unsafe { (api.backend_create_descriptor)(kind, &mut handle) },
+            "cudnnBackendCreateDescriptor",
+        )?;
+        Ok(Self { handle })
+    }
+
+    pub const fn raw(&self) -> CudnnBackendDescriptor {
+        self.handle
+    }
+
+    pub unsafe fn set_raw(
+        &self,
+        name: c_int,
+        attr_type: c_int,
+        count: i64,
+        values: *const c_void,
+    ) -> Result<()> {
+        let api = CudaRuntime::cudnn()?;
+        check_cudnn(
+            unsafe { (api.backend_set_attribute)(self.handle, name, attr_type, count, values) },
+            "cudnnBackendSetAttribute",
+        )
+    }
+
+    pub fn set_ref(&self, name: c_int, target: &CudnnDescriptor) -> Result<()> {
+        let raw = target.raw();
+        unsafe { self.set_raw(name, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&raw as *const CudnnBackendDescriptor).cast()) }
+    }
+
+    pub fn try_finalize(&self) -> Result<CudnnStatus> {
+        let api = CudaRuntime::cudnn()?;
+        Ok(unsafe { (api.backend_finalize)(self.handle) })
+    }
+
+    pub fn finalize(&self) -> Result<()> {
+        let status = self.try_finalize()?;
+        check_cudnn(status, "cudnnBackendFinalize")
+    }
+}
+
+impl Drop for CudnnDescriptor {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            if let Ok(api) = CudaRuntime::cudnn() {
+                unsafe {
+                    (api.backend_destroy_descriptor)(self.handle);
+                }
+            }
+        }
+    }
+}
+
+pub struct CudnnCandidate {
+    pub plan: CudnnDescriptor,
+    pub workspace: usize,
+    pub name: String,
+}
+
+pub struct CudnnBackendPlan {
+    pub graph: Option<CudnnConvGraph>,
+    pub plan: CudnnDescriptor,
+    pub workspace: usize,
+}
+
+pub struct CudnnConvGraph {
+    _descriptors: Vec<CudnnDescriptor>,
+    graph: Option<CudnnDescriptor>,
+    strict_float: bool,
+    format: c_int,
+}
+
+impl CudnnConvGraph {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        handle: CudnnHandle,
+        n: i32,
+        h: i32,
+        w: i32,
+        cin: i32,
+        cout: i32,
+        kh: i32,
+        kw: i32,
+        groups: i32,
+        io_type: c_int,
+        fp16_compute: bool,
+        layout: c_int,
+        fused_silu: bool,
+        float_silu_bias: bool,
+    ) -> Result<Self> {
+        let mut descriptors = Vec::new();
+        let make_tensor = |descriptors: &mut Vec<CudnnDescriptor>,
+                           uid: i64,
+                           tn: i64,
+                           tc: i64,
+                           th: i64,
+                           tw: i64,
+                           dtype: c_int,
+                           is_virtual: bool|
+         -> Result<CudnnBackendDescriptor> {
+            let desc = CudnnDescriptor::new(CUDNN_BACKEND_TENSOR_DESCRIPTOR)?;
+            let alignment: i64 = 16;
+            let dims = [tn, tc, th, tw];
+            let strides = if layout == CUDNN_TENSOR_NCHW {
+                [tc * th * tw, th * tw, tw, 1]
+            } else {
+                [th * tw * tc, 1, tw * tc, tc]
+            };
+            let virt: u8 = u8::from(is_virtual);
+            unsafe {
+                desc.set_raw(CUDNN_ATTR_TENSOR_UNIQUE_ID, CUDNN_TYPE_INT64, 1, (&uid as *const i64).cast())?;
+                desc.set_raw(CUDNN_ATTR_TENSOR_DATA_TYPE, CUDNN_TYPE_DATA_TYPE, 1, (&dtype as *const c_int).cast())?;
+                desc.set_raw(CUDNN_ATTR_TENSOR_DIMENSIONS, CUDNN_TYPE_INT64, 4, dims.as_ptr().cast())?;
+                desc.set_raw(CUDNN_ATTR_TENSOR_STRIDES, CUDNN_TYPE_INT64, 4, strides.as_ptr().cast())?;
+                desc.set_raw(CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT, CUDNN_TYPE_INT64, 1, (&alignment as *const i64).cast())?;
+                desc.set_raw(CUDNN_ATTR_TENSOR_IS_VIRTUAL, CUDNN_TYPE_BOOLEAN, 1, (&virt as *const u8).cast())?;
+            }
+            desc.finalize()?;
+            let raw = desc.raw();
+            descriptors.push(desc);
+            Ok(raw)
+        };
+
+        let x = make_tensor(&mut descriptors, 1, n.into(), cin.into(), h.into(), w.into(), io_type, false)?;
+        let filter = make_tensor(
+            &mut descriptors,
+            2,
+            cout.into(),
+            (cin / groups).into(),
+            kh.into(),
+            kw.into(),
+            io_type,
+            false,
+        )?;
+        let y = make_tensor(&mut descriptors, 3, n.into(), cout.into(), h.into(), w.into(), io_type, fused_silu)?;
+
+        let compute = if io_type == CUDNN_DATA_HALF && fp16_compute {
+            CUDNN_DATA_HALF
+        } else {
+            CUDNN_DATA_FLOAT
+        };
+        let conv = CudnnDescriptor::new(CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR)?;
+        let spatial: i64 = 2;
+        let unit = [1i64, 1];
+        let pad = [i64::from(kh / 2), i64::from(kw / 2)];
+        let mode = CUDNN_CROSS_CORRELATION;
+        unsafe {
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_COMP_TYPE, CUDNN_TYPE_DATA_TYPE, 1, (&compute as *const c_int).cast())?;
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_CONV_MODE, CUDNN_TYPE_CONVOLUTION_MODE, 1, (&mode as *const c_int).cast())?;
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS, CUDNN_TYPE_INT64, 1, (&spatial as *const i64).cast())?;
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS, CUDNN_TYPE_INT64, 2, pad.as_ptr().cast())?;
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_POST_PADDINGS, CUDNN_TYPE_INT64, 2, pad.as_ptr().cast())?;
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_DILATIONS, CUDNN_TYPE_INT64, 2, unit.as_ptr().cast())?;
+            conv.set_raw(CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES, CUDNN_TYPE_INT64, 2, unit.as_ptr().cast())?;
+        }
+        conv.finalize()?;
+        let conv_raw = conv.raw();
+        descriptors.push(conv);
+
+        let op = CudnnDescriptor::new(CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR)?;
+        let one: f32 = 1.0;
+        let zero: f32 = 0.0;
+        unsafe {
+            op.set_raw(CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA, CUDNN_TYPE_FLOAT, 1, (&one as *const f32).cast())?;
+            op.set_raw(CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA, CUDNN_TYPE_FLOAT, 1, (&zero as *const f32).cast())?;
+            op.set_raw(CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&conv_raw as *const CudnnBackendDescriptor).cast())?;
+            op.set_raw(CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&x as *const CudnnBackendDescriptor).cast())?;
+            op.set_raw(CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&filter as *const CudnnBackendDescriptor).cast())?;
+            op.set_raw(CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&y as *const CudnnBackendDescriptor).cast())?;
+        }
+        op.finalize()?;
+        let mut ops = [op.raw(), ptr::null_mut(), ptr::null_mut()];
+        descriptors.push(op);
+
+        if fused_silu {
+            let bias_type = if float_silu_bias { CUDNN_DATA_FLOAT } else { io_type };
+            let biased = make_tensor(&mut descriptors, 4, n.into(), cout.into(), h.into(), w.into(), bias_type, true)?;
+            let bias = make_tensor(&mut descriptors, 5, 1, cout.into(), 1, 1, bias_type, false)?;
+            let result = make_tensor(&mut descriptors, 6, n.into(), cout.into(), h.into(), w.into(), io_type, false)?;
+
+            let mut make_pw = |pw_mode: c_int,
+                               x_desc: CudnnBackendDescriptor,
+                               y_desc: CudnnBackendDescriptor,
+                               b_desc: Option<CudnnBackendDescriptor>|
+             -> Result<CudnnBackendDescriptor> {
+                let pw = CudnnDescriptor::new(CUDNN_BACKEND_POINTWISE_DESCRIPTOR)?;
+                let math = CUDNN_DATA_FLOAT;
+                unsafe {
+                    pw.set_raw(CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, 1, (&pw_mode as *const c_int).cast())?;
+                    pw.set_raw(CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_TYPE_DATA_TYPE, 1, (&math as *const c_int).cast())?;
+                    if pw_mode == CUDNN_POINTWISE_SWISH_FWD {
+                        let beta: f32 = 1.0;
+                        pw.set_raw(CUDNN_ATTR_POINTWISE_SWISH_BETA, CUDNN_TYPE_FLOAT, 1, (&beta as *const f32).cast())?;
+                    }
+                }
+                pw.finalize()?;
+                let pw_raw = pw.raw();
+                descriptors.push(pw);
+
+                let pw_op = CudnnDescriptor::new(CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR)?;
+                unsafe {
+                    pw_op.set_raw(CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&pw_raw as *const CudnnBackendDescriptor).cast())?;
+                    pw_op.set_raw(CUDNN_ATTR_OPERATION_POINTWISE_XDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&x_desc as *const CudnnBackendDescriptor).cast())?;
+                    pw_op.set_raw(CUDNN_ATTR_OPERATION_POINTWISE_YDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&y_desc as *const CudnnBackendDescriptor).cast())?;
+                    if let Some(b) = b_desc {
+                        pw_op.set_raw(CUDNN_ATTR_OPERATION_POINTWISE_BDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&b as *const CudnnBackendDescriptor).cast())?;
+                    }
+                }
+                pw_op.finalize()?;
+                let raw = pw_op.raw();
+                descriptors.push(pw_op);
+                Ok(raw)
+            };
+
+            ops[1] = make_pw(CUDNN_POINTWISE_ADD, y, biased, Some(bias))?;
+            ops[2] = make_pw(CUDNN_POINTWISE_SWISH_FWD, biased, result, None)?;
+        }
+
+        let op_count = if fused_silu { 3 } else { 1 };
+        let graph = CudnnDescriptor::new(CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR)?;
+        unsafe {
+            graph.set_raw(CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE, 1, (&handle as *const CudnnHandle).cast())?;
+            graph.set_raw(CUDNN_ATTR_OPERATIONGRAPH_OPS, CUDNN_TYPE_BACKEND_DESCRIPTOR, op_count, ops.as_ptr().cast())?;
+        }
+        let status = graph.try_finalize()?;
+        let finalized_graph = if fused_silu
+            && matches!(
+                status,
+                CUDNN_STATUS_NOT_SUPPORTED
+                    | CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN
+                    | CUDNN_STATUS_NOT_SUPPORTED_SHAPE
+                    | CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE
+                    | CUDNN_STATUS_NOT_SUPPORTED_ARCH_MISMATCH
+            ) {
+            None
+        } else {
+            check_cudnn(status, "cudnnBackendFinalize")?;
+            Some(graph)
+        };
+
+        Ok(Self {
+            _descriptors: descriptors,
+            graph: finalized_graph,
+            strict_float: io_type == CUDNN_DATA_FLOAT,
+            format: layout,
+        })
+    }
+
+    pub const fn layout(&self) -> c_int {
+        self.format
+    }
+
+    fn preserves_float(config: CudnnBackendDescriptor) -> bool {
+        let Ok(api) = CudaRuntime::cudnn() else {
+            return false;
+        };
+        let Ok(engine) = CudnnDescriptor::new(CUDNN_BACKEND_ENGINE_DESCRIPTOR) else {
+            return false;
+        };
+        let mut raw_engine = engine.raw();
+        let mut count = 0i64;
+        if unsafe {
+            (api.backend_get_attribute)(
+                config,
+                CUDNN_ATTR_ENGINECFG_ENGINE,
+                CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                1,
+                &mut count,
+                (&mut raw_engine as *mut CudnnBackendDescriptor).cast(),
+            )
+        } != CUDNN_STATUS_SUCCESS
+            || count != 1
+        {
+            return false;
+        }
+        let mut notes = [0i32; CUDNN_NUMERICAL_NOTE_TYPE_COUNT];
+        if unsafe {
+            (api.backend_get_attribute)(
+                engine.raw(),
+                CUDNN_ATTR_ENGINE_NUMERICAL_NOTE,
+                CUDNN_TYPE_NUMERICAL_NOTE,
+                notes.len() as i64,
+                &mut count,
+                notes.as_mut_ptr().cast(),
+            )
+        } != CUDNN_STATUS_SUCCESS
+        {
+            return false;
+        }
+        for &note in &notes[..count.min(notes.len() as i64) as usize] {
+            if matches!(
+                note,
+                CUDNN_NUMERICAL_NOTE_TENSOR_CORE
+                    | CUDNN_NUMERICAL_NOTE_DOWN_CONVERT_INPUTS
+                    | CUDNN_NUMERICAL_NOTE_REDUCED_PRECISION_REDUCTION
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn plan_json(plan: &CudnnDescriptor) -> Option<String> {
+        let api = CudaRuntime::cudnn().ok()?;
+        let mut size = 0i64;
+        if unsafe {
+            (api.backend_get_attribute)(
+                plan.raw(),
+                CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION,
+                CUDNN_TYPE_CHAR,
+                0,
+                &mut size,
+                ptr::null_mut(),
+            )
+        } != CUDNN_STATUS_SUCCESS
+            || size <= 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if unsafe {
+            (api.backend_get_attribute)(
+                plan.raw(),
+                CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION,
+                CUDNN_TYPE_CHAR,
+                size,
+                &mut size,
+                buf.as_mut_ptr().cast(),
+            )
+        } != CUDNN_STATUS_SUCCESS
+        {
+            return None;
+        }
+        let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
+    }
+
+    pub fn candidates(
+        &self,
+        handle: CudnnHandle,
+        limit: usize,
+        first_only: bool,
+        stop_before_fallback: bool,
+    ) -> Result<Vec<CudnnCandidate>> {
+        self.candidates_matching(
+            handle,
+            limit,
+            usize::from(first_only),
+            |_, _| true,
+            stop_before_fallback,
+        )
+    }
+
+    pub fn candidates_matching<F>(
+        &self,
+        handle: CudnnHandle,
+        limit: usize,
+        max_results: usize,
+        mut accept: F,
+        stop_before_fallback: bool,
+    ) -> Result<Vec<CudnnCandidate>>
+    where
+        F: FnMut(&CudnnDescriptor, usize) -> bool,
+    {
+        let mut result = Vec::new();
+        let Some(graph) = &self.graph else {
+            return Ok(result);
+        };
+        let api = CudaRuntime::cudnn()?;
+        for mode in [CUDNN_HEUR_MODE_A, CUDNN_HEUR_MODE_FALLBACK] {
+            if mode == CUDNN_HEUR_MODE_FALLBACK
+                && !result.is_empty()
+                && (max_results > 0 || stop_before_fallback)
+            {
+                break;
+            }
+            let heuristic = CudnnDescriptor::new(CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR)?;
+            unsafe {
+                heuristic.set_raw(CUDNN_ATTR_ENGINEHEUR_MODE, CUDNN_TYPE_HEUR_MODE, 1, (&mode as *const c_int).cast())?;
+            }
+            heuristic.set_ref(CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH, graph)?;
+            if heuristic.try_finalize()? != CUDNN_STATUS_SUCCESS {
+                continue;
+            }
+            let mut found = 0i64;
+            if unsafe {
+                (api.backend_get_attribute)(
+                    heuristic.raw(),
+                    CUDNN_ATTR_ENGINEHEUR_RESULTS,
+                    CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                    0,
+                    &mut found,
+                    ptr::null_mut(),
+                )
+            } != CUDNN_STATUS_SUCCESS
+                || found <= 0
+            {
+                continue;
+            }
+            let cap = found.min(64) as usize;
+            let mut configs = Vec::with_capacity(cap);
+            let mut raw_configs = Vec::with_capacity(cap);
+            for _ in 0..cap {
+                let cfg = CudnnDescriptor::new(CUDNN_BACKEND_ENGINECFG_DESCRIPTOR)?;
+                raw_configs.push(cfg.raw());
+                configs.push(cfg);
+            }
+            let mut returned = 0i64;
+            if unsafe {
+                (api.backend_get_attribute)(
+                    heuristic.raw(),
+                    CUDNN_ATTR_ENGINEHEUR_RESULTS,
+                    CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                    cap as i64,
+                    &mut returned,
+                    raw_configs.as_mut_ptr().cast(),
+                )
+            } != CUDNN_STATUS_SUCCESS
+            {
+                continue;
+            }
+            for (i, &cfg) in raw_configs[..returned.min(cap as i64) as usize].iter().enumerate() {
+                if self.strict_float && !Self::preserves_float(cfg) {
+                    continue;
+                }
+                let plan = CudnnDescriptor::new(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR)?;
+                unsafe {
+                    plan.set_raw(CUDNN_ATTR_EXECUTION_PLAN_HANDLE, CUDNN_TYPE_HANDLE, 1, (&handle as *const CudnnHandle).cast())?;
+                    plan.set_raw(CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, (&cfg as *const CudnnBackendDescriptor).cast())?;
+                }
+                if plan.try_finalize()? != CUDNN_STATUS_SUCCESS {
+                    continue;
+                }
+                let mut bytes = 0i64;
+                let mut count = 0i64;
+                if unsafe {
+                    (api.backend_get_attribute)(
+                        plan.raw(),
+                        CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
+                        CUDNN_TYPE_INT64,
+                        1,
+                        &mut count,
+                        (&mut bytes as *mut i64).cast(),
+                    )
+                } != CUDNN_STATUS_SUCCESS
+                    || bytes < 0
+                    || (bytes as usize) > limit
+                {
+                    continue;
+                }
+                let workspace = bytes as usize;
+                if max_results == 1 {
+                    if !accept(&plan, workspace) {
+                        continue;
+                    }
+                    result.push(CudnnCandidate {
+                        plan,
+                        workspace,
+                        name: String::new(),
+                    });
+                    return Ok(result);
+                }
+                let name = Self::plan_json(&plan)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("{}/{}", result.len(), i));
+                if result.iter().any(|seen: &CudnnCandidate| seen.name == name) {
+                    continue;
+                }
+                if !accept(&plan, workspace) {
+                    continue;
+                }
+                result.push(CudnnCandidate {
+                    plan,
+                    workspace,
+                    name,
+                });
+                if max_results > 0 && result.len() >= max_results {
+                    return Ok(result);
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub fn bind_conv_variant(
+    x: CUdeviceptr,
+    filter: CUdeviceptr,
+    y: CUdeviceptr,
+    workspace: CUdeviceptr,
+    bias: CUdeviceptr,
+) -> Result<CudnnDescriptor> {
+    let variant = CudnnDescriptor::new(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR)?;
+    let ids = [1i64, 2, if bias != 0 { 6 } else { 3 }, 5];
+    let data = [
+        x as *mut c_void,
+        filter as *mut c_void,
+        y as *mut c_void,
+        bias as *mut c_void,
+    ];
+    let count = if bias != 0 { 4 } else { 3 };
+    let ws = workspace as *mut c_void;
+    unsafe {
+        variant.set_raw(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, CUDNN_TYPE_INT64, count, ids.as_ptr().cast())?;
+        variant.set_raw(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, count, data.as_ptr().cast())?;
+        variant.set_raw(CUDNN_ATTR_VARIANT_PACK_WORKSPACE, CUDNN_TYPE_VOID_PTR, 1, (&ws as *const *mut c_void).cast())?;
+    }
+    variant.finalize()?;
+    Ok(variant)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_cudnn_backend_plan(
+    cudnn: CudnnHandle,
+    stream: CUstream,
+    plan: &CudnnDescriptor,
+    workspace: usize,
+    in_buf: CUdeviceptr,
+    weight_buf: CUdeviceptr,
+    out_buf: CUdeviceptr,
+    scratch: &mut DeviceBuffer,
+    bias: CUdeviceptr,
+) -> Result<bool> {
+    if !scratch.ensure_scratch(stream, workspace)? {
+        return Ok(false);
+    }
+    let variant = bind_conv_variant(in_buf, weight_buf, out_buf, scratch.as_ptr(), bias)?;
+    let api = CudaRuntime::cudnn()?;
+    if unsafe { (api.backend_execute)(cudnn, plan.raw(), variant.raw()) } == CUDNN_STATUS_SUCCESS {
+        return Ok(true);
+    }
+    let driver = CudaRuntime::driver()?;
+    check_cuda(unsafe { (driver.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn time_cudnn_backend_plan(
+    cudnn: CudnnHandle,
+    stream: CUstream,
+    timing: &[CudaEvent; 2],
+    plan: &CudnnDescriptor,
+    workspace: usize,
+    in_buf: CUdeviceptr,
+    weight_buf: CUdeviceptr,
+    out_buf: CUdeviceptr,
+    scratch: &mut DeviceBuffer,
+    best: f32,
+    bias: CUdeviceptr,
+) -> Result<f32> {
+    if !run_cudnn_backend_plan(
+        cudnn,
+        stream,
+        plan,
+        workspace,
+        in_buf,
+        weight_buf,
+        out_buf,
+        scratch,
+        bias,
+    )? {
+        return Ok(f32::INFINITY);
+    }
+    let variant = bind_conv_variant(in_buf, weight_buf, out_buf, scratch.as_ptr(), bias)?;
+    let api = CudaRuntime::cudnn()?;
+    let driver = CudaRuntime::driver()?;
+
+    let measure = |repeats: usize| -> Result<f32> {
+        timing[0].record(stream)?;
+        for _ in 0..repeats {
+            if unsafe { (api.backend_execute)(cudnn, plan.raw(), variant.raw()) } != CUDNN_STATUS_SUCCESS {
+                check_cuda(unsafe { (driver.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+                return Ok(f32::INFINITY);
+            }
+        }
+        timing[1].record(stream)?;
+        timing[1].synchronize()?;
+        Ok(timing[1].elapsed_ms_since(&timing[0])? / (repeats as f32))
+    };
+
+    let first = measure(1)?;
+    if !(first < 2.0 * best) {
+        return Ok(first);
+    }
+    measure(5)
+}
+
+pub fn finalize_cudnn_plan_json(
+    cudnn: CudnnHandle,
+    json: &str,
+    limit: usize,
+) -> Option<(CudnnDescriptor, usize)> {
+    if json.is_empty() || json.contains('\0') {
+        return None;
+    }
+    let mut buf = json.as_bytes().to_vec();
+    buf.push(0);
+    let plan = CudnnDescriptor::new(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR).ok()?;
+    unsafe {
+        plan.set_raw(CUDNN_ATTR_EXECUTION_PLAN_HANDLE, CUDNN_TYPE_HANDLE, 1, (&cudnn as *const CudnnHandle).cast())
+            .ok()?;
+        plan.set_raw(
+            CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION,
+            CUDNN_TYPE_CHAR,
+            buf.len() as i64,
+            buf.as_ptr().cast(),
+        )
+        .ok()?;
+    }
+    plan.finalize().ok()?;
+    let api = CudaRuntime::cudnn().ok()?;
+    let mut bytes = 0i64;
+    let mut count = 0i64;
+    let status = unsafe {
+        (api.backend_get_attribute)(
+            plan.raw(),
+            CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
+            CUDNN_TYPE_INT64,
+            1,
+            &mut count,
+            (&mut bytes as *mut i64).cast(),
+        )
+    };
+    if status != CUDNN_STATUS_SUCCESS || count != 1 || bytes < 0 || (bytes as usize) > limit {
+        return None;
+    }
+    Some((plan, bytes as usize))
+}

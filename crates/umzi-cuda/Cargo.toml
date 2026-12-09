@@ -9,6 +9,7 @@ description = "CUDA 13, cuBLASLt 13, cuDNN 9, cuFFT 12, NVML bindings, dynamic l
 
 [dependencies]
 libloading.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 umzi-common.workspace = true
 

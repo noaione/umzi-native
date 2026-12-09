@@ -1,12 +1,14 @@
+pub mod smosr;
+
 use umzi_common::{ModelFamily, ModelPackage};
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::session::SessionOptions;
 
-pub fn open_kernel(package: &ModelPackage, _options: &SessionOptions) -> Result<Box<dyn KernelSession>> {
+pub fn open_kernel(package: &ModelPackage, options: &SessionOptions) -> Result<Box<dyn KernelSession>> {
     match package.family {
-        ModelFamily::SMoSR => Err(InferError::Unimplemented("smosr kernel runner")),
+        ModelFamily::SMoSR => Ok(Box::new(smosr::SmosrSession::open(package, options)?)),
         ModelFamily::FiGSR => Err(InferError::Unimplemented("figsr kernel runner")),
         ModelFamily::MoESR => Err(InferError::Unimplemented("moesr kernel runner")),
         ModelFamily::MoSR => Err(InferError::Unimplemented("mosr kernel runner")),

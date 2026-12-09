@@ -11,6 +11,115 @@ pub type CudnnBackendDescriptor = *mut c_void;
 
 pub const CUDNN_STATUS_SUCCESS: CudnnStatus = 0;
 pub const CUDNN_STATUS_ALLOC_FAILED: CudnnStatus = 4;
+pub const CUDNN_STATUS_NOT_SUPPORTED: CudnnStatus = 3000;
+pub const CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN: CudnnStatus = 3001;
+pub const CUDNN_STATUS_NOT_SUPPORTED_SHAPE: CudnnStatus = 3002;
+pub const CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE: CudnnStatus = 3003;
+pub const CUDNN_STATUS_NOT_SUPPORTED_ARCH_MISMATCH: CudnnStatus = 3007;
+
+// cudnnDataType_t
+pub const CUDNN_DATA_FLOAT: c_int = 0;
+pub const CUDNN_DATA_HALF: c_int = 2;
+
+// cudnnTensorFormat_t
+pub const CUDNN_TENSOR_NCHW: c_int = 0;
+pub const CUDNN_TENSOR_NHWC: c_int = 1;
+
+// cudnnConvolutionMode_t
+pub const CUDNN_CROSS_CORRELATION: c_int = 1;
+
+// cudnnPointwiseMode_t
+pub const CUDNN_POINTWISE_ADD: c_int = 0;
+pub const CUDNN_POINTWISE_SWISH_FWD: c_int = 106;
+
+// cudnnBackendHeurMode_t
+pub const CUDNN_HEUR_MODE_FALLBACK: c_int = 2;
+pub const CUDNN_HEUR_MODE_A: c_int = 3;
+
+// cudnnBackendNumericalNote_t
+pub const CUDNN_NUMERICAL_NOTE_TENSOR_CORE: c_int = 0;
+pub const CUDNN_NUMERICAL_NOTE_DOWN_CONVERT_INPUTS: c_int = 1;
+pub const CUDNN_NUMERICAL_NOTE_REDUCED_PRECISION_REDUCTION: c_int = 2;
+pub const CUDNN_NUMERICAL_NOTE_TYPE_COUNT: usize = 10;
+
+// cudnnBackendDescriptorType_t
+pub const CUDNN_BACKEND_POINTWISE_DESCRIPTOR: c_int = 0;
+pub const CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR: c_int = 1;
+pub const CUDNN_BACKEND_ENGINE_DESCRIPTOR: c_int = 2;
+pub const CUDNN_BACKEND_ENGINECFG_DESCRIPTOR: c_int = 3;
+pub const CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR: c_int = 4;
+pub const CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR: c_int = 5;
+pub const CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR: c_int = 10;
+pub const CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR: c_int = 13;
+pub const CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR: c_int = 15;
+pub const CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR: c_int = 16;
+pub const CUDNN_BACKEND_TENSOR_DESCRIPTOR: c_int = 17;
+
+// cudnnBackendAttributeType_t
+pub const CUDNN_TYPE_HANDLE: c_int = 0;
+pub const CUDNN_TYPE_DATA_TYPE: c_int = 1;
+pub const CUDNN_TYPE_BOOLEAN: c_int = 2;
+pub const CUDNN_TYPE_INT64: c_int = 3;
+pub const CUDNN_TYPE_FLOAT: c_int = 4;
+pub const CUDNN_TYPE_VOID_PTR: c_int = 6;
+pub const CUDNN_TYPE_CONVOLUTION_MODE: c_int = 7;
+pub const CUDNN_TYPE_HEUR_MODE: c_int = 8;
+pub const CUDNN_TYPE_NUMERICAL_NOTE: c_int = 11;
+pub const CUDNN_TYPE_POINTWISE_MODE: c_int = 14;
+pub const CUDNN_TYPE_BACKEND_DESCRIPTOR: c_int = 15;
+pub const CUDNN_TYPE_CHAR: c_int = 24;
+
+// cudnnBackendAttributeName_t
+pub const CUDNN_ATTR_POINTWISE_MODE: c_int = 0;
+pub const CUDNN_ATTR_POINTWISE_MATH_PREC: c_int = 1;
+pub const CUDNN_ATTR_POINTWISE_SWISH_BETA: c_int = 8;
+
+pub const CUDNN_ATTR_CONVOLUTION_COMP_TYPE: c_int = 100;
+pub const CUDNN_ATTR_CONVOLUTION_CONV_MODE: c_int = 101;
+pub const CUDNN_ATTR_CONVOLUTION_DILATIONS: c_int = 102;
+pub const CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES: c_int = 103;
+pub const CUDNN_ATTR_CONVOLUTION_POST_PADDINGS: c_int = 104;
+pub const CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS: c_int = 105;
+pub const CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS: c_int = 106;
+
+pub const CUDNN_ATTR_ENGINEHEUR_MODE: c_int = 200;
+pub const CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH: c_int = 201;
+pub const CUDNN_ATTR_ENGINEHEUR_RESULTS: c_int = 202;
+
+pub const CUDNN_ATTR_ENGINECFG_ENGINE: c_int = 300;
+
+pub const CUDNN_ATTR_EXECUTION_PLAN_HANDLE: c_int = 400;
+pub const CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG: c_int = 401;
+pub const CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE: c_int = 402;
+pub const CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION: c_int = 405;
+
+pub const CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA: c_int = 700;
+pub const CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA: c_int = 701;
+pub const CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC: c_int = 702;
+pub const CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W: c_int = 703;
+pub const CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X: c_int = 704;
+pub const CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y: c_int = 705;
+
+pub const CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR: c_int = 750;
+pub const CUDNN_ATTR_OPERATION_POINTWISE_XDESC: c_int = 751;
+pub const CUDNN_ATTR_OPERATION_POINTWISE_BDESC: c_int = 752;
+pub const CUDNN_ATTR_OPERATION_POINTWISE_YDESC: c_int = 753;
+
+pub const CUDNN_ATTR_OPERATIONGRAPH_HANDLE: c_int = 800;
+pub const CUDNN_ATTR_OPERATIONGRAPH_OPS: c_int = 801;
+
+pub const CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT: c_int = 900;
+pub const CUDNN_ATTR_TENSOR_DATA_TYPE: c_int = 901;
+pub const CUDNN_ATTR_TENSOR_DIMENSIONS: c_int = 902;
+pub const CUDNN_ATTR_TENSOR_STRIDES: c_int = 903;
+pub const CUDNN_ATTR_TENSOR_UNIQUE_ID: c_int = 906;
+pub const CUDNN_ATTR_TENSOR_IS_VIRTUAL: c_int = 907;
+
+pub const CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS: c_int = 1000;
+pub const CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS: c_int = 1001;
+pub const CUDNN_ATTR_VARIANT_PACK_WORKSPACE: c_int = 1003;
+
+pub const CUDNN_ATTR_ENGINE_NUMERICAL_NOTE: c_int = 1303;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

@@ -20,8 +20,8 @@ pub trait KernelSession: Send {
     fn cache_message(&self) -> &str {
         ""
     }
-    fn kernel_message(&self) -> &str {
-        ""
+    fn kernel_message(&self) -> String {
+        String::new()
     }
     fn diagnostics(&self) -> Vec<(&'static str, i64)> {
         Vec::new()
