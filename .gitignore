@@ -25,3 +25,6 @@ tmp_*
 *.ummodel
 *.umplan
 models/
+
+target/
+*.obj

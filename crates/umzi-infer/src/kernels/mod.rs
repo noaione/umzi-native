@@ -1,0 +1,17 @@
+use umzi_common::{ModelFamily, ModelPackage};
+
+use crate::error::{InferError, Result};
+use crate::kernel::KernelSession;
+use crate::session::SessionOptions;
+
+pub fn open_kernel(package: &ModelPackage, _options: &SessionOptions) -> Result<Box<dyn KernelSession>> {
+    match package.family {
+        ModelFamily::SMoSR => Err(InferError::Unimplemented("smosr kernel runner")),
+        ModelFamily::FiGSR => Err(InferError::Unimplemented("figsr kernel runner")),
+        ModelFamily::MoESR => Err(InferError::Unimplemented("moesr kernel runner")),
+        ModelFamily::MoSR => Err(InferError::Unimplemented("mosr kernel runner")),
+        ModelFamily::GFISRv2 => Err(InferError::Unimplemented("gfisrv2 kernel runner")),
+        ModelFamily::GateRV2 => Err(InferError::Unimplemented("gaterv2 kernel runner")),
+        ModelFamily::GateRV3 => Err(InferError::Unimplemented("gaterv3 kernel runner")),
+    }
+}

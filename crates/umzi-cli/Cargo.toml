@@ -1,0 +1,20 @@
+[package]
+name = "umzi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Standalone CLI for running and inspecting Umzi .ummodel packages"
+
+[[bin]]
+name = "umzi_native"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+umzi-common.workspace = true
+umzi-infer.workspace = true
+
+[lints]
+workspace = true
