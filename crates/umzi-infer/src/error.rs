@@ -25,6 +25,21 @@ pub enum InferError {
     InvalidArgument(String),
 }
 
+/// Converts an integer to another integer type, failing instead of truncating
+/// or wrapping. `what` names the value in the error, e.g. "GateRV3 tile width".
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "callers arrive with the cast cleanup")
+)]
+pub(crate) fn narrow<T, U>(value: T, what: &str) -> Result<U>
+where
+    T: Copy + std::fmt::Display,
+    U: TryFrom<T>,
+{
+    U::try_from(value)
+        .map_err(|_| InferError::InvalidArgument(format!("{what} {value} is out of range")))
+}
+
 impl From<CudaError> for InferError {
     fn from(err: CudaError) -> Self {
         match err {
@@ -33,5 +48,19 @@ impl From<CudaError> for InferError {
             )),
             other => Self::Cuda(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::narrow;
+
+    #[test]
+    fn narrow_rejects_out_of_range() {
+        assert_eq!(narrow::<usize, i32>(7, "x").unwrap(), 7);
+        assert!(narrow::<usize, i32>(1 << 31, "x").is_err());
+        assert!(narrow::<i32, usize>(-1, "x").is_err());
+        let err = narrow::<u64, u32>(1 << 32, "tile width").unwrap_err();
+        assert_eq!(err.to_string(), "tile width 4294967296 is out of range");
     }
 }
