@@ -646,24 +646,42 @@ pub fn time_cudnn_backend_plan(
     let api = CudaRuntime::cudnn()?;
     let driver = CudaRuntime::driver()?;
 
-    let measure = |repeats: usize| -> Result<f32> {
+    let measure = |repeats: usize| -> Result<Option<f32>> {
         timing[0].record(stream)?;
         for _ in 0..repeats {
             if unsafe { (api.backend_execute)(cudnn, plan.raw(), variant.raw()) } != CUDNN_STATUS_SUCCESS {
                 check_cuda(unsafe { (driver.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
-                return Ok(f32::INFINITY);
+                return Ok(None);
             }
         }
         timing[1].record(stream)?;
         timing[1].synchronize()?;
-        Ok(timing[1].elapsed_ms_since(&timing[0])? / (repeats as f32))
+        Ok(Some(timing[1].elapsed_ms_since(&timing[0])? / (repeats as f32)))
     };
 
-    let first = measure(1)?;
+    // Warm up the candidate once before probing so lazy paging or first-launch overhead
+    // does not disqualify fast engines or skew the 2x cutoff.
+    if unsafe { (api.backend_execute)(cudnn, plan.raw(), variant.raw()) } != CUDNN_STATUS_SUCCESS {
+        check_cuda(unsafe { (driver.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+        return Ok(f32::INFINITY);
+    }
+    check_cuda(unsafe { (driver.cu_stream_synchronize)(stream) }, "cuStreamSynchronize")?;
+
+    let Some(first) = measure(1)? else {
+        return Ok(f32::INFINITY);
+    };
     if !(first < 2.0 * best) {
         return Ok(first);
     }
-    measure(5)
+    let mut samples = [0.0f32; 3];
+    for sample in &mut samples {
+        let Some(ms) = measure(5)? else {
+            return Ok(f32::INFINITY);
+        };
+        *sample = ms;
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    Ok(samples[1])
 }
 
 pub fn finalize_cudnn_plan_json(
