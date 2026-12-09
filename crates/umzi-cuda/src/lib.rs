@@ -1,4 +1,5 @@
 pub mod context;
+pub mod cublaslt;
 pub mod cudnn_graph;
 pub mod cufft;
 pub mod error;
@@ -12,6 +13,9 @@ pub use context::{
     ContextScope, CudaEvent, CudaGraphExec, CudaModule, CudaStream, KernelImage, PrimaryContext,
     check_cuda, drain_failure, hash_driver_version, hash_plan_environment, launch_kernel,
     set_func_max_dynamic_shared_size, set_func_max_shared_carveout,
+};
+pub use cublaslt::{
+    CublasLtGemmPlan, CublasLtHandleGuard, CublasLtPreferenceGuard, check_cublas, cublaslt_version,
 };
 pub use cudnn_graph::{
     CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnDescriptor, CudnnHandleGuard,

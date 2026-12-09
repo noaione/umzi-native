@@ -895,6 +895,177 @@ impl CudnnLegacyConv {
         Ok(conv)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_unselected(
+        n: i32,
+        h: i32,
+        w: i32,
+        cin: i32,
+        cout: i32,
+        kh: i32,
+        kw: i32,
+        tensor_type: c_int,
+        compute_type: c_int,
+        layout: c_int,
+    ) -> Result<Self> {
+        let api = CudaRuntime::cudnn()?;
+        let mut conv = Self {
+            input: ptr::null_mut(),
+            output: ptr::null_mut(),
+            filter: ptr::null_mut(),
+            convolution: ptr::null_mut(),
+            algorithm: CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM,
+            workspace: 0,
+        };
+        check_cudnn(
+            unsafe { (api.create_tensor_descriptor)(&mut conv.input) },
+            "cudnnCreateTensorDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.create_tensor_descriptor)(&mut conv.output) },
+            "cudnnCreateTensorDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.create_filter_descriptor)(&mut conv.filter) },
+            "cudnnCreateFilterDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.create_convolution_descriptor)(&mut conv.convolution) },
+            "cudnnCreateConvolutionDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_tensor4d_descriptor)(conv.input, layout, tensor_type, n, cin, h, w) },
+            "cudnnSetTensor4dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_tensor4d_descriptor)(conv.output, layout, tensor_type, n, cout, h, w) },
+            "cudnnSetTensor4dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe { (api.set_filter4d_descriptor)(conv.filter, tensor_type, layout, cout, cin, kh, kw) },
+            "cudnnSetFilter4dDescriptor",
+        )?;
+        check_cudnn(
+            unsafe {
+                (api.set_convolution2d_descriptor)(
+                    conv.convolution,
+                    kh / 2,
+                    kw / 2,
+                    1,
+                    1,
+                    1,
+                    1,
+                    CUDNN_CROSS_CORRELATION,
+                    compute_type,
+                )
+            },
+            "cudnnSetConvolution2dDescriptor",
+        )?;
+        Ok(conv)
+    }
+
+    pub fn try_configure_algo(
+        &mut self,
+        cudnn: CudnnHandle,
+        algo: c_int,
+        math: c_int,
+    ) -> Option<usize> {
+        let api = CudaRuntime::cudnn().ok()?;
+        if unsafe { (api.set_convolution_math_type)(self.convolution, math) } != CUDNN_STATUS_SUCCESS {
+            return None;
+        }
+        let mut required = 0usize;
+        if unsafe {
+            (api.get_convolution_forward_workspace_size)(
+                cudnn,
+                self.input,
+                self.filter,
+                self.convolution,
+                self.output,
+                algo,
+                &mut required,
+            )
+        } != CUDNN_STATUS_SUCCESS
+        {
+            return None;
+        }
+        self.algorithm = algo;
+        self.workspace = required;
+        Some(required)
+    }
+
+    pub fn set_math_type(&self, math: c_int) -> Result<()> {
+        let api = CudaRuntime::cudnn()?;
+        check_cudnn(
+            unsafe { (api.set_convolution_math_type)(self.convolution, math) },
+            "cudnnSetConvolutionMathType",
+        )
+    }
+
+    pub fn heuristic_algorithms(
+        &self,
+        cudnn: CudnnHandle,
+    ) -> Result<Vec<CudnnConvolutionFwdAlgoPerf>> {
+        let api = CudaRuntime::cudnn()?;
+        let mut results = [CudnnConvolutionFwdAlgoPerf {
+            algo: 0,
+            status: 0,
+            time: 0.0,
+            memory: 0,
+            determinism: 0,
+            math_type: 0,
+            reserved: [0; 3],
+        }; CUDNN_CONVOLUTION_FWD_ALGO_COUNT];
+        let mut count: c_int = 0;
+        check_cudnn(
+            unsafe {
+                (api.get_convolution_forward_algorithm_v7)(
+                    cudnn,
+                    self.input,
+                    self.filter,
+                    self.convolution,
+                    self.output,
+                    CUDNN_CONVOLUTION_FWD_ALGO_COUNT as c_int,
+                    &mut count,
+                    results.as_mut_ptr(),
+                )
+            },
+            "cudnnGetConvolutionForwardAlgorithm_v7",
+        )?;
+        Ok(results[..(count.max(0) as usize).min(CUDNN_CONVOLUTION_FWD_ALGO_COUNT)].to_vec())
+    }
+
+    pub fn forward_status(
+        &self,
+        cudnn: CudnnHandle,
+        input: CUdeviceptr,
+        weight: CUdeviceptr,
+        scratch: CUdeviceptr,
+        scratch_bytes: usize,
+        output: CUdeviceptr,
+    ) -> Result<CudnnStatus> {
+        let api = CudaRuntime::cudnn()?;
+        let one = 1.0f32;
+        let zero = 0.0f32;
+        Ok(unsafe {
+            (api.convolution_forward)(
+                cudnn,
+                (&one as *const f32).cast(),
+                self.input,
+                input as *const c_void,
+                self.filter,
+                weight as *const c_void,
+                self.convolution,
+                self.algorithm,
+                if scratch_bytes > 0 { scratch as *mut c_void } else { ptr::null_mut() },
+                scratch_bytes,
+                (&zero as *const f32).cast(),
+                self.output,
+                output as *mut c_void,
+            )
+        })
+    }
+
     pub fn forward(
         &self,
         cudnn: CudnnHandle,
@@ -904,29 +1075,8 @@ impl CudnnLegacyConv {
         scratch_bytes: usize,
         output: CUdeviceptr,
     ) -> Result<()> {
-        let api = CudaRuntime::cudnn()?;
-        let one = 1.0f32;
-        let zero = 0.0f32;
-        check_cudnn(
-            unsafe {
-                (api.convolution_forward)(
-                    cudnn,
-                    (&one as *const f32).cast(),
-                    self.input,
-                    input as *const c_void,
-                    self.filter,
-                    weight as *const c_void,
-                    self.convolution,
-                    self.algorithm,
-                    scratch as *mut c_void,
-                    scratch_bytes,
-                    (&zero as *const f32).cast(),
-                    self.output,
-                    output as *mut c_void,
-                )
-            },
-            "cudnnConvolutionForward",
-        )
+        let status = self.forward_status(cudnn, input, weight, scratch, scratch_bytes, output)?;
+        check_cudnn(status, "cudnnConvolutionForward")
     }
 }
 

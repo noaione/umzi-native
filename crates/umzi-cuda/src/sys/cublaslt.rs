@@ -11,6 +11,32 @@ pub type CublasLtMatmulPreference = *mut c_void;
 pub const CUBLAS_STATUS_SUCCESS: CublasStatus = 0;
 pub const CUBLAS_STATUS_ALLOC_FAILED: CublasStatus = 3;
 
+// cudaDataType_t
+pub const CUDA_R_32F: c_int = 0;
+pub const CUDA_R_16F: c_int = 2;
+
+// cublasOperation_t
+pub const CUBLAS_OP_N: c_int = 0;
+pub const CUBLAS_OP_T: c_int = 1;
+
+// cublasComputeType_t
+pub const CUBLAS_COMPUTE_16F: c_int = 64;
+pub const CUBLAS_COMPUTE_32F: c_int = 68;
+
+// cublasLtMatmulDescAttributes_t
+pub const CUBLASLT_MATMUL_DESC_TRANSA: c_int = 3;
+pub const CUBLASLT_MATMUL_DESC_TRANSB: c_int = 4;
+pub const CUBLASLT_MATMUL_DESC_EPILOGUE: c_int = 7;
+pub const CUBLASLT_MATMUL_DESC_BIAS_POINTER: c_int = 8;
+pub const CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE: c_int = 26;
+
+// cublasLtEpilogue_t
+pub const CUBLASLT_EPILOGUE_DEFAULT: u32 = 1;
+pub const CUBLASLT_EPILOGUE_BIAS: u32 = 4;
+
+// cublasLtMatmulPreferenceAttributes_t
+pub const CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES: c_int = 1;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CublasLtMatmulAlgo {

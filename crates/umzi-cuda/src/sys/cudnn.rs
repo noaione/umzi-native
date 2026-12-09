@@ -32,6 +32,7 @@ pub const CUDNN_CROSS_CORRELATION: c_int = 1;
 pub const CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM: c_int = 0;
 pub const CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD: c_int = 6;
 pub const CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED: c_int = 7;
+pub const CUDNN_CONVOLUTION_FWD_ALGO_COUNT: usize = 8;
 
 // cudnnMathType_t
 pub const CUDNN_DEFAULT_MATH: c_int = 0;
