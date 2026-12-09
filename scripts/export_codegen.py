@@ -162,6 +162,7 @@ LOWERED = {
         "SimpleGate",
         "SPAB",
     },
+    "smosr": {"ConvNXC", "DOConv2d", "SMB"},
 }
 # torch.nn leaf modules with a hand-written Rust counterpart in `nn.rs`.
 BUILTINS = {
@@ -416,6 +417,8 @@ class Generator:
             info = self.field(name, child, kids)
             info["name"] = child
             info["tensors"] = any(k["tensors"] for k in kids)
+            # Some instances have no tensors here, such as an Identity shortcut.
+            info["optional"] = info["tensors"] and not all(k["tensors"] for k in kids)
             fields.append(info)
         glue = first["class"] not in self.lowered
         if glue and first["arch"] and first["graph"] is None:
@@ -436,7 +439,8 @@ class Generator:
     def struct_code(self, name: str, info: dict) -> str:
         fields = "".join(f"    pub {ident(f['name'])}: {f['ty']},\n" for f in info["fields"])
         params = "".join(f"    pub {p}: Tensor,\n" for p in info["params"])
-        names = [f["name"] for f in info["fields"] if f["tensors"]] + info["params"]
+        names = [f["name"] for f in info["fields"] if f["tensors"] and not f["optional"]] + info["params"]
+        optional = [f["name"] for f in info["fields"] if f["optional"]]
         loads = "".join(
             f"            {ident(f['name'])}: {self.call(f, f'&join(p, {json.dumps(f["name"])})')},\n"
             for f in info["fields"]
@@ -450,6 +454,8 @@ class Generator:
                     f'            return Err(unsupported(format!("{{p}}.{field} has {{}} entries, expected {length}", '
                     f"model.{ident(field)}.len())));\n        }}\n"
                 )
+        expect = "expect_names_with" if optional else "expect_names"
+        extra = f", &[{', '.join(json.dumps(n) for n in sorted(optional))}]" if optional else ""
         return (
             f"#[derive(Debug)]\npub struct {name} {{\n"
             f"    pub path: String,\n    pub attrs: Attrs,\n{fields}{params}}}\n\n"
@@ -458,7 +464,7 @@ class Generator:
             "        find(self.attrs, key).or_else(|| find(Self::ATTRS, key))\n    }\n}\n\n"
             f"impl {name} {{\n    pub const ATTRS: Attrs = {rust_attrs(info['attrs'])};\n\n"
             "    pub fn load(l: &mut Loader, p: &str, attrs: Attrs) -> Result<Self> {\n"
-            f"        l.expect_names(p, &[{', '.join(json.dumps(n) for n in sorted(names))}])?;\n"
+            f"        l.{expect}(p, &[{', '.join(json.dumps(n) for n in sorted(names))}]{extra})?;\n"
             f"        let model = Self {{\n            path: p.to_string(),\n            attrs,\n{loads}        }};\n"
             f"{checks}        Ok(model)\n    }}\n}}\n"
         )

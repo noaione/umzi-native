@@ -141,16 +141,28 @@ impl<'a> Loader<'a> {
 
     /// The checkpoint has exactly these names directly under `prefix`.
     pub fn expect_names(&self, prefix: &str, expected: &[&str]) -> Result<()> {
+        self.expect_names_with(prefix, expected, &[])
+    }
+
+    /// The checkpoint has every `required` name directly under `prefix`, and
+    /// no name besides those and the `optional` ones. A module without tensors,
+    /// such as an `Identity` shortcut, is optional where its siblings have some.
+    pub fn expect_names_with(
+        &self,
+        prefix: &str,
+        required: &[&str],
+        optional: &[&str],
+    ) -> Result<()> {
         let found = self.names(prefix);
-        if found
-            .iter()
-            .copied()
-            .eq(expected.iter().copied().collect::<BTreeSet<_>>())
+        if required.iter().all(|name| found.contains(name))
+            && found
+                .iter()
+                .all(|name| required.contains(name) || optional.contains(name))
         {
             return Ok(());
         }
         Err(unsupported(format!(
-            "Checkpoint tensors under {:?} are {found:?}, expected {expected:?}",
+            "Checkpoint tensors under {:?} are {found:?}, expected {required:?} and optionally {optional:?}",
             if prefix.is_empty() { "<root>" } else { prefix }
         )))
     }
@@ -383,6 +395,8 @@ mod tests {
         let mut l = Loader::new(&state, |name| name == "flag");
         l.expect_names("", &["a", "b"]).unwrap();
         assert!(l.expect_names("", &["a"]).is_err());
+        l.expect_names_with("", &["a"], &["b", "c"]).unwrap();
+        assert!(l.expect_names_with("", &["a", "c"], &["b"]).is_err());
         let conv = Conv2d::load(&mut l, "a", &[]).unwrap();
         assert!(conv.bias.is_some());
         assert!(l.finish().is_err(), "b.* is not used yet");

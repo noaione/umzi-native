@@ -1,0 +1,4847 @@
+{
+ "family": "smosr",
+ "name": "doconv",
+ "checkpoint": "smosr_doconv_synth.safetensors",
+ "arch_module": "resselt.archs.smosr.arch",
+ "classes": [
+  "ConvNXC",
+  "DOConv2d",
+  "DySample",
+  "PA",
+  "SMB",
+  "SMoSR",
+  "UniUpsampleV4_light"
+ ],
+ "extra_tensors": [],
+ "untraced": {},
+ "instances": [
+  {
+   "path": "",
+   "class": "SMoSR",
+   "arch": true,
+   "attrs": {
+    "scale": 4
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Conv2d"
+    ],
+    [
+     "blocks_1",
+     "Sequential"
+    ],
+    [
+     "blocks_2",
+     "Sequential"
+    ],
+    [
+     "end_block",
+     "Sequential"
+    ],
+    [
+     "upsampler",
+     "UniUpsampleV4_light"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "pad",
+     "op": "call_function",
+     "target": "torch.nn.functional.pad",
+     "args": [
+      {
+       "node": "x"
+      },
+      {
+       "list": [
+        2,
+        2,
+        2,
+        2
+       ]
+      }
+     ],
+     "kwargs": {
+      "mode": "reflect",
+      "value": null
+     }
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "pad"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "blocks_1",
+     "op": "call_module",
+     "target": "blocks_1",
+     "args": [
+      {
+       "node": "pad"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "blocks_2",
+     "op": "call_module",
+     "target": "blocks_2",
+     "args": [
+      {
+       "node": "blocks_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add_",
+     "op": "call_method",
+     "target": "add_",
+     "args": [
+      {
+       "node": "blocks_2"
+      },
+      {
+       "node": "blocks_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "end_block",
+     "op": "call_module",
+     "target": "end_block",
+     "args": [
+      {
+       "node": "add_"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "cat",
+     "op": "call_function",
+     "target": "torch.cat",
+     "args": [
+      {
+       "list": [
+        {
+         "node": "short"
+        },
+        {
+         "node": "end_block"
+        }
+       ]
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "upsampler",
+     "op": "call_module",
+     "target": "upsampler",
+     "args": [
+      {
+       "node": "cat"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getattr_1",
+     "op": "call_function",
+     "target": "builtins.getattr",
+     "args": [
+      {
+       "node": "upsampler"
+      },
+      "shape"
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_2",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      2
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_3",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "getattr_1"
+      },
+      3
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "getitem_2"
+      },
+      4
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "sub_1",
+     "op": "call_function",
+     "target": "operator.sub",
+     "args": [
+      {
+       "node": "getitem_3"
+      },
+      4
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_4",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "upsampler"
+      },
+      {
+       "list": [
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        {
+         "slice": [
+          null,
+          null,
+          null
+         ]
+        },
+        {
+         "slice": [
+          4,
+          {
+           "node": "sub"
+          },
+          null
+         ]
+        },
+        {
+         "slice": [
+          4,
+          {
+           "node": "sub_1"
+          },
+          null
+         ]
+        }
+       ]
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "getitem_4"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "short",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 12,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      12,
+      3,
+      1,
+      1
+     ]
+    ],
+    [
+     "bias",
+     [
+      12
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "SMB"
+    ],
+    [
+     "1",
+     "SMB"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0",
+   "class": "SMB",
+   "arch": true,
+   "attrs": {
+    "in_channels": 3
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Conv2d"
+    ],
+    [
+     "body",
+     "Sequential"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "body",
+     "op": "call_module",
+     "target": "body",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "chunk",
+     "op": "call_method",
+     "target": "chunk",
+     "args": [
+      {
+       "node": "body"
+      },
+      2,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "short"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tanh",
+     "op": "call_method",
+     "target": "tanh",
+     "args": [
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_",
+     "op": "call_method",
+     "target": "mul_",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "tanh"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "mul_"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.0.short",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 48,
+    "kernel_size": [
+     1,
+     1
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     0,
+     0
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      3,
+      1,
+      1
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0.body",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "SiLU"
+    ],
+    [
+     "2",
+     "DOConv2d"
+    ],
+    [
+     "3",
+     "SiLU"
+    ],
+    [
+     "4",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0.body.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     3,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      3,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      3,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      3,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.0.body.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 3,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      3,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0.body.1",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0.body.2",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.0.body.2.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0.body.3",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.0.body.4",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     96,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      96,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.0.body.4.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1",
+   "class": "SMB",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Identity"
+    ],
+    [
+     "body",
+     "Sequential"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "body",
+     "op": "call_module",
+     "target": "body",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "chunk",
+     "op": "call_method",
+     "target": "chunk",
+     "args": [
+      {
+       "node": "body"
+      },
+      2,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "short"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tanh",
+     "op": "call_method",
+     "target": "tanh",
+     "args": [
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_",
+     "op": "call_method",
+     "target": "mul_",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "tanh"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "mul_"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.1.short",
+   "class": "Identity",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1.body",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "SiLU"
+    ],
+    [
+     "2",
+     "DOConv2d"
+    ],
+    [
+     "3",
+     "SiLU"
+    ],
+    [
+     "4",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1.body.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.1.body.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1.body.1",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1.body.2",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.1.body.2.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1.body.3",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_1.1.body.4",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     96,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      96,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_1.1.body.4.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "SMB"
+    ],
+    [
+     "1",
+     "SMB"
+    ],
+    [
+     "2",
+     "SMB"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0",
+   "class": "SMB",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Identity"
+    ],
+    [
+     "body",
+     "Sequential"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "body",
+     "op": "call_module",
+     "target": "body",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "chunk",
+     "op": "call_method",
+     "target": "chunk",
+     "args": [
+      {
+       "node": "body"
+      },
+      2,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "short"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tanh",
+     "op": "call_method",
+     "target": "tanh",
+     "args": [
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_",
+     "op": "call_method",
+     "target": "mul_",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "tanh"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "mul_"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.0.short",
+   "class": "Identity",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0.body",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "SiLU"
+    ],
+    [
+     "2",
+     "DOConv2d"
+    ],
+    [
+     "3",
+     "SiLU"
+    ],
+    [
+     "4",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0.body.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.0.body.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0.body.1",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0.body.2",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.0.body.2.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0.body.3",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.0.body.4",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     96,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      96,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.0.body.4.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1",
+   "class": "SMB",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Identity"
+    ],
+    [
+     "body",
+     "Sequential"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "body",
+     "op": "call_module",
+     "target": "body",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "chunk",
+     "op": "call_method",
+     "target": "chunk",
+     "args": [
+      {
+       "node": "body"
+      },
+      2,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "short"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tanh",
+     "op": "call_method",
+     "target": "tanh",
+     "args": [
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_",
+     "op": "call_method",
+     "target": "mul_",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "tanh"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "mul_"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.1.short",
+   "class": "Identity",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1.body",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "SiLU"
+    ],
+    [
+     "2",
+     "DOConv2d"
+    ],
+    [
+     "3",
+     "SiLU"
+    ],
+    [
+     "4",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1.body.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.1.body.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1.body.1",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1.body.2",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.1.body.2.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1.body.3",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.1.body.4",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     96,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      96,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.1.body.4.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2",
+   "class": "SMB",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Identity"
+    ],
+    [
+     "body",
+     "Sequential"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "body",
+     "op": "call_module",
+     "target": "body",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "chunk",
+     "op": "call_method",
+     "target": "chunk",
+     "args": [
+      {
+       "node": "body"
+      },
+      2,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "short"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tanh",
+     "op": "call_method",
+     "target": "tanh",
+     "args": [
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_",
+     "op": "call_method",
+     "target": "mul_",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "tanh"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "mul_"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.2.short",
+   "class": "Identity",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2.body",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "SiLU"
+    ],
+    [
+     "2",
+     "DOConv2d"
+    ],
+    [
+     "3",
+     "SiLU"
+    ],
+    [
+     "4",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2.body.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.2.body.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2.body.1",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2.body.2",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.2.body.2.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2.body.3",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "blocks_2.2.body.4",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     96,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      96,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "blocks_2.2.body.4.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "SMB"
+    ],
+    [
+     "1",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "end_block.0",
+   "class": "SMB",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48
+   },
+   "params": [],
+   "children": [
+    [
+     "short",
+     "Identity"
+    ],
+    [
+     "body",
+     "Sequential"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "body",
+     "op": "call_module",
+     "target": "body",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "chunk",
+     "op": "call_method",
+     "target": "chunk",
+     "args": [
+      {
+       "node": "body"
+      },
+      2,
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      0
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "getitem_1",
+     "op": "call_function",
+     "target": "operator.getitem",
+     "args": [
+      {
+       "node": "chunk"
+      },
+      1
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "short",
+     "op": "call_module",
+     "target": "short",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "add",
+     "op": "call_function",
+     "target": "operator.add",
+     "args": [
+      {
+       "node": "getitem"
+      },
+      {
+       "node": "short"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "tanh",
+     "op": "call_method",
+     "target": "tanh",
+     "args": [
+      {
+       "node": "getitem_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "mul_",
+     "op": "call_method",
+     "target": "mul_",
+     "args": [
+      {
+       "node": "add"
+      },
+      {
+       "node": "tanh"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "mul_"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "end_block.0.short",
+   "class": "Identity",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block.0.body",
+   "class": "Sequential",
+   "arch": false,
+   "attrs": {},
+   "params": [],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "SiLU"
+    ],
+    [
+     "2",
+     "DOConv2d"
+    ],
+    [
+     "3",
+     "SiLU"
+    ],
+    [
+     "4",
+     "DOConv2d"
+    ]
+   ],
+   "graph": null
+  },
+  {
+   "path": "end_block.0.body.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "end_block.0.body.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block.0.body.1",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block.0.body.2",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "end_block.0.body.2.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block.0.body.3",
+   "class": "SiLU",
+   "arch": false,
+   "attrs": {
+    "inplace": true
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block.0.body.4",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     96,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      96,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "end_block.0.body.4.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 96,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      96,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      96
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "end_block.1",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     48,
+     48,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      48,
+      48,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      48,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "end_block.1.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 48,
+    "out_channels": 48,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      48,
+      48,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      48
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "upsampler",
+   "class": "UniUpsampleV4_light",
+   "arch": true,
+   "attrs": {},
+   "params": [
+    [
+     "MetaUpsample",
+     [
+      8
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "0",
+     "DOConv2d"
+    ],
+    [
+     "1",
+     "PixelShuffle"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "input_1",
+     "op": "placeholder",
+     "target": "input",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "_0",
+     "op": "call_module",
+     "target": "0",
+     "args": [
+      {
+       "node": "input_1"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "_1",
+     "op": "call_module",
+     "target": "1",
+     "args": [
+      {
+       "node": "_0"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "_1"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "upsampler.0",
+   "class": "DOConv2d",
+   "arch": true,
+   "attrs": {
+    "in_channels": 60,
+    "out_channels": 12,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": 1,
+    "dilation": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "groups": 1,
+    "D_mul": 9,
+    "DoW_shape": [
+     12,
+     60,
+     3,
+     3
+    ]
+   },
+   "params": [
+    [
+     "mul",
+     [
+      1
+     ]
+    ],
+    [
+     "W",
+     [
+      12,
+      60,
+      9
+     ]
+    ],
+    [
+     "D",
+     [
+      60,
+      9,
+      9
+     ]
+    ],
+    [
+     "d_diag",
+     [
+      60,
+      9,
+      9
+     ]
+    ],
+    [
+     "bias",
+     [
+      12
+     ]
+    ]
+   ],
+   "children": [
+    [
+     "eval_conv",
+     "Conv2d"
+    ]
+   ],
+   "graph": [
+    {
+     "name": "x",
+     "op": "placeholder",
+     "target": "x",
+     "args": [],
+     "kwargs": {}
+    },
+    {
+     "name": "eval_conv",
+     "op": "call_module",
+     "target": "eval_conv",
+     "args": [
+      {
+       "node": "x"
+      }
+     ],
+     "kwargs": {}
+    },
+    {
+     "name": "output",
+     "op": "output",
+     "target": "output",
+     "args": [
+      {
+       "node": "eval_conv"
+      }
+     ],
+     "kwargs": {}
+    }
+   ]
+  },
+  {
+   "path": "upsampler.0.eval_conv",
+   "class": "Conv2d",
+   "arch": false,
+   "attrs": {
+    "in_channels": 60,
+    "out_channels": 12,
+    "kernel_size": [
+     3,
+     3
+    ],
+    "stride": [
+     1,
+     1
+    ],
+    "padding": [
+     1,
+     1
+    ],
+    "dilation": [
+     1,
+     1
+    ],
+    "transposed": false,
+    "output_padding": [
+     0,
+     0
+    ],
+    "groups": 1,
+    "padding_mode": "zeros"
+   },
+   "params": [
+    [
+     "weight",
+     [
+      12,
+      60,
+      3,
+      3
+     ]
+    ],
+    [
+     "bias",
+     [
+      12
+     ]
+    ]
+   ],
+   "children": [],
+   "graph": null
+  },
+  {
+   "path": "upsampler.1",
+   "class": "PixelShuffle",
+   "arch": false,
+   "attrs": {
+    "upscale_factor": 2
+   },
+   "params": [],
+   "children": [],
+   "graph": null
+  }
+ ]
+}

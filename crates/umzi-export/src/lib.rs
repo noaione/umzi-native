@@ -11,6 +11,7 @@ mod gaterv3;
 mod generated;
 pub mod nn;
 pub mod package;
+mod smosr;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
@@ -37,7 +38,10 @@ type Exporter = fn(&checkpoint::State) -> Result<Model>;
 
 /// Native families: the Resselt architecture name, the top-level checkpoint
 /// module that identifies the family, and its exporter.
-const FAMILIES: [(&str, &str, Exporter); 1] = [("gaterv3", "gater_encode", gaterv3::export)];
+const FAMILIES: [(&str, &str, Exporter); 2] = [
+    ("gaterv3", "gater_encode", gaterv3::export),
+    ("smosr", "blocks_1", smosr::export),
+];
 
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {
     ExportError::Unsupported(message.into())
