@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Standalone CLI for running and inspecting Umzi .ummodel packages"
 
 [[bin]]
-name = "umzi_native"
+name = "umzi-cli"
 path = "src/main.rs"
 
 [dependencies]

@@ -92,6 +92,30 @@ pub struct TilePlan {
     pub replicate: bool,
 }
 
+pub const fn tile_origin(
+    index: i32,
+    count: i32,
+    length: i32,
+    core: i32,
+    step: i32,
+    flush_edges: bool,
+    even_scale: i32,
+) -> i32 {
+    if even_scale != 0 && count > 1 {
+        return (((index as i64) * (((length - core) / even_scale) as i64) / ((count - 1) as i64))
+            * (even_scale as i64)) as i32;
+    }
+    if flush_edges && index == count - 1 {
+        if length > core {
+            length - core
+        } else {
+            0
+        }
+    } else {
+        index * step
+    }
+}
+
 pub const fn tile_count(length: i32, overlap: i32, step: i32) -> i32 {
     if length <= overlap {
         1

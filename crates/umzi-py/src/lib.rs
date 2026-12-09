@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
-use numpy::{IntoPyArray, PyArray4, PyArrayMethods, PyUntypedArrayMethods};
+use numpy::{IntoPyArray, PyArray3, PyArray4, PyArrayMethods, PyUntypedArrayMethods, ndarray};
 use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use umzi_common::model::Dtype;
-use umzi_cuda::CudaError;
+use umzi_common::tiling::{OverlapMethod, PageFormat, TileLayout, TilingOptions};
 use umzi_infer::{
     CacheStatus, InferError, InferenceSession as RustSession, Precision, SessionOptions as RustOptions,
     Shape,
@@ -15,16 +16,12 @@ use umzi_infer::{
 fn to_py_err(err: InferError) -> PyErr {
     match err {
         InferError::OutOfMemory(msg) => PyMemoryError::new_err(msg),
-        InferError::Cuda(CudaError::OutOfMemory { operation }) => {
-            PyMemoryError::new_err(format!("{operation}: out of memory; try a smaller tile or batch"))
-        }
         InferError::InvalidArgument(msg) => PyValueError::new_err(msg),
         other => PyRuntimeError::new_err(other.to_string()),
     }
 }
 
 #[pyclass(module = "umzi_native", frozen)]
-#[derive(Clone)]
 pub struct TensorInfo {
     #[pyo3(get)]
     pub name: String,
@@ -34,7 +31,7 @@ pub struct TensorInfo {
     pub tensor_type: String,
 }
 
-#[pyclass(module = "umzi_native")]
+#[pyclass(module = "umzi_native", from_py_object)]
 #[derive(Clone)]
 pub struct SessionOptions {
     #[pyo3(get, set)]
@@ -83,21 +80,27 @@ impl SessionOptions {
 
 #[pyclass(module = "umzi_native")]
 pub struct InferenceSession {
-    inner: Option<RustSession>,
+    inner: Mutex<Option<RustSession>>,
 }
 
 impl InferenceSession {
-    fn session(&self) -> PyResult<&RustSession> {
+    fn lock_session(&self) -> PyResult<MutexGuard<'_, Option<RustSession>>> {
         self.inner
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("The Umzi session is closed"))
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("The Umzi session lock is poisoned"))
     }
+}
 
-    fn session_mut(&mut self) -> PyResult<&mut RustSession> {
-        self.inner
-            .as_mut()
-            .ok_or_else(|| PyRuntimeError::new_err("The Umzi session is closed"))
-    }
+fn open_ref(guard: &Option<RustSession>) -> PyResult<&RustSession> {
+    guard
+        .as_ref()
+        .ok_or_else(|| PyRuntimeError::new_err("The Umzi session is closed"))
+}
+
+fn open_mut(guard: &mut Option<RustSession>) -> PyResult<&mut RustSession> {
+    guard
+        .as_mut()
+        .ok_or_else(|| PyRuntimeError::new_err("The Umzi session is closed"))
 }
 
 fn cache_status_str(status: CacheStatus) -> &'static str {
@@ -167,12 +170,13 @@ impl InferenceSession {
         };
         let session = RustSession::open(model_path, rust_opts).map_err(to_py_err)?;
         Ok(Self {
-            inner: Some(session),
+            inner: Mutex::new(Some(session)),
         })
     }
 
-    fn close(&mut self) {
-        self.inner = None;
+    fn close(&self) -> PyResult<()> {
+        *self.lock_session()? = None;
+        Ok(())
     }
 
     fn __enter__(slf: Py<Self>) -> PyResult<Py<Self>> {
@@ -180,32 +184,38 @@ impl InferenceSession {
     }
 
     #[pyo3(signature = (*_args))]
-    fn __exit__(&mut self, _args: Vec<Py<PyAny>>) {
-        self.close();
+    fn __exit__(&self, _args: Vec<Py<PyAny>>) -> PyResult<()> {
+        self.close()
     }
 
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner.is_none()
+    fn closed(&self) -> PyResult<bool> {
+        Ok(self.lock_session()?.is_none())
     }
 
     #[getter]
     fn kernel(&self) -> PyResult<&'static str> {
-        Ok(self.session()?.model_info().kernel)
+        let guard = self.lock_session()?;
+        Ok(open_ref(&guard)?.model_info().kernel)
     }
 
     #[getter]
     fn scale_factor(&self) -> PyResult<u32> {
-        Ok(self.session()?.model_info().scale)
+        let guard = self.lock_session()?;
+        Ok(open_ref(&guard)?.model_info().scale)
     }
 
     #[getter]
     fn context(&self) -> PyResult<u32> {
-        Ok(self.session()?.model_info().context)
+        let guard = self.lock_session()?;
+        Ok(open_ref(&guard)?.model_info().context)
     }
 
     fn get_inputs(&self, py: Python<'_>) -> PyResult<Vec<TensorInfo>> {
-        let io = self.session()?.tensors();
+        let io = {
+            let guard = self.lock_session()?;
+            open_ref(&guard)?.tensors()
+        };
         Ok(vec![tensor_info_py(
             py,
             io.input.name,
@@ -215,7 +225,10 @@ impl InferenceSession {
     }
 
     fn get_outputs(&self, py: Python<'_>) -> PyResult<Vec<TensorInfo>> {
-        let io = self.session()?.tensors();
+        let io = {
+            let guard = self.lock_session()?;
+            open_ref(&guard)?.tensors()
+        };
         Ok(vec![tensor_info_py(
             py,
             io.output.name,
@@ -224,14 +237,18 @@ impl InferenceSession {
         )?])
     }
 
-    fn prepare(&mut self, shape: Vec<u32>) -> PyResult<()> {
+    fn prepare(&self, shape: Vec<u32>) -> PyResult<()> {
         let shape = Shape::from_dims(&shape).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        self.session_mut()?.prepare(shape).map_err(to_py_err)
+        let mut guard = self.lock_session()?;
+        open_mut(&mut guard)?.prepare(shape).map_err(to_py_err)
     }
 
     fn estimate_memory<'py>(&self, py: Python<'py>, shape: Vec<u32>) -> PyResult<Bound<'py, PyDict>> {
         let shape = Shape::from_dims(&shape).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mem = self.session()?.estimate_memory(shape).map_err(to_py_err)?;
+        let mem = {
+            let guard = self.lock_session()?;
+            open_ref(&guard)?.estimate_memory(shape).map_err(to_py_err)?
+        };
         let buffers = PyDict::new(py);
         buffers.set_item("weights", mem.buffer_bytes[0])?;
         buffers.set_item("activations", mem.buffer_bytes[1])?;
@@ -250,7 +267,8 @@ impl InferenceSession {
     }
 
     fn get_session_info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let sess = self.session()?;
+        let guard = self.lock_session()?;
+        let sess = open_ref(&guard)?;
         let info = sess.session_info();
         let stages = PyDict::new(py);
         stages.set_item("model", info.model_load_ms)?;
@@ -297,12 +315,13 @@ impl InferenceSession {
 
     #[pyo3(signature = (output_names, input_feed))]
     fn run<'py>(
-        &mut self,
+        &self,
         py: Python<'py>,
         output_names: Option<Vec<String>>,
         input_feed: BTreeMap<String, Bound<'py, PyAny>>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        let sess = self.session_mut()?;
+        let mut guard = self.lock_session()?;
+        let sess = open_mut(&mut guard)?;
         let io_meta = sess.tensors();
         if let Some(names) = &output_names
             && !names.is_empty()
@@ -382,9 +401,392 @@ impl InferenceSession {
             }
         }
     }
+
+    #[pyo3(signature = (
+        image,
+        *,
+        tile_size,
+        batch_size,
+        overlap = 0,
+        tiling = "fixed".to_string(),
+        overlap_method = "centered".to_string(),
+        background = "white".to_string(),
+        output_dtype = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn run_tiled<'py>(
+        &self,
+        py: Python<'py>,
+        image: Bound<'py, PyAny>,
+        tile_size: i64,
+        batch_size: i64,
+        overlap: i64,
+        tiling: String,
+        overlap_method: String,
+        background: String,
+        output_dtype: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let layout = match tiling.as_str() {
+            "fixed" | "variable" => TileLayout::Default,
+            "even" => TileLayout::Even,
+            "fewest-even" => TileLayout::FewestEven,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "tiling must be 'fixed', 'variable', 'even', or 'fewest-even'",
+                ));
+            }
+        };
+        let variable = tiling == "variable";
+        let ov_method = match overlap_method.as_str() {
+            "centered" => OverlapMethod::Centered,
+            "linear" => OverlapMethod::Linear,
+            _ => return Err(PyValueError::new_err("overlap_method must be 'centered' or 'linear'")),
+        };
+        let bg = match background.as_str() {
+            "white" => 255u32,
+            "black" => 0u32,
+            _ => return Err(PyValueError::new_err("background must be 'white' or 'black'")),
+        };
+        let np = py.import("numpy")?;
+        let raw_out = if let Some(dt) = output_dtype {
+            let dtype = np.call_method1("dtype", (dt,))?;
+            let f32_dt = np.call_method1("dtype", ("float32",))?;
+            let u8_dt = np.call_method1("dtype", ("uint8",))?;
+            if dtype.eq(&f32_dt)? {
+                true
+            } else if dtype.eq(&u8_dt)? {
+                false
+            } else {
+                return Err(PyValueError::new_err("output_dtype must be uint8 or float32"));
+            }
+        } else {
+            false
+        };
+
+        let arr = image
+            .cast::<PyArray3<u8>>()
+            .map_err(|_| PyTypeError::new_err("The GPU tiler expects a uint8 NumPy image"))?;
+        let ro = arr.readonly();
+        let shape = ro.shape();
+        let mut guard = self.lock_session()?;
+        let sess = open_mut(&mut guard)?;
+        let io_meta = sess.tensors();
+        let in_ch = io_meta.input.shape.dimensions[1] as usize;
+        let out_ch = io_meta.output.shape.dimensions[1] as usize;
+        if shape.len() != 3 || shape[2] != in_ch {
+            return Err(PyValueError::new_err(
+                "The GPU tiler expects a contiguous HWC image with the model's input channels",
+            ));
+        }
+        let in_slice = ro
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("The GPU tiler expects a contiguous HWC image"))?;
+        let height = shape[0] as u32;
+        let width = shape[1] as u32;
+        let info = sess.model_info();
+        if tile_size < 1
+            || batch_size < 1
+            || overlap < 0
+            || height == 0
+            || width == 0
+            || (ov_method == OverlapMethod::Linear && overlap >= tile_size - 2 * (info.context as i64))
+        {
+            return Err(PyValueError::new_err("Invalid GPU tiling dimensions or overlap"));
+        }
+
+        let opts = TilingOptions {
+            tile_size: tile_size as u32,
+            batch_size: batch_size as u32,
+            overlap: overlap as u32,
+            background: bg,
+            output_format: if raw_out { PageFormat::Float32 } else { PageFormat::U8 },
+            overlap_method: ov_method,
+            layout,
+        };
+        let out_h = (height * info.scale) as usize;
+        let out_w = (width * info.scale) as usize;
+        if raw_out {
+            let mut out_vec = vec![0f32; out_h * out_w * out_ch];
+            let out_bytes: &mut [u8] = unsafe {
+                std::slice::from_raw_parts_mut(out_vec.as_mut_ptr().cast(), out_vec.len() * 4)
+            };
+            sess.run_tiled(height, width, opts, in_slice, out_bytes, variable)
+                .map_err(to_py_err)?;
+            let out_arr = ndarray::Array3::from_shape_vec((out_h, out_w, out_ch), out_vec)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+                .into_pyarray(py)
+                .into_any()
+                .unbind();
+            Ok(out_arr)
+        } else {
+            let mut out_vec = vec![0u8; out_h * out_w * out_ch];
+            sess.run_tiled(height, width, opts, in_slice, &mut out_vec, variable)
+                .map_err(to_py_err)?;
+            let out_arr = ndarray::Array3::from_shape_vec((out_h, out_w, out_ch), out_vec)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+                .into_pyarray(py)
+                .into_any()
+                .unbind();
+            Ok(out_arr)
+        }
+    }
+
+    #[pyo3(signature = (
+        height,
+        width,
+        *,
+        tile_size,
+        batch_size,
+        overlap = 0,
+        tiling = "fixed".to_string(),
+        overlap_method = "centered".to_string(),
+        output_dtype = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn estimate_tiled_memory<'py>(
+        &self,
+        py: Python<'py>,
+        height: i64,
+        width: i64,
+        tile_size: i64,
+        batch_size: i64,
+        overlap: i64,
+        tiling: String,
+        overlap_method: String,
+        output_dtype: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        if !matches!(tiling.as_str(), "fixed" | "variable" | "even" | "fewest-even") {
+            return Err(PyValueError::new_err(
+                "tiling must be 'fixed', 'variable', 'even', or 'fewest-even'",
+            ));
+        }
+        if !matches!(overlap_method.as_str(), "centered" | "linear") {
+            return Err(PyValueError::new_err("overlap_method must be 'centered' or 'linear'"));
+        }
+        let raw = if let Some(dt) = output_dtype {
+            let np = py.import("numpy")?;
+            let dtype = np.call_method1("dtype", (dt,))?;
+            let f32_dt = np.call_method1("dtype", ("float32",))?;
+            let u8_dt = np.call_method1("dtype", ("uint8",))?;
+            if dtype.eq(&f32_dt)? {
+                true
+            } else if dtype.eq(&u8_dt)? {
+                false
+            } else {
+                return Err(PyValueError::new_err("output_dtype must be uint8 or float32"));
+            }
+        } else {
+            false
+        };
+
+        let guard = self.lock_session()?;
+        let sess = open_ref(&guard)?;
+        let info = sess.model_info();
+        let scale = info.scale as i64;
+        let context = info.context as i64;
+        if height.min(width).min(tile_size).min(batch_size).min(scale) < 1
+            || height.max(width).max(tile_size) * scale >= i32::MAX as i64
+            || batch_size >= i32::MAX as i64
+            || overlap < 0
+            || (overlap_method == "linear" && overlap >= tile_size - 2 * context)
+        {
+            return Err(PyValueError::new_err("Invalid GPU tiling dimensions or overlap"));
+        }
+
+        let io = sess.tensors();
+        let in_channels = io.input.shape.dimensions[1] as i64;
+        let out_channels = io.output.shape.dimensions[1] as i64;
+        let elem_bytes = io.input.dtype.element_bytes() as i64;
+
+        let core = tile_size - 2 * context;
+        let eff_overlap = if overlap_method == "centered" {
+            overlap.min(core / 2)
+        } else {
+            overlap
+        };
+        let step = 1.max(core - eff_overlap);
+        let cols = if width <= eff_overlap { 1 } else { 1 + (width - eff_overlap - 1) / step };
+        let rows = if height <= eff_overlap { 1 } else { 1 + (height - eff_overlap - 1) / step };
+
+        let (tile_h, tile_w, actual_batch) = if matches!(tiling.as_str(), "even" | "fewest-even") {
+            let minimum = if info.kernel == "gaterv3" { tile_size.min(128) } else { 1 };
+            let even_edge = |length: i64, count: i64| -> i64 {
+                let needed = minimum.max((length + (count - 1) * eff_overlap + count - 1) / count + 2 * context);
+                if tiling == "even" {
+                    let aligned = ((needed + 15) / 16) * 16;
+                    if aligned <= tile_size { aligned } else { needed }
+                } else {
+                    needed
+                }
+            };
+            (even_edge(height, rows), even_edge(width, cols), batch_size.min(rows * cols))
+        } else {
+            (tile_size, tile_size, batch_size)
+        };
+
+        let tile_shape = Shape::nchw(
+            actual_batch as u32,
+            in_channels as u32,
+            tile_h as u32,
+            tile_w as u32,
+        );
+        let mem = sess.estimate_memory(tile_shape).map_err(to_py_err)?;
+        let model_shape_bytes = mem.buffer_bytes[1] + mem.buffer_bytes[2] + mem.buffer_bytes[3];
+
+        let align_up = |v: u64| -> u64 { ((v + 255) / 256) * 256 };
+        let core_h = tile_h - 2 * context;
+        let core_w = tile_w - 2 * context;
+        let out_tile_h = core_h * scale;
+        let out_tile_w = core_w * scale;
+        let source_size = (width * height * in_channels) as u64;
+        let max_input = (actual_batch * in_channels * tile_h * tile_w * elem_bytes) as u64;
+        let max_output = (actual_batch * out_channels * out_tile_h * out_tile_w * elem_bytes) as u64;
+        let out_width = width * scale;
+        let out_height = height * scale;
+        let num_pixels = (out_width * out_height) as u64;
+        let result_size = num_pixels * (out_channels as u64) * if raw { 4 } else { 1 };
+
+        let (sum_size, weight_size) = if eff_overlap > 0 {
+            let accum_pixels = if !raw {
+                let out_step_y = 1.max(core_h - eff_overlap) * scale;
+                let max_batch_rows = if actual_batch > 1 { 1 + (actual_batch - 2) / cols } else { 0 };
+                let strip_h = out_height.min(max_batch_rows * out_step_y + out_tile_h);
+                (out_width * strip_h) as u64
+            } else {
+                num_pixels
+            };
+            (accum_pixels * (out_channels as u64) * 4, accum_pixels * 4)
+        } else {
+            (0, 0)
+        };
+
+        let mut arena_bytes = 0u64;
+        for sz in [
+            source_size,
+            max_input,
+            max_output,
+            sum_size,
+            weight_size,
+            if raw && eff_overlap > 0 { 0 } else { result_size },
+        ] {
+            if sz > 0 {
+                arena_bytes += align_up(sz);
+            }
+        }
+        let needed_bytes = model_shape_bytes + arena_bytes;
+
+        let buffers = PyDict::new(py);
+        buffers.set_item("weights", mem.buffer_bytes[0])?;
+        buffers.set_item("activations", mem.buffer_bytes[1])?;
+        buffers.set_item("workspace", mem.buffer_bytes[2])?;
+        buffers.set_item("rgb_io", mem.buffer_bytes[3])?;
+
+        let dict = PyDict::new(py);
+        dict.set_item("shape", tile_shape.as_slice().to_vec())?;
+        dict.set_item("buffer_bytes", buffers)?;
+        dict.set_item("shape_bytes", model_shape_bytes)?;
+        dict.set_item("total_bytes", mem.buffer_bytes[0] + model_shape_bytes)?;
+        dict.set_item("device_free_bytes", mem.device_free)?;
+        dict.set_item("device_total_bytes", mem.device_total)?;
+        dict.set_item("tile_shape", tile_shape.as_slice().to_vec())?;
+        dict.set_item("tiling_arena_bytes", arena_bytes)?;
+        dict.set_item("needed_bytes", needed_bytes)?;
+        Ok(dict)
+    }
+
+    #[pyo3(signature = (
+        height,
+        width,
+        *,
+        default_tile,
+        batch_size = 1,
+        overlap = 0,
+        candidates = vec![1024, 768],
+        whole_page = false,
+        max_whole_tile = 2048,
+        tiling = "even".to_string(),
+        overlap_method = "centered".to_string(),
+        output_dtype = None,
+        headroom_fraction = 0.125
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn fit_tile_size<'py>(
+        &self,
+        py: Python<'py>,
+        height: i64,
+        width: i64,
+        default_tile: i64,
+        batch_size: i64,
+        overlap: i64,
+        candidates: Vec<i64>,
+        whole_page: bool,
+        max_whole_tile: i64,
+        tiling: String,
+        overlap_method: String,
+        output_dtype: Option<Bound<'py, PyAny>>,
+        headroom_fraction: f64,
+    ) -> PyResult<i64> {
+        if !(0.0..1.0).contains(&headroom_fraction) {
+            return Err(PyValueError::new_err("headroom_fraction must be in [0, 1)"));
+        }
+        if whole_page {
+            let min_whole = candidates.iter().copied().max().unwrap_or(default_tile);
+            if let Some(whole) = whole_page_tile(height.max(width), min_whole, max_whole_tile, 16)
+                && let Ok(est) = self.estimate_tiled_memory(
+                    py,
+                    height,
+                    width,
+                    whole,
+                    batch_size,
+                    overlap,
+                    tiling.clone(),
+                    overlap_method.clone(),
+                    output_dtype.clone(),
+                )
+            {
+                let needed: u64 = est.get_item("needed_bytes")?.unwrap().extract()?;
+                let free: u64 = est.get_item("device_free_bytes")?.unwrap().extract()?;
+                if needed <= free {
+                    return Ok(whole);
+                }
+            }
+        }
+        let mut filtered: Vec<i64> = candidates.into_iter().filter(|&t| t > default_tile).collect();
+        filtered.sort_unstable_by(|a, b| b.cmp(a));
+        for candidate in filtered {
+            if let Ok(est) = self.estimate_tiled_memory(
+                py,
+                height,
+                width,
+                candidate,
+                batch_size,
+                overlap,
+                tiling.clone(),
+                overlap_method.clone(),
+                output_dtype.clone(),
+            ) {
+                let needed: u64 = est.get_item("needed_bytes")?.unwrap().extract()?;
+                let free: u64 = est.get_item("device_free_bytes")?.unwrap().extract()?;
+                let total: u64 = est.get_item("device_total_bytes")?.unwrap().extract()?;
+                let headroom = (total as f64 * headroom_fraction) as u64;
+                if needed <= free.saturating_sub(headroom) {
+                    return Ok(candidate);
+                }
+            }
+        }
+        Ok(default_tile)
+    }
 }
 
-use numpy::ndarray;
+#[pyfunction]
+#[pyo3(signature = (side, *, min_tile = 1024, max_tile = 2048, alignment = 16))]
+fn whole_page_tile(side: i64, min_tile: i64, max_tile: i64, alignment: i64) -> Option<i64> {
+    if side > min_tile && side <= max_tile {
+        Some(((side + alignment - 1) / alignment) * alignment)
+    } else {
+        None
+    }
+}
 
 #[pyfunction]
 #[pyo3(signature = (*directories, include_cufft = false))]
@@ -400,5 +802,6 @@ fn umzi_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TensorInfo>()?;
     m.add_class::<InferenceSession>()?;
     m.add_function(wrap_pyfunction!(load_cuda_libraries, m)?)?;
+    m.add_function(wrap_pyfunction!(whole_page_tile, m)?)?;
     Ok(())
 }

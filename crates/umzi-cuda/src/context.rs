@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, CString, c_int, c_void};
 use std::ptr;
 
 use sha2::{Digest as Sha2Digest, Sha256};
@@ -416,6 +416,22 @@ impl Drop for CudaGraphExec {
             }
         }
     }
+}
+
+pub fn set_func_max_dynamic_shared_size(function: CUfunction, bytes: usize) -> Result<()> {
+    let api = CudaRuntime::driver()?;
+    let value = c_int::try_from(bytes)
+        .map_err(|_| CudaError::Unsupported(format!("Shared memory size overflow: {bytes}")))?;
+    check_cuda(
+        unsafe {
+            (api.cu_func_set_attribute)(
+                function,
+                CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                value,
+            )
+        },
+        "cuFuncSetAttribute",
+    )
 }
 
 pub fn launch_kernel(

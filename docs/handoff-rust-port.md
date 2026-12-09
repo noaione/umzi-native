@@ -16,25 +16,28 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    - `tiling.rs`: `TilingOptions`, `TilingConstraints`, `TileGroup`, `TilePlan`, `tile_count`, `align_tile`, `even_tile_size`, `plan_tiles`.
    - `binary.rs` & `error.rs`: `BinaryReader`, `CommonError`.
 
-2. **`crates/umzi-cuda`** (NVRTC + Driver + cuDNN 9 Backend Graph ready; cuBLASLt/cuFFT/legacy-conv safe wrappers pending)
+2. **`crates/umzi-cuda`** (NVRTC + Driver + cuDNN 9 Backend Graph + cuFFT 12 + plan cache ready; cuBLASLt/legacy-conv safe wrappers pending)
    - `build.rs`: Discovers CUDA 13 (`UMZI_CUDA_ROOT` → `python` `nvidia.cu13` → `CUDA_PATH` / `/usr/local/cuda*`) and NVRTC (`UMZI_NVRTC_ROOT` → same roots), compiles `native/kernels/*/kernels.cu` + `native/tiling/kernels.cu` via NVRTC into `$OUT_DIR/kernels/*.cubin` + `compute_86.ptx`, and emits `$OUT_DIR/embedded_kernels.rs` using `include_bytes!()`. Supports `UMZI_CUDA_ARCHES` and `UMZI_SKIP_NVRTC=1`.
    - `sys/`: Raw FFI definitions and constants for CUDA Driver (`cuda.rs`), cuBLASLt 13 (`cublaslt.rs`), cuDNN 9 legacy + Backend Graph API (`cudnn.rs`), cuFFT 12 (`cufft.rs`), and NVML (`nvml.rs`).
    - `loader.rs`: `libloading`-based dynamic loader (`CudaRuntime`, `load_cuda_libraries`) checking already-loaded modules (`GetModuleHandleW` / `dlopen(..., RTLD_NOLOAD)`) before loading explicit directories (with `cudnn_graph*` loaded first).
    - `context.rs` & `memory.rs`: `PrimaryContext`, `ContextScope`, `CudaModule`, `CudaStream`, `CudaEvent`, `CudaGraphExec`, `launch_kernel`, `drain_failure`, `hash_driver_version`, `hash_plan_environment`, `DeviceBuffer`, `PinnedBuffer`, `device_used_bytes`, `device_vram_info`, `require_device_memory`, `float_to_half`, async `memcpy`/`memset` helpers.
    - `cudnn_graph.rs`: `CudnnHandleGuard`, `CudnnDescriptor`, `CudnnConvGraph`, `CudnnBackendPlan`, `bind_conv_variant`, `run_cudnn_backend_plan`, `time_cudnn_backend_plan`, `finalize_cudnn_plan_json`.
+   - `cufft.rs`: `CufftPlan` (RAII 2D R2C/C2R plans with external work area & stream binding) and `estimate_many_2d`.
+   - `plan_cache.rs`: `CudaPlanCache` (`PlanShape`, `GemmChoice`, `ConvChoice`, `JsonPlanChoice` `.umplan` serialization).
 
-3. **`crates/umzi-infer`** (`InferenceSession` + `smosr` ported; `tiler.rs` and 6 kernels remaining)
+3. **`crates/umzi-infer`** (`InferenceSession`, `PageTiler`, `smosr`, and `figsr` ported; 5 kernels remaining)
    - `session.rs` & `kernel.rs`: `InferenceSession`, `SessionOptions`, `SessionInfo`, `MemoryInfo`, `CacheStatus`, `KernelSession` trait.
-   - `kernels/smosr.rs`: Full 1:1 port of `native/kernels/smosr/runner.cpp` (schema 1 & 2, FP32/mixed/FP16, `tune_convolutions`, `fp16_accumulation`, `fuse_silu` + fallback, `.umplan` caching, CUDA Graph capture/replay, `clone_shared`, diagnostics).
-   - `kernels/mod.rs`: Dispatches `SMoSR` to `SmosrSession`; `figsr`, `moesr`, `mosr`, `gfisrv2`, `gaterv2`, `gaterv3` return `InferError::Unimplemented`.
-   - `tiler.rs`: Placeholder for `PageTiler` (`native/runtime/tiling.cpp`).
+   - `tiler.rs`: Full port of `PageTiler` and `run_tiled` (`native/runtime/tiling.cpp`), including fixed/variable/even/fewest-even layouts, centered & linear overlap blending, ring-strip finalization, and LRU edge runner cache (`clone_shared` + package reload fallback).
+   - `kernels/smosr.rs`: Full 1:1 port of `native/kernels/smosr/runner.cpp`.
+   - `kernels/figsr.rs`: Full 1:1 port of `native/kernels/figsr/runner.cpp` (schema 1, FP32/mixed/FP16, `fp32_nchw`, `fp16_expand_accumulation`, `fuse_row_gate`, `fuse_expand_gate`, cuFFT 12 R2C/C2R, `CudaPlanCache` JSON plan tuning, fallback, `clone_shared`).
+   - `kernels/mod.rs`: Dispatches `SMoSR` and `FiGSR`; `moesr`, `mosr`, `gfisrv2`, `gaterv2`, `gaterv3` return `InferError::Unimplemented`.
 
 4. **`crates/umzi-cli`**
    - `main.rs`: `umzi_native` CLI with `read` and `run` subcommands.
 
 5. **`crates/umzi-py`**
-   - `lib.rs`: `PyO3` (`0.30.1`, `abi3-py312`) + `numpy` (`0.30.0` with `half`) `cdylib` exposing module `umzi_native` with `SessionOptions`, `TensorInfo`, `InferenceSession` (`__enter__`/`__exit__`, `close`, `closed`, `kernel`, `scale_factor`, `context`, `get_inputs`, `get_outputs`, `prepare`, `estimate_memory`, `get_session_info`, `run`), and `load_cuda_libraries`.
-   - Not yet exposed on `umzi-py`: `run_tiled`, `estimate_tiled_memory`, `fit_tile_size`, `whole_page_tile`, `peek_model` / model info dataclasses, and `maturin` wiring in `pyproject.toml`.
+   - `lib.rs`: `PyO3` (`0.30.1`, `abi3-py312`) + `numpy` (`0.30.0` with `half`) `cdylib` exposing module `umzi_native` with `SessionOptions`, `TensorInfo`, `InferenceSession` (`__enter__`/`__exit__`, `close`, `closed`, `kernel`, `scale_factor`, `context`, `get_inputs`, `get_outputs`, `prepare`, `estimate_memory`, `get_session_info`, `run`, `run_tiled`, `estimate_tiled_memory`, `fit_tile_size`), `whole_page_tile`, and `load_cuda_libraries`.
+   - Not yet exposed on `umzi-py`: `peek_model` / model info dataclasses, and `maturin` wiring in `pyproject.toml`.
 
 ---
 
@@ -67,7 +70,6 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
    Then run `smosr` on `output\vram-check\models\smosr.ummodel` (via `umzi_native.exe run` or a Rust test) and compare output vs. the existing C++ `umzi_native.dll` / FP32 reference.
 
 2. **Next implementation milestones:**
-   - Port `PageTiler` (`native/runtime/tiling.cpp` → `crates/umzi-infer/src/tiler.rs`) and `umzi_session_run_tiled` / `run_tiled_variable`.
-   - Port `CudaPlanCache` (`native/common/cuda_plan_cache.h`) + safe `cuBLASLt` / `cuFFT` / legacy-cuDNN wrappers in `crates/umzi-cuda`.
-   - Port remaining 6 kernel runners in order of complexity: `figsr` → `moesr` → `mosr` → `gfisrv2` → `gaterv2` → `gaterv3`.
-   - Expose `run_tiled`, `peek_model`, and tiling helpers in `crates/umzi-py`, then switch `pyproject.toml` to `maturin` (`abi3-py312`) while preserving `umzi_native.exporter`.
+   - Add safe `cuBLASLt` / legacy-cuDNN wrappers in `crates/umzi-cuda`.
+   - Port remaining 5 kernel runners in order of complexity: `moesr` → `mosr` → `gfisrv2` → `gaterv2` → `gaterv3`.
+   - Expose `peek_model` / model info dataclasses in `crates/umzi-py`, then switch `pyproject.toml` to `maturin` (`abi3-py312`) while preserving `umzi_native.exporter`.

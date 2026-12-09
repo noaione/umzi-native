@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use umzi_common::model::IoDesc;
-use umzi_common::{ModelInfo, ModelPackage, Precision, Shape, TilingOptions};
+use umzi_common::{Digest, ModelInfo, ModelPackage, Precision, Shape, TileLayout, TilingOptions};
 use umzi_cuda::load_cuda_libraries;
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
 use crate::kernels::open_kernel;
-use crate::tiler::PageTiler;
+use crate::tiler::{PageTiler, run_tiled as tiler_run};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
@@ -64,8 +65,12 @@ impl Default for SessionOptions {
 
 pub struct InferenceSession {
     kernel: Box<dyn KernelSession>,
-    _tiler: Option<PageTiler>,
+    tiler: Option<PageTiler>,
     model_load_ms: f64,
+    model_path: PathBuf,
+    digest: Digest,
+    options: SessionOptions,
+    edge_package: Option<Arc<ModelPackage>>,
 }
 
 impl InferenceSession {
@@ -75,18 +80,24 @@ impl InferenceSession {
                 "device_id must be a non-negative CUDA device index".into(),
             ));
         }
+        let model_path = std::path::absolute(model_path)?;
         let start = Instant::now();
-        let package = ModelPackage::open(model_path)?;
+        let package = ModelPackage::open(&model_path)?;
         if !options.dll_dirs.is_empty() {
             let dirs: Vec<&Path> = options.dll_dirs.iter().map(PathBuf::as_path).collect();
             load_cuda_libraries(&dirs, package.family.requires_cufft())?;
         }
+        let digest = package.digest;
         let kernel = open_kernel(&package, &options)?;
         let model_load_ms = start.elapsed().as_secs_f64() * 1000.0;
         Ok(Self {
             kernel,
-            _tiler: None,
+            tiler: None,
             model_load_ms,
+            model_path,
+            digest,
+            options,
+            edge_package: None,
         })
     }
 
@@ -123,14 +134,61 @@ impl InferenceSession {
 
     pub fn run_tiled(
         &mut self,
-        _height: u32,
-        _width: u32,
-        _options: TilingOptions,
-        _input: &[u8],
-        _output: &mut [u8],
-        _variable: bool,
+        height: u32,
+        width: u32,
+        options: TilingOptions,
+        input: &[u8],
+        output: &mut [u8],
+        variable: bool,
     ) -> Result<()> {
-        Err(InferError::Unimplemented("GPU page tiler"))
+        let needs_edge = variable || options.layout != TileLayout::Default;
+        if needs_edge {
+            let kernel = &mut *self.kernel;
+            let tiler = &mut self.tiler;
+            let device_id = self.options.device_id;
+            let edge_package = &mut self.edge_package;
+            let model_path = &self.model_path;
+            let digest = self.digest;
+            let sess_options = &self.options;
+            let edge_open = |base: &dyn KernelSession| -> Result<Box<dyn KernelSession>> {
+                if let Some(cloned) = base.clone_shared() {
+                    return Ok(cloned);
+                }
+                if edge_package.is_none() {
+                    let loaded = ModelPackage::open(model_path)?;
+                    if loaded.digest != digest {
+                        return Err(InferError::InvalidArgument(
+                            "The Umzi model package changed while the variable tiler session was open".into(),
+                        ));
+                    }
+                    *edge_package = Some(Arc::new(loaded));
+                }
+                open_kernel(edge_package.as_ref().unwrap(), sess_options)
+            };
+            tiler_run(
+                kernel,
+                tiler,
+                device_id,
+                height,
+                width,
+                options,
+                input,
+                output,
+                Some(edge_open),
+            )
+        } else {
+            tiler_run::<fn(&dyn KernelSession) -> Result<Box<dyn KernelSession>>>(
+                &mut *self.kernel,
+                &mut self.tiler,
+                self.options.device_id,
+                height,
+                width,
+                options,
+                input,
+                output,
+                None,
+            )
+        }
     }
 
     pub fn session_info(&self) -> SessionInfo {

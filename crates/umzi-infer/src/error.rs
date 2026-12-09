@@ -9,8 +9,8 @@ pub enum InferError {
     #[error(transparent)]
     Common(#[from] CommonError),
 
-    #[error(transparent)]
-    Cuda(#[from] CudaError),
+    #[error("{0}")]
+    Cuda(CudaError),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -23,4 +23,15 @@ pub enum InferError {
 
     #[error("{0}")]
     InvalidArgument(String),
+}
+
+impl From<CudaError> for InferError {
+    fn from(err: CudaError) -> Self {
+        match err {
+            CudaError::OutOfMemory { operation } => {
+                Self::OutOfMemory(format!("{operation}: out of memory; try a smaller tile or batch"))
+            }
+            other => Self::Cuda(other),
+        }
+    }
 }
