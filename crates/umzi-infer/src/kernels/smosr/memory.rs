@@ -1,0 +1,139 @@
+//! Shape validation, arena buffer layout and per-shape buffer sizing and release.
+
+use umzi_common::Shape;
+use umzi_cuda::DeviceBuffer;
+
+use super::{CONTEXT_PIXELS, FEATURES, SCALE, SmosrSession, TABLE_BYTES};
+use crate::error::{InferError, Result};
+use crate::kernels::ensure_staging;
+
+const RGB_OFFSET: usize = 0;
+const SAVED_OFFSET: usize = 16;
+const STATE_OFFSET: usize = SAVED_OFFSET + FEATURES as usize;
+const ACTIVATED_OFFSET: usize = STATE_OFFSET + FEATURES as usize;
+const PROJECTION_OFFSET: usize = ACTIVATED_OFFSET + FEATURES as usize;
+pub(super) const ARENA_CHANNELS: usize = PROJECTION_OFFSET + 2 * (FEATURES as usize);
+
+pub(super) const BUFFER_OFFSETS: [usize; 8] = [
+    ACTIVATED_OFFSET,  // RgbInput
+    RGB_OFFSET,        // RgbSkip
+    SAVED_OFFSET,      // Saved
+    STATE_OFFSET,      // State
+    PROJECTION_OFFSET, // Hidden
+    ACTIVATED_OFFSET,  // Activated
+    PROJECTION_OFFSET, // Projection
+    SAVED_OFFSET,      // Joined
+];
+
+#[derive(Clone, Copy)]
+pub(super) enum Buffer {
+    RgbInput = 0,
+    RgbSkip = 1,
+    Saved = 2,
+    State = 3,
+    Hidden = 4,
+    Activated = 5,
+    Projection = 6,
+    Joined = 7,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SmosrShape {
+    pub(super) n: i32,
+    pub(super) h: i32,
+    pub(super) w: i32,
+}
+
+impl SmosrShape {
+    pub(super) const fn pixels(self) -> usize {
+        (self.n as usize) * (self.h as usize) * (self.w as usize)
+    }
+
+    pub(super) const fn nchw(self) -> Shape {
+        Shape::nchw(self.n as u32, 3, self.h as u32, self.w as u32)
+    }
+
+    pub(super) const fn padded(self) -> Self {
+        Self {
+            n: self.n,
+            h: self.h + 2 * CONTEXT_PIXELS,
+            w: self.w + 2 * CONTEXT_PIXELS,
+        }
+    }
+}
+
+pub(super) fn checked_shape(input: Shape) -> Result<SmosrShape> {
+    let d = input.dimensions;
+    let n = u64::from(d[0]);
+    let h = u64::from(d[2]);
+    let w = u64::from(d[3]);
+    let max_pixels = (i32::MAX / (2 * FEATURES)) as u64;
+    if input.rank != 4
+        || n == 0
+        || d[1] != 3
+        || h <= CONTEXT_PIXELS as u64
+        || w <= CONTEXT_PIXELS as u64
+        || n > i32::MAX as u64
+        || h > (i32::MAX / 2) as u64
+        || w > (i32::MAX / 2) as u64
+        || (h + 4) * (w + 4) > max_pixels / n
+    {
+        return Err(InferError::InvalidArgument(
+            "SMoSR expects a supported NCHW RGB shape with height and width at least 3".into(),
+        ));
+    }
+    Ok(SmosrShape {
+        n: n as i32,
+        h: h as i32,
+        w: w as i32,
+    })
+}
+
+impl SmosrSession {
+    pub(super) const fn rgb_bytes(&self, shape: SmosrShape) -> usize {
+        shape.pixels() * 3 * if self.fp16 { 2 } else { 4 }
+    }
+
+    pub(super) const fn persistent_bytes(&self) -> usize {
+        self.net.bytes
+            + if self.fp16 { TABLE_BYTES } else { 0 }
+            + if self.fuse_silu && self.fp16 {
+                self.net.blocks.len() * 2 * (FEATURES as usize) * 2
+            } else {
+                0
+            }
+    }
+
+    pub(super) fn release_shape(&mut self) {
+        self.executable = None;
+        self.variants.clear();
+        self.plans.clear();
+        let ctx = self.shared.primary.context;
+        self.arena = DeviceBuffer::empty(ctx);
+        self.stage_in = DeviceBuffer::empty(ctx);
+        self.stage_out = DeviceBuffer::empty(ctx);
+        self.workspace = DeviceBuffer::empty(ctx);
+        self.buffers = [0; 8];
+        self.shape = SmosrShape::default();
+        self.activation_bytes = 0;
+        self.workspace_bytes = 0;
+        self.timed_candidates = 0;
+        self.setup_ms = [0.0; 4];
+        self.device_used = [0; 4];
+    }
+
+    pub(super) fn ensure_staging(&mut self) -> Result<()> {
+        let bytes = self.rgb_bytes(self.shape);
+        ensure_staging(
+            &self.shared.primary,
+            &mut self.stage_in,
+            &mut self.stage_out,
+            (bytes, bytes * (SCALE as usize) * (SCALE as usize)),
+            [
+                "SMoSR staging buffers",
+                "SMoSR staging input",
+                "SMoSR staging output",
+            ],
+        )
+    }
+}
