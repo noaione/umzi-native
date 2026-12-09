@@ -27,7 +27,7 @@ use umzi_cuda::{
 
 use self::network::{Architecture, Network, parse_architecture};
 use self::weights::UploadedWeights;
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernel::KernelSession;
 use crate::kernels::drain_on_failure;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
@@ -37,6 +37,13 @@ const MAX_LEVELS: usize = 4;
 const BAD_TIMING: f32 = 1e30;
 const PLAN_SCHEMA: u32 = 1;
 
+/// Diagnostic byte counts saturate instead of wrapping.
+fn gauge(bytes: usize) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
+}
+
+/// Every field is positive: `checked` rejects zero and `padded` only rounds up,
+/// so `as u32`/`as u64`/`as usize` on them only drops a sign that is always clear.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct GaterShape {
     n: i32,
@@ -204,7 +211,7 @@ impl Gaterv2Session {
             ));
         }
         let mut reader = BinaryReader::new(table);
-        let mut package_offsets = Vec::with_capacity(network.counts.len());
+        let mut package_offsets: Vec<usize> = Vec::with_capacity(network.counts.len());
         let mut end = 0u64;
         for (idx, &count) in network.counts.iter().enumerate() {
             let offset = reader.read_u64()?;
@@ -219,10 +226,11 @@ impl Gaterv2Session {
                     "Invalid GateRV2 parameter {idx}"
                 )));
             }
-            package_offsets.push(offset);
+            // `offset <= data.len()` was checked above, so this cannot fail.
+            package_offsets.push(narrow(offset, "GateRV2 parameter offset")?);
             end = offset + count * 4;
         }
-        if end as usize != data.len() {
+        if end != data.len() as u64 {
             return Err(InferError::InvalidArgument(
                 "Unexpected trailing GateRV2 weight data".into(),
             ));
@@ -440,8 +448,8 @@ impl KernelSession for Gaterv2Session {
 
     fn tiling_constraints(&self) -> TilingConstraints {
         TilingConstraints {
-            alignment: self.arch.alignment as i32,
-            minimum: (self.arch.alignment / 2 + 1) as i32,
+            alignment: self.arch.alignment,
+            minimum: self.arch.alignment / 2 + 1,
             internal_border: 0,
             fixed_spatial_through: 0,
         }
@@ -524,7 +532,7 @@ impl KernelSession for Gaterv2Session {
         self.prepare_exact(concrete)?;
         self.wait()?;
         self.ensure_staging()?;
-        let bytes = self.io_bytes_for(concrete) as usize;
+        let bytes: usize = narrow(self.io_bytes_for(concrete), "GateRV2 tensor bytes")?;
         self.round_trip(&input[..bytes], &mut output[..bytes], concrete)
             .inspect_err(|_| {
                 let _ = self.stream.synchronize();
@@ -601,12 +609,12 @@ impl KernelSession for Gaterv2Session {
     fn diagnostics(&self) -> Vec<(&'static str, i64)> {
         vec![
             ("timed_plans", i64::from(self.timed_plans)),
-            ("plan_workspace_bytes", self.workspace_bytes as i64),
-            ("fp32_weight_bytes", self.weight32_bytes as i64),
-            ("fp16_weight_bytes", self.weight16_bytes as i64),
+            ("plan_workspace_bytes", gauge(self.workspace_bytes)),
+            ("fp32_weight_bytes", gauge(self.weight32_bytes)),
+            ("fp16_weight_bytes", gauge(self.weight16_bytes)),
             (
                 "peak_plan_workspace_bytes",
-                self.peak_workspace_bytes as i64,
+                gauge(self.peak_workspace_bytes),
             ),
         ]
     }

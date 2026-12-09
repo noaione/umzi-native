@@ -14,7 +14,7 @@ use umzi_cuda::{
 };
 
 use super::{BAD_TIMING, Gaterv2Session, KernelFn, THREADS};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::ConvDims;
 
 impl Gaterv2Session {
@@ -205,7 +205,8 @@ impl Gaterv2Session {
         weight_idx: usize,
     ) -> Result<()> {
         let ConvDims { h, w, cin, cout } = dims;
-        let (cin, cout) = (cin as i32, cout as i32);
+        let cin: i32 = narrow(cin, "GateRV2 convolution input channels")?;
+        let cout: i32 = narrow(cout, "GateRV2 convolution output channels")?;
 
         let key: PlanShape = [cin, cout, h, w, self.prepared.n];
         let weight_ptr = self.filter(weight_idx)?;
@@ -233,12 +234,14 @@ impl Gaterv2Session {
             )?;
 
             let mut restored = false;
+            // Cached values come from disk: anything outside i32 is just a stale entry.
             if let Some(&choice) = self.plan_cache.convolutions.get(&key)
                 && (choice.algorithm as usize) < CUDNN_CONVOLUTION_FWD_ALGO_COUNT
-                && (choice.math as i32) <= CUDNN_FMA_MATH
+                && let Ok(cached_algo) = i32::try_from(choice.algorithm)
+                && let Ok(cached_math) = i32::try_from(choice.math)
+                && cached_math <= CUDNN_FMA_MATH
                 && choice.workspace <= self.workspace_limit
-                && let Some(required) =
-                    conv.try_configure_algo(cudnn, choice.algorithm as i32, choice.math as i32)
+                && let Some(required) = conv.try_configure_algo(cudnn, cached_algo, cached_math)
                 && (required as u64) == choice.workspace
             {
                 self.ensure_workspace(required)?;
@@ -312,8 +315,8 @@ impl Gaterv2Session {
                 self.plan_cache.convolutions.insert(
                     key,
                     ConvChoice {
-                        algorithm: algo as u32,
-                        math: math as u32,
+                        algorithm: narrow(algo, "cuDNN algorithm")?,
+                        math: narrow(math, "cuDNN math type")?,
                         workspace: ws as u64,
                     },
                 );
@@ -376,8 +379,11 @@ impl Gaterv2Session {
         let mut px = pixels;
         let mut w_arg = width;
         let mut inv_sqrt = (1.0f64 / (f64::from(channels).sqrt())) as f32;
-        let grid_x =
-            (u64::from(total as u32) * u64::from(lanes as u32)).div_ceil(THREADS as u64) as u32;
+        let grid_x: u32 = narrow(
+            (u64::from(total as u32) * u64::from(lanes as u32)).div_ceil(THREADS as u64),
+            "GateRV2 normalization grid",
+        )?;
+
         self.launch3(
             stream,
             mode,

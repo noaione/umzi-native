@@ -5,7 +5,7 @@ use umzi_cuda::{DeviceBuffer, float_to_half};
 
 use super::Gaterv2Session;
 use super::network::{Level, Meta, Network};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 
 const MISSING: u64 = u64::MAX;
 
@@ -83,7 +83,7 @@ impl Gaterv2Session {
         dev: i32,
         net: &Network,
         data: &[u8],
-        package_offsets: &[u64],
+        package_offsets: &[usize],
     ) -> Result<UploadedWeights> {
         let mut values = vec![0f32; data.len() / 4];
         for (value, chunk) in values.iter_mut().zip(data.as_chunks::<4>().0) {
@@ -95,7 +95,7 @@ impl Gaterv2Session {
                        outputs: usize,
                        inputs: usize,
                        row_fn: &dyn Fn(usize) -> usize| {
-            let base = (package_offsets[index] as usize) / 4;
+            let base = package_offsets[index] / 4;
             let original = values[base..base + outputs * inputs * 9].to_vec();
             for o in 0..outputs {
                 let dst_o = row_fn(o);
@@ -109,9 +109,9 @@ impl Gaterv2Session {
         };
 
         let pack_local_weights = |values: &mut [f32], level: &Level| {
-            let channels = level.dim;
+            let channels = level.dim as usize;
             for meta in &level.blocks {
-                let base = (package_offsets[meta.local_w] as usize) / 4;
+                let base = package_offsets[meta.local_w] / 4;
                 let original = values[base..base + 2 * channels * 18].to_vec();
                 for tap in 0..18 {
                     for pair in 0..(channels / 2) {
@@ -128,11 +128,12 @@ impl Gaterv2Session {
         };
 
         for level in &net.encoder {
-            to_krsc(&mut values, level.scale_w, level.dim / 2, level.dim, &|o| o);
+            let dim = level.dim as usize;
+            to_krsc(&mut values, level.scale_w, dim / 2, dim, &|o| o);
             pack_local_weights(&mut values, level);
         }
         for level in &net.decoder {
-            let half = level.dim;
+            let half = level.dim as usize;
             let dim = 2 * half;
             to_krsc(&mut values, level.scale_w, 2 * dim, dim, &|o| {
                 (o % 4) * half + o / 4
@@ -146,8 +147,10 @@ impl Gaterv2Session {
         let mut packed32: Vec<u8> = Vec::new();
         let mut packed16: Vec<u8> = Vec::new();
         for (i, &count) in net.counts.iter().enumerate() {
-            let src_start = (package_offsets[i] as usize) / 4;
-            let src_slice = &values[src_start..src_start + (count as usize)];
+            let src_start = package_offsets[i] / 4;
+            let count: usize = narrow(count, "GateRV2 parameter count")?;
+            let src_slice = &values[src_start..src_start + count];
+
             if (use_mask[i] & 1) != 0 {
                 let aligned_len = (packed32.len() + 255) & !255;
                 packed32.resize(aligned_len, 0);

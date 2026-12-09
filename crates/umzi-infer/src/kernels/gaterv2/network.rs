@@ -2,36 +2,39 @@
 
 use umzi_common::binary::BinaryReader;
 
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 
 use super::MAX_LEVELS;
 
 const ARCHITECTURE_WORDS: usize = 16;
 
+/// Validated architecture. `parse_architecture` guarantees every field is small
+/// and positive (`base` <= 64, `levels` <= 4, `latent_dim()` <= 1024), so the
+/// `i32` channel counts here are never negative and `as u64`/`as usize` on them
+/// only drops a sign that is always clear.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Architecture {
     pub(super) input: u32,
     pub(super) output: u32,
-    pub(super) scale: u32,
-    pub(super) alignment: u32,
-    pub(super) base: u32,
-    pub(super) levels: u32,
-    pub(super) latent: u32,
+    pub(super) alignment: i32,
+    pub(super) base: i32,
+    pub(super) levels: usize,
+    pub(super) latent: usize,
     pub(super) eps: f32,
-    pub(super) encoder: [u32; MAX_LEVELS],
-    pub(super) decoder: [u32; MAX_LEVELS],
+    pub(super) encoder: [usize; MAX_LEVELS],
+    pub(super) decoder: [usize; MAX_LEVELS],
 }
 
 impl Architecture {
-    pub(super) const fn dim(self, level: usize) -> usize {
-        (self.base as usize) << level
+    pub(super) const fn dim(self, level: usize) -> i32 {
+        self.base << level
     }
 
-    pub(super) const fn latent_dim(self) -> usize {
-        (self.base as usize) << (self.levels as usize)
+    pub(super) const fn latent_dim(self) -> i32 {
+        self.base << self.levels
     }
 
-    pub(super) const fn keys(self) -> usize {
+    pub(super) const fn keys(self) -> i32 {
         self.latent_dim() / 16
     }
 }
@@ -43,44 +46,42 @@ pub(super) fn parse_architecture(bytes: &[u8]) -> Result<Architecture> {
         ));
     }
     let mut reader = BinaryReader::new(bytes);
-    let mut arch = Architecture {
-        input: reader.read_u32()?,
-        output: reader.read_u32()?,
-        scale: reader.read_u32()?,
-        alignment: reader.read_u32()?,
-        base: reader.read_u32()?,
-        levels: reader.read_u32()?,
-        latent: reader.read_u32()?,
-        eps: f32::from_bits(reader.read_u32()?),
-        encoder: [0; MAX_LEVELS],
-        decoder: [0; MAX_LEVELS],
-    };
-    for v in &mut arch.encoder {
+    let input = reader.read_u32()?;
+    let output = reader.read_u32()?;
+    let scale = reader.read_u32()?;
+    let alignment = reader.read_u32()?;
+    let base = reader.read_u32()?;
+    let levels = reader.read_u32()?;
+    let latent = reader.read_u32()?;
+    let eps = f32::from_bits(reader.read_u32()?);
+    let mut encoder = [0u32; MAX_LEVELS];
+    let mut decoder = [0u32; MAX_LEVELS];
+    for v in &mut encoder {
         *v = reader.read_u32()?;
     }
-    for v in &mut arch.decoder {
+    for v in &mut decoder {
         *v = reader.read_u32()?;
     }
 
-    let mut valid = arch.input == 3
-        && arch.output == 3
-        && arch.scale == 1
-        && (1..=(MAX_LEVELS as u32)).contains(&arch.levels)
-        && arch.alignment == (1u32 << arch.levels)
-        && (16..=64).contains(&arch.base)
-        && arch.base.is_multiple_of(16)
-        && (1..=64).contains(&arch.latent)
-        && arch.eps > 0.0
-        && arch.eps < 1.0
-        && (arch.base << (arch.levels - 1)) <= 256
-        && (arch.base << arch.levels) / 16 <= 64;
+    let mut valid = input == 3
+        && output == 3
+        && scale == 1
+        && (1..=MAX_LEVELS).contains(&(levels as usize))
+        && alignment == (1u32 << levels)
+        && (16..=64).contains(&base)
+        && base.is_multiple_of(16)
+        && (1..=64).contains(&latent)
+        && eps > 0.0
+        && eps < 1.0
+        && (base << (levels - 1)) <= 256
+        && (base << levels) / 16 <= 64;
     for i in 0..MAX_LEVELS {
-        let used = i < arch.levels as usize;
+        let used = i < levels as usize;
         valid = valid
             && if used {
-                arch.encoder[i] <= 32 && arch.decoder[i] <= 32
+                encoder[i] <= 32 && decoder[i] <= 32
             } else {
-                arch.encoder[i] == 0 && arch.decoder[i] == 0
+                encoder[i] == 0 && decoder[i] == 0
             };
     }
     if !valid {
@@ -88,12 +89,22 @@ pub(super) fn parse_architecture(bytes: &[u8]) -> Result<Architecture> {
             "Unsupported GateRV2 model architecture".into(),
         ));
     }
-    Ok(arch)
+    Ok(Architecture {
+        input,
+        output,
+        alignment: narrow(alignment, "GateRV2 alignment")?,
+        base: narrow(base, "GateRV2 base channels")?,
+        levels: levels as usize,
+        latent: latent as usize,
+        eps,
+        encoder: encoder.map(|v| v as usize),
+        decoder: decoder.map(|v| v as usize),
+    })
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Meta {
-    pub(super) dim: usize,
+    pub(super) dim: i32,
     pub(super) norm_scale: usize,
     pub(super) norm_offset: usize,
     pub(super) expand_w: usize,
@@ -132,7 +143,7 @@ pub(super) struct Latent {
 
 #[derive(Clone, Default)]
 pub(super) struct Level {
-    pub(super) dim: usize,
+    pub(super) dim: i32,
     pub(super) blocks: Vec<Meta>,
     pub(super) scale_w: usize,
     pub(super) shor_w: usize,
@@ -157,7 +168,7 @@ impl Network {
         counts.len() - 1
     }
 
-    fn meta(counts: &mut Vec<u64>, d: usize) -> Meta {
+    fn meta(counts: &mut Vec<u64>, d: i32) -> Meta {
         let c = d as u64;
         let hidden = 3 * c / 2;
         let branch = c / 8;
@@ -190,15 +201,15 @@ impl Network {
 
     pub(super) fn build(arch: Architecture) -> Self {
         let mut counts = Vec::new();
-        let base = u64::from(arch.base);
+        let base = arch.base as u64;
         let in_w = Self::add(&mut counts, base * u64::from(arch.input) * 9);
         let in_b = Self::add(&mut counts, base);
 
-        let levels = arch.levels as usize;
+        let levels = arch.levels;
         let mut encoder = Vec::with_capacity(levels);
         for level in 0..levels {
             let dim = arch.dim(level);
-            let count = arch.encoder[level] as usize;
+            let count = arch.encoder[level];
             let mut blocks = Vec::with_capacity(count);
             for _ in 0..count {
                 blocks.push(Self::meta(&mut counts, dim));
@@ -215,7 +226,7 @@ impl Network {
 
         let l = arch.latent_dim() as u64;
         let k = arch.keys() as u64;
-        let mut latent = Vec::with_capacity(arch.latent as usize);
+        let mut latent = Vec::with_capacity(arch.latent);
         for _ in 0..arch.latent {
             latent.push(Latent {
                 scale: Self::add(&mut counts, l),
@@ -231,12 +242,13 @@ impl Network {
 
         let mut decoder = Vec::with_capacity(levels);
         for i in 0..levels {
-            let d = (arch.latent_dim() as u64) >> i;
-            let half = (d / 2) as usize;
+            let dim = arch.latent_dim() >> i;
+            let half = dim / 2;
+            let d = dim as u64;
             let scale_w = Self::add(&mut counts, 2 * d * d * 9);
             let shor_w = Self::add(&mut counts, (d / 2) * d);
             let shor_b = Self::add(&mut counts, d / 2);
-            let count = arch.decoder[i] as usize;
+            let count = arch.decoder[i];
             let mut blocks = Vec::with_capacity(count);
             for _ in 0..count {
                 blocks.push(Self::meta(&mut counts, half));

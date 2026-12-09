@@ -11,7 +11,7 @@ use umzi_cuda::{
 use super::layers::{PixelNorm, Projection};
 use super::network::{Latent, Level, Meta};
 use super::{GaterShape, Gaterv2Session, KernelFn, THREADS};
-use crate::error::Result;
+use crate::error::{Result, narrow};
 use crate::kernels::ConvDims;
 use umzi_cuda::cudnn_set_stream;
 
@@ -68,31 +68,24 @@ impl Gaterv2Session {
             + local_bytes.max(256)
             + mult_bytes.max(256)
             + 2 * stage_bytes;
-        require_device_memory(total_shape as usize, "GateRV2 shape buffers", dev)?;
+        let total_shape: usize = narrow(total_shape, "GateRV2 shape buffer bytes")?;
+        require_device_memory(total_shape, "GateRV2 shape buffers", dev)?;
 
         let stream_raw = self.stream.raw();
         self.allocate_activations(p, stream_raw)?;
         self.prepared = p;
-        self.local_part = DeviceBuffer::alloc(
-            ctx,
-            dev,
-            (local_bytes as usize).max(256),
-            "GateRV2 local_part",
-        )?;
-        self.activation_bytes += local_bytes as usize;
-        self.multiplier = DeviceBuffer::alloc(
-            ctx,
-            dev,
-            (mult_bytes as usize).max(256),
-            "GateRV2 multiplier",
-        )?;
-        self.activation_bytes += mult_bytes as usize;
+        // `total_shape` fits `usize`, and each of these is a part of it.
+        let local_len: usize = narrow(local_bytes, "GateRV2 local_part bytes")?;
+        let mult_len: usize = narrow(mult_bytes, "GateRV2 multiplier bytes")?;
+        let stage_len: usize = narrow(stage_bytes, "GateRV2 staging bytes")?;
+        self.local_part = DeviceBuffer::alloc(ctx, dev, local_len.max(256), "GateRV2 local_part")?;
+        self.activation_bytes += local_len;
+        self.multiplier = DeviceBuffer::alloc(ctx, dev, mult_len.max(256), "GateRV2 multiplier")?;
+        self.activation_bytes += mult_len;
         self.io_bytes = stage_bytes;
-        self.stage_in =
-            DeviceBuffer::alloc(ctx, dev, stage_bytes as usize, "GateRV2 staging input")?;
-        self.stage_out =
-            DeviceBuffer::alloc(ctx, dev, stage_bytes as usize, "GateRV2 staging output")?;
-        memset_d8_async(self.stage_in.as_ptr(), 0, stage_bytes as usize, stream_raw)?;
+        self.stage_in = DeviceBuffer::alloc(ctx, dev, stage_len, "GateRV2 staging input")?;
+        self.stage_out = DeviceBuffer::alloc(ctx, dev, stage_len, "GateRV2 staging output")?;
+        memset_d8_async(self.stage_in.as_ptr(), 0, stage_len, stream_raw)?;
         self.request = p;
         self.startup_used[1] = device_used_bytes()?;
         self.setup_ms[0] = t0.elapsed().as_secs_f64() * 1000.0;
@@ -171,7 +164,7 @@ impl Gaterv2Session {
         let BlockIo { x, expanded, h, w } = io;
 
         let n = self.prepared.n;
-        let dim = m.dim as i32;
+        let dim = m.dim;
         let pixels = h * w;
         let rows = n * pixels;
         let hidden = 3 * dim / 2;
@@ -193,7 +186,7 @@ impl Gaterv2Session {
         )?;
 
         let grid = Self::gate_grid(dim, h, w, n);
-        let mut tiles = (grid.0 * grid.1) as i32;
+        let mut tiles: i32 = narrow(grid.0 * grid.1, "GateRV2 gate tile count")?;
         {
             let mut g_ptr = self.gated;
             let mut lp_ptr = self.local_part.as_ptr();
@@ -312,8 +305,14 @@ impl Gaterv2Session {
             )?;
         } else if dim % 64 == 0 {
             let branch_vectors = u64::from(rows as u32) * u64::from((dim / 64) as u32);
-            let mut direct = (9 * branch_vectors).div_ceil(THREADS as u64) as u32;
-            let mut branch = branch_vectors.div_ceil(THREADS as u64) as u32;
+            let mut direct: u32 = narrow(
+                (9 * branch_vectors).div_ceil(THREADS as u64),
+                "GateRV2 inception grid",
+            )?;
+            let mut branch: u32 = narrow(
+                branch_vectors.div_ceil(THREADS as u64),
+                "GateRV2 inception grid",
+            )?;
             let mut dim_arg = dim;
             let mut h_arg = h;
             let mut w_arg = w;
@@ -407,10 +406,10 @@ impl Gaterv2Session {
     }
 
     fn latent(&mut self, stream: CUstream, block: Latent, next: NextNorm) -> Result<()> {
-        let expanded = self.projected[self.arch.levels as usize];
+        let expanded = self.projected[self.arch.levels];
         let n = self.prepared.n;
-        let dim = self.arch.latent_dim() as i32;
-        let keys = self.arch.keys() as i32;
+        let dim = self.arch.latent_dim();
+        let keys = self.arch.keys();
         let t = self.tokens();
         let rows = n * t;
         let hidden = 3 * dim / 2;
@@ -625,7 +624,7 @@ impl Gaterv2Session {
         let mut w0 = self.request.w;
         let mut ph = height;
         let mut pw = width;
-        let mut base = self.arch.base as i32;
+        let mut base = self.arch.base;
         let level0 = Self::first_norm(&self.network.encoder[0]);
 
         {
@@ -671,12 +670,12 @@ impl Gaterv2Session {
             )?;
         }
 
-        let levels = self.arch.levels as usize;
+        let levels = self.arch.levels;
         for level in 0..levels {
             let item = self.network.encoder[level].clone();
             let h = height >> level;
             let w = width >> level;
-            let dim = item.dim as i32;
+            let dim = item.dim;
             self.run_blocks(
                 stream,
                 &item.blocks,
@@ -752,7 +751,7 @@ impl Gaterv2Session {
         for i in 0..levels {
             let level = levels - 1 - i;
             let item = self.network.decoder[i].clone();
-            let half = item.dim as i32;
+            let half = item.dim;
             let dim = 2 * half;
             let h = low_h << i;
             let w = low_w << i;
@@ -886,7 +885,8 @@ impl Gaterv2Session {
                 exec.launch(stream)?;
                 return Ok(());
             }
-            let bytes = self.io_bytes_for(shape) as usize;
+            let bytes: usize = narrow(self.io_bytes_for(shape), "GateRV2 tensor bytes")?;
+
             memcpy_d_to_d_async(self.stage_in.as_ptr(), input, bytes, stream)?;
             exec.launch(stream)?;
             memcpy_d_to_d_async(output, self.stage_out.as_ptr(), bytes, stream)?;

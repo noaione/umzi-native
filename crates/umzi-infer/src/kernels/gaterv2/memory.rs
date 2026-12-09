@@ -5,7 +5,7 @@ use umzi_cuda::sys::cuda::CUstream;
 use umzi_cuda::{CudaPlanCache, DeviceBuffer, device_used_bytes, memset_d8_async};
 
 use super::{GaterShape, Gaterv2Session, MAX_LEVELS, PLAN_SCHEMA, THREADS};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::ensure_staging;
 
 impl Gaterv2Session {
@@ -27,6 +27,10 @@ impl Gaterv2Session {
                 "Batch, height and width must be positive and fit native indexing".into(),
             ));
         }
+        // Bounds above (batch <= 4096, h/w <= 65536) keep every value inside i32.
+        let n: i32 = narrow(n, "GateRV2 batch")?;
+        let h: i32 = narrow(h, "GateRV2 height")?;
+        let w: i32 = narrow(w, "GateRV2 width")?;
         let align = self.arch.alignment;
         let pad_h = (align - h % align) % align;
         let pad_w = (align - w % align) % align;
@@ -35,15 +39,11 @@ impl Gaterv2Session {
                 "GateRV2 reflection padding is invalid for {h}x{w}"
             )));
         }
-        Ok(GaterShape {
-            n: n as i32,
-            h: h as i32,
-            w: w as i32,
-        })
+        Ok(GaterShape { n, h, w })
     }
 
     pub(super) const fn padded(&self, shape: GaterShape) -> GaterShape {
-        let align = self.arch.alignment as i32;
+        let align = self.arch.alignment;
         GaterShape {
             n: shape.n,
             h: (shape.h + align - 1) / align * align,
@@ -52,7 +52,7 @@ impl Gaterv2Session {
     }
 
     pub(super) fn total_elements(&self, p: GaterShape) -> Result<u64> {
-        let total = (p.n as u64) * (p.h as u64) * (p.w as u64) * 3 * u64::from(self.arch.base);
+        let total = (p.n as u64) * (p.h as u64) * (p.w as u64) * 3 * self.arch.base as u64;
         if total > (i32::MAX as u64) - 256 {
             return Err(InferError::InvalidArgument(
                 "Requested shape exceeds native tensor indexing limits".into(),
@@ -85,7 +85,7 @@ impl Gaterv2Session {
     pub(super) fn arena_bytes_for(&self, s: GaterShape) -> u64 {
         let n = s.n as u64;
         let pixels = (s.h as u64) * (s.w as u64);
-        let levels = self.arch.levels as usize;
+        let levels = self.arch.levels;
         let aligned = |b: u64| (b + 255) & !255;
         let features =
             |level: usize| n * (self.arch.dim(level) as u64) * (pixels >> (2 * level)) * 2;
@@ -124,8 +124,8 @@ impl Gaterv2Session {
 
     pub(super) fn local_part_bytes_for(&self, s: GaterShape) -> u64 {
         let mut parts = 0u64;
-        for level in 0..(self.arch.levels as usize) {
-            let dim = self.arch.dim(level) as i32;
+        for level in 0..self.arch.levels {
+            let dim = self.arch.dim(level);
             let grid = Self::gate_grid(dim, s.h >> level, s.w >> level, 1);
             parts = parts.max(u64::from(grid.0) * u64::from(grid.1) * (dim as u64));
         }
@@ -139,7 +139,7 @@ impl Gaterv2Session {
     pub(super) fn allocate_activations(&mut self, s: GaterShape, stream: CUstream) -> Result<()> {
         let n = s.n as u64;
         let pixels = (s.h as u64) * (s.w as u64);
-        let levels = self.arch.levels as usize;
+        let levels = self.arch.levels;
         let aligned = |b: u64| (b + 255) & !255;
         let features =
             |level: usize| n * (self.arch.dim(level) as u64) * (pixels >> (2 * level)) * 2;
@@ -183,13 +183,13 @@ impl Gaterv2Session {
         let gate_offset = projection_end + if share_norm { 0 } else { aligned(features(0)) };
         let arena_bytes = gate_offset + gate_bytes;
 
+        let arena_len: usize = narrow(arena_bytes, "GateRV2 arena bytes")?;
         let ctx = self.shared.primary.context;
         let dev = self.shared.primary.device;
-        self.arena =
-            DeviceBuffer::alloc(ctx, dev, (arena_bytes as usize).max(256), "GateRV2 arena")?;
-        self.activation_bytes += arena_bytes as usize;
+        self.arena = DeviceBuffer::alloc(ctx, dev, arena_len.max(256), "GateRV2 arena")?;
+        self.activation_bytes += arena_len;
         let arena_ptr = self.arena.as_ptr();
-        memset_d8_async(arena_ptr, 0, arena_bytes as usize, stream)?;
+        memset_d8_async(arena_ptr, 0, arena_len, stream)?;
 
         self.norm = arena_ptr + projection_end;
         self.gated = arena_ptr + gate_offset;
@@ -270,7 +270,7 @@ impl Gaterv2Session {
     }
 
     pub(super) fn ensure_staging(&mut self) -> Result<()> {
-        let bytes = self.io_bytes as usize;
+        let bytes: usize = narrow(self.io_bytes, "GateRV2 staging bytes")?;
         ensure_staging(
             &self.shared.primary,
             &mut self.stage_in,
