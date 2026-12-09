@@ -30,6 +30,9 @@ jobs:
           architecture: x64
           cache: pip
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Check Python formatting and lint
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -37,25 +40,21 @@ jobs:
           python -m ruff format --check hatch_build.py scripts src
           python -m ruff check hatch_build.py scripts src
 
-      - name: Build platform wheel and stage native SDK
-        env:
-          UMZI_NATIVE_BUILD_DIR: ${{ runner.temp }}/umzi-native-build
+      - name: Build platform wheel and standalone CLI
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip wheel --no-deps --wheel-dir dist .
+          cargo build --release -p umzi-cli
 
           $sdk = New-Item -ItemType Directory -Force dist/native
-          foreach ($name in 'umzi_native.dll', 'umzi_native.lib', 'umzi_native.exe') {
-            Copy-Item -LiteralPath (Join-Path $env:UMZI_NATIVE_BUILD_DIR $name) -Destination $sdk.FullName
-          }
-          Copy-Item -LiteralPath native/include/umzi_native.h -Destination $sdk.FullName
+          Copy-Item -LiteralPath target/release/umzi-cli.exe -Destination $sdk.FullName
 
       - name: Verify the installed wheel
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $wheels = @(Get-ChildItem dist -File -Filter '*.whl')
-          if ($wheels.Count -ne 1 -or $wheels[0].Name -notlike '*-py3-none-win_amd64.whl') {
-            throw "Expected one py3-none-win_amd64 wheel"
+          if ($wheels.Count -ne 1 -or $wheels[0].Name -notlike '*-cp312-abi3-win_amd64.whl') {
+            throw "Expected one cp312-abi3-win_amd64 wheel"
           }
 
           $installDir = Join-Path $env:RUNNER_TEMP 'umzi-wheel-smoke'
@@ -68,9 +67,10 @@ jobs:
           import umzi_native
 
           assert callable(umzi_native.InferenceSession)
-          assert files(umzi_native).joinpath("umzi_native.dll").is_file()
+          assert callable(umzi_native.peek_model)
+          assert files(umzi_native).joinpath("_native.pyd").is_file()
           assert "torch" not in sys.modules
-          print("Wheel imports and contains umzi_native.dll")
+          print("Wheel imports and contains umzi_native._native")
           '@
           python -I -c $smoke $installDir
 
@@ -100,24 +100,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Ensure OpenSSL 3 development headers
-        run: |
-          set -euo pipefail
-          test -f /usr/include/openssl/evp.h || dnf install -y openssl-devel
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Build platform wheel and stage native SDK
+      - name: Build platform wheel and standalone CLI
         env:
-          UMZI_NATIVE_BUILD_DIR: ${{ runner.temp }}/umzi-native-build
-          UMZI_WHEEL_PLATFORM: manylinux_2_34_x86_64
+          MATURIN_PEP517_ARGS: --manylinux 2_34
         run: |
           set -euo pipefail
           PYTHON=/opt/python/cp312-cp312/bin/python
           "$PYTHON" -m pip wheel --no-deps --wheel-dir dist .
+          cargo build --release -p umzi-cli
 
           mkdir -p dist/native
-          cp "$UMZI_NATIVE_BUILD_DIR/libumzi_native.so" dist/native/
-          cp "$UMZI_NATIVE_BUILD_DIR/umzi_native" dist/native/
-          cp native/include/umzi_native.h dist/native/
+          cp target/release/umzi-cli dist/native/
 
       - name: Verify the installed wheel and ELF ABI
         run: |
@@ -125,75 +121,34 @@ jobs:
           PYTHON=/opt/python/cp312-cp312/bin/python
           shopt -s nullglob
           wheels=(dist/*.whl)
-          if [ "${#wheels[@]}" -ne 1 ] || [[ "${wheels[0]}" != *-py3-none-manylinux_2_34_x86_64.whl ]]; then
-            echo "Expected one py3-none-manylinux_2_34_x86_64 wheel, found: ${wheels[*]}" >&2
+          if [ "${#wheels[@]}" -ne 1 ] || [[ "${wheels[0]}" != *-cp312-abi3-manylinux_2_34_x86_64.whl ]]; then
+            echo "Expected one cp312-abi3-manylinux_2_34_x86_64 wheel, found: ${wheels[*]}" >&2
             exit 1
           fi
-
-          "$PYTHON" - <<'PY'
-          import re
-          import subprocess
-          from pathlib import Path
-
-          lib = Path("dist/native/libumzi_native.so")
-          dynamic = subprocess.check_output(["readelf", "-d", str(lib)], text=True)
-          needed = set(re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dynamic))
-          print("DT_NEEDED:", sorted(needed))
-          for required in ("libcuda.so.1", "libcublasLt.so.13", "libcudnn.so.9", "libcrypto.so.3"):
-              assert required in needed, f"Missing DT_NEEDED {required}: {needed}"
-          assert "libcufft.so.12" not in needed, f"Unexpected link-time cuFFT dependency: {needed}"
-
-          syms = subprocess.check_output(["readelf", "-sW", "--dyn-syms", str(lib)], text=True)
-          glibc = [(int(a), int(b)) for a, b in re.findall(r"@GLIBC_(\d+)\.(\d+)", syms)]
-          max_glibc = max(glibc, default=(0, 0))
-          print("Max GLIBC:", max_glibc)
-          assert max_glibc <= (2, 34), f"Exceeds manylinux_2_34 baseline: GLIBC_{max_glibc[0]}.{max_glibc[1]}"
-
-          nm = subprocess.check_output(["nm", "-D", "--defined-only", "--format=posix", str(lib)], text=True)
-          exported = sorted(
-              parts[0]
-              for line in nm.splitlines()
-              if (parts := line.split()) and len(parts) >= 2 and parts[1] == "T" and parts[0] not in {"_init", "_fini"}
-          )
-          expected = sorted([
-              "umzi_abi_version",
-              "umzi_error",
-              "umzi_error_code",
-              "umzi_session_open",
-              "umzi_session_close",
-              "umzi_session_model",
-              "umzi_session_tensors",
-              "umzi_session_describe",
-              "umzi_session_estimate_memory",
-              "umzi_session_prepare",
-              "umzi_session_run",
-              "umzi_session_run_tiled",
-              "umzi_session_run_tiled_variable",
-              "umzi_session_enqueue",
-              "umzi_session_info",
-              "umzi_session_diagnostic_count",
-              "umzi_session_diagnostic",
-              "umzi_session_cache_message",
-              "umzi_session_kernel_message",
-              "umzi_session_profile",
-          ])
-          assert exported == expected, f"Unexpected exports: {exported}"
-          print(f"Verified {len(exported)} base ABI exports and ELF dependencies")
-          PY
 
           install_dir="$RUNNER_TEMP/umzi-wheel-smoke"
           "$PYTHON" -m pip install --target "$install_dir" "${wheels[0]}"
           "$PYTHON" -I - "$install_dir" <<'PY'
+          import re
+          import subprocess
           import sys
           from importlib.resources import files
+          from pathlib import Path
 
           sys.path.insert(0, sys.argv[1])
           import umzi_native
 
           assert callable(umzi_native.InferenceSession)
-          assert files(umzi_native).joinpath("libumzi_native.so").is_file()
+          assert callable(umzi_native.peek_model)
+          native_libs = [p for p in Path(str(files(umzi_native))).glob("_native*.so") if p.is_file()]
+          assert len(native_libs) == 1, f"Expected one _native*.so, found {native_libs}"
+          syms = subprocess.check_output(["readelf", "-sW", "--dyn-syms", str(native_libs[0])], text=True)
+          glibc = [(int(a), int(b)) for a, b in re.findall(r"@GLIBC_(\d+)\.(\d+)", syms)]
+          max_glibc = max(glibc, default=(0, 0))
+          print("Max GLIBC:", max_glibc)
+          assert max_glibc <= (2, 34), f"Exceeds manylinux_2_34 baseline: GLIBC_{max_glibc[0]}.{max_glibc[1]}"
           assert "torch" not in sys.modules
-          print("Wheel imports and contains libumzi_native.so")
+          print("Wheel imports and contains _native extension:", native_libs[0].name)
           PY
 
       - name: Upload Linux wheel

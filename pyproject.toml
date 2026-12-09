@@ -1,17 +1,16 @@
 [build-system]
-# hatch_build.py compiles the native library during every wheel build, so the
-# CUDA 13 headers, NVRTC and link libraries are build requirements. Keep this
-# list in sync with BUILD_REQUIREMENTS in hatch_build.py.
+# maturin compiles crates/umzi-py (which compiles CUDA kernels via NVRTC in
+# umzi-cuda/build.rs), so the CUDA 13 runtime/NVRTC/CRT/CCCL packages remain
+# build requirements. cuBLASLt, cuDNN, and cuFFT are loaded dynamically via
+# libloading and are not needed at build time.
 requires = [
-    "hatchling>=1.27",
+    "maturin>=1.7,<2",
     "nvidia-cuda-runtime>=13.4,<13.5",
     "nvidia-cuda-nvrtc>=13.0.88,<13.1",
     "nvidia-cuda-crt>=13.4,<13.5",
     "nvidia-cuda-cccl>=13.3,<14",
-    "nvidia-cublas>=13.7,<14",
-    "nvidia-cudnn-cu13>=9.26,<10",
 ]
-build-backend = "hatchling.build"
+build-backend = "maturin"
 
 [project]
 name = "umzi-native"
@@ -41,7 +40,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
-    "Programming Language :: C++",
+    "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -73,20 +72,17 @@ dev = [
     "safetensors>=0.5.3",
     "ruff>=0.17",
     "pyrefly>=1.5",
-    "hatchling>=1.27",
+    "maturin>=1.7,<2",
 ]
 
-[tool.hatch.build.targets.sdist]
-include = ["/src", "/native", "/hatch_build.py", "/README.md", "/LICENSE", "/CHANGELOG.md"]
-exclude = ["*.dll", "*.so", "__pycache__"]
-
-[tool.hatch.build.targets.wheel]
-packages = ["src/umzi_native"]
-# Only the library built by hatch_build.py is bundled.
-exclude = ["*.dll", "*.so"]
-
-# Loads hatch_build.py, which compiles the native library for each wheel.
-[tool.hatch.build.targets.wheel.hooks.custom]
+[tool.maturin]
+manifest-path = "crates/umzi-py/Cargo.toml"
+python-source = "src"
+module-name = "umzi_native._native"
+bindings = "pyo3"
+features = ["pyo3/extension-module"]
+include = ["LICENSE", "README.md", "CHANGELOG.md"]
+exclude = ["*.dll", "*.so", "*.pyd", "**/__pycache__/**"]
 
 [tool.ruff]
 line-length = 120

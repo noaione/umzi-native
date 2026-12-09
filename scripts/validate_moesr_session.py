@@ -74,7 +74,7 @@ def verify_packages(checkpoint: Path, model: Path, library: Path) -> dict[str, A
     return {"sha256": digest(model), "bytes": model.stat().st_size, "deterministic": True, "payload_rejections": 3}
 
 
-def check_io(session: InferenceSession, sample: Tensor, output: Tensor) -> dict[str, Any]:
+def check_io(session: Any, sample: Tensor, output: Tensor) -> dict[str, Any]:
     dims = ShapeABI.from_dimensions(sample.shape)
     dll, handle = session._dll, session._handle
     # The C ABI must reject an output one byte shorter than the 4x result.

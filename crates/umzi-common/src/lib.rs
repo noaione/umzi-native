@@ -1,11 +1,16 @@
 pub mod binary;
 pub mod error;
+pub mod inspect;
 pub mod model;
 pub mod package;
 pub mod plan_cache;
 pub mod tiling;
 
 pub use error::{CommonError, Result};
+pub use inspect::{
+    FiGSRMetadata, GFISRv2Metadata, GateRV2Metadata, GateRV3Metadata, InspectError, MoESRMetadata,
+    MoSRMetadata, ModelPayload, ModelSectionInfo, PackageModelInfo, SMoSRMetadata, inspect_model,
+};
 pub use model::{ModelFamily, ModelInfo, Precision, Shape};
 pub use package::{Digest, ModelPackage};
 pub use plan_cache::{PlanCacheFile, plan_path};

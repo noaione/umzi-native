@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+from typing import Any
 
 import torch
 from torch import Tensor
 
-from umzi_native import InferenceSession
 from umzi_native._abi import IoABI, ShapeABI, check_status
 
 
@@ -17,7 +17,7 @@ class DeviceSession:
     With reuse_output, consume each result before the next call overwrites it.
     """
 
-    def __init__(self, session: InferenceSession, *, reuse_output: bool = False):
+    def __init__(self, session: Any, *, reuse_output: bool = False):
         self.session = session
         self.dtype = torch.float16 if session.get_inputs()[0].type == "tensor(float16)" else torch.float32
         self.reuse_output = reuse_output

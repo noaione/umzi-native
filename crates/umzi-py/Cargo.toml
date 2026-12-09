@@ -8,7 +8,7 @@ repository.workspace = true
 description = "PyO3 Python bindings exposing the Umzi Rust runtime as umzi_native"
 
 [lib]
-name = "umzi_native"
+name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]

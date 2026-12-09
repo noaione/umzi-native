@@ -1,11 +1,17 @@
+mod model_info;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use model_info::{
+    FiGSRModel, GFISRv2Model, GateRV2Model, GateRV3Model, MoESRModel, MoSRModel, ModelInfo,
+    ModelSection, SMoSRModel, peek_model, to_py_path,
+};
 use numpy::{IntoPyArray, PyArray3, PyArray4, PyArrayMethods, PyUntypedArrayMethods, ndarray};
 use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyTuple};
 use umzi_common::model::Dtype;
 use umzi_common::tiling::{OverlapMethod, PageFormat, TileLayout, TilingOptions};
 use umzi_infer::{
@@ -25,10 +31,17 @@ fn to_py_err(err: InferError) -> PyErr {
 pub struct TensorInfo {
     #[pyo3(get)]
     pub name: String,
-    #[pyo3(get)]
-    pub shape: Vec<Py<PyAny>>,
+    shape: Py<PyTuple>,
     #[pyo3(get, name = "type")]
     pub tensor_type: String,
+}
+
+#[pymethods]
+impl TensorInfo {
+    #[getter]
+    fn shape(&self, py: Python<'_>) -> Py<PyTuple> {
+        self.shape.clone_ref(py)
+    }
 }
 
 #[pyclass(module = "umzi_native", from_py_object)]
@@ -43,6 +56,8 @@ pub struct SessionOptions {
     #[pyo3(get, set)]
     pub enable_cuda_graph: bool,
     #[pyo3(get, set)]
+    pub dll_path: Option<PathBuf>,
+    #[pyo3(get, set)]
     pub dll_dirs: Vec<PathBuf>,
     #[pyo3(get, set)]
     pub kernel_options: BTreeMap<String, i64>,
@@ -56,6 +71,7 @@ impl SessionOptions {
         device_id = 0,
         cache_dir = None,
         enable_cuda_graph = true,
+        dll_path = None,
         dll_dirs = Vec::new(),
         kernel_options = BTreeMap::new()
     ))]
@@ -64,6 +80,7 @@ impl SessionOptions {
         device_id: i32,
         cache_dir: Option<PathBuf>,
         enable_cuda_graph: bool,
+        dll_path: Option<PathBuf>,
         dll_dirs: Vec<PathBuf>,
         kernel_options: BTreeMap<String, i64>,
     ) -> Self {
@@ -72,6 +89,7 @@ impl SessionOptions {
             device_id,
             cache_dir,
             enable_cuda_graph,
+            dll_path,
             dll_dirs,
             kernel_options,
         }
@@ -128,6 +146,7 @@ fn tensor_info_py(py: Python<'_>, name: &str, dims: &[u32], dtype: Dtype) -> PyR
             shape.push(dim.into_pyobject(py)?.into_any().unbind());
         }
     }
+    let shape = PyTuple::new(py, shape)?.unbind();
     let tensor_type = match dtype {
         Dtype::Float32 => "tensor(float)",
         Dtype::Float16 => "tensor(float16)",
@@ -150,10 +169,16 @@ impl InferenceSession {
                 0,
                 None,
                 true,
+                None,
                 Vec::new(),
                 BTreeMap::new(),
             )
         });
+        if opts.dll_path.is_some() {
+            return Err(PyValueError::new_err(
+                "SessionOptions.dll_path is not supported with the built-in Rust runtime",
+            ));
+        }
         let precision = match opts.precision.as_str() {
             "mixed" => Precision::Mixed,
             "fp16" => Precision::Fp16,
@@ -257,7 +282,7 @@ impl InferenceSession {
         let shape_bytes = mem.buffer_bytes[1] + mem.buffer_bytes[2] + mem.buffer_bytes[3];
 
         let dict = PyDict::new(py);
-        dict.set_item("shape", shape.as_slice().to_vec())?;
+        dict.set_item("shape", PyTuple::new(py, shape.as_slice())?)?;
         dict.set_item("buffer_bytes", buffers)?;
         dict.set_item("shape_bytes", shape_bytes)?;
         dict.set_item("total_bytes", mem.buffer_bytes[0] + shape_bytes)?;
@@ -297,7 +322,10 @@ impl InferenceSession {
         dict.set_item("kernel", sess.model_info().kernel)?;
         dict.set_item(
             "padded_shape",
-            info.prepared_input.map(|s| s.as_slice().to_vec()),
+            match info.prepared_input {
+                Some(s) => PyTuple::new(py, s.as_slice())?.into_any(),
+                None => py.None().into_bound(py),
+            },
         )?;
         dict.set_item("buffer_bytes", buffers)?;
         if info.prepared_input.is_some() {
@@ -682,13 +710,14 @@ impl InferenceSession {
         buffers.set_item("rgb_io", mem.buffer_bytes[3])?;
 
         let dict = PyDict::new(py);
-        dict.set_item("shape", tile_shape.as_slice().to_vec())?;
+        let tile_tuple = PyTuple::new(py, tile_shape.as_slice())?;
+        dict.set_item("shape", &tile_tuple)?;
         dict.set_item("buffer_bytes", buffers)?;
         dict.set_item("shape_bytes", model_shape_bytes)?;
         dict.set_item("total_bytes", mem.buffer_bytes[0] + model_shape_bytes)?;
         dict.set_item("device_free_bytes", mem.device_free)?;
         dict.set_item("device_total_bytes", mem.device_total)?;
-        dict.set_item("tile_shape", tile_shape.as_slice().to_vec())?;
+        dict.set_item("tile_shape", &tile_tuple)?;
         dict.set_item("tiling_arena_bytes", arena_bytes)?;
         dict.set_item("needed_bytes", needed_bytes)?;
         Ok(dict)
@@ -790,18 +819,39 @@ fn whole_page_tile(side: i64, min_tile: i64, max_tile: i64, alignment: i64) -> O
 
 #[pyfunction]
 #[pyo3(signature = (*directories, include_cufft = false))]
-fn load_cuda_libraries(directories: Vec<PathBuf>, include_cufft: bool) -> PyResult<Vec<PathBuf>> {
+fn load_cuda_libraries<'py>(
+    py: Python<'py>,
+    directories: Vec<PathBuf>,
+    include_cufft: bool,
+) -> PyResult<Bound<'py, PyDict>> {
     let refs: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
-    umzi_infer::load_cuda_libraries(&refs, include_cufft)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    let paths = umzi_infer::load_cuda_libraries(&refs, include_cufft)
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let loaded = PyDict::new(py);
+    for path in paths {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            loaded.set_item(name, to_py_path(py, &path)?)?;
+        }
+    }
+    Ok(loaded)
 }
 
 #[pymodule]
-fn umzi_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SessionOptions>()?;
     m.add_class::<TensorInfo>()?;
     m.add_class::<InferenceSession>()?;
+    m.add_class::<ModelSection>()?;
+    m.add_class::<ModelInfo>()?;
+    m.add_class::<GateRV3Model>()?;
+    m.add_class::<GateRV2Model>()?;
+    m.add_class::<MoESRModel>()?;
+    m.add_class::<GFISRv2Model>()?;
+    m.add_class::<SMoSRModel>()?;
+    m.add_class::<FiGSRModel>()?;
+    m.add_class::<MoSRModel>()?;
     m.add_function(wrap_pyfunction!(load_cuda_libraries, m)?)?;
+    m.add_function(wrap_pyfunction!(peek_model, m)?)?;
     m.add_function(wrap_pyfunction!(whole_page_tile, m)?)?;
     Ok(())
 }

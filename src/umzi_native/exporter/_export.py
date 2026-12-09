@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .. import ModelInfo, peek_model
 from .._loader import PathArg
-from .._model import ModelInfo, peek_model
 from ._loader import load_checkpoint
 
 # Match the Resselt metadata name after case folding. Use module names to keep
@@ -61,4 +60,4 @@ def export_model(checkpoint: PathArg, output: PathArg, *, kernel: str | None = N
         if not info.supported:
             raise ValueError(f"Exported package failed validation: {'; '.join(info.problems)}")
         package.replace(destination)
-    return replace(info, path=destination.resolve())
+    return info.with_path(destination.resolve())
