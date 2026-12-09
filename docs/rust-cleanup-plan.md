@@ -198,13 +198,32 @@ Verified the same way as Phases 1–3:
 
 **Not done:**
 
+- **Kernel split (done):** each kernel is now a folder `kernels/{kind}/`. Each
+  split was a pure move: item counts and code lines were checked against the old
+  file, and GPU outputs are bitwise identical. No file is over 900 lines.
+
+  | File | Holds |
+  |---|---|
+  | `mod.rs` | the session, shared resources, `open` and the `KernelSession` impl |
+  | `network.rs` | the model description |
+  | `weights.rs` | packing |
+  | `plan.rs` | plan tuning and caching |
+  | `memory.rs` | buffer sizing and staging |
+  | `forward.rs` | launches |
+
+  A file is left out where a kernel has little of that concern. Where one
+  concern was too big for a single file, it got its own:
+  - `forward_fp32.rs` and `forward_nhwc.rs` in gfisrv2, and `forward_fp32.rs` in mosr
+  - `layers.rs` in gaterv2
+  - `runner.rs` in gaterv3
+
+  Option parsing stays inline in `open` except in gaterv2. Sharing
+  family-independent steps through a trait is still open.
 - **Left for later**, best done one kernel at a time while working on it:
-  1. Split each 1,700–3,500-line kernel file into modules (options, weights, plan
-     tuning, execution) and share family-independent steps through a trait.
-  2. Replace the roughly 470 `as i32` / `as usize` casts with consistent internal
+  1. Replace the roughly 470 `as i32` / `as usize` casts with consistent internal
      types and `try_from` at the boundaries, and the `flags: u32` bitmasks with
      named `bool`s.
-  3. Replace `unwrap()` on internal invariants (about 57) with a restructure, such
+  2. Replace `unwrap()` on internal invariants (about 57) with a restructure, such
      as returning the inserted reference, or an `expect` that says why it holds.
 
 ---

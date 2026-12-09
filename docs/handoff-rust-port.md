@@ -70,7 +70,7 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
 ## Pick Up Next
 
 1. **Remaining Rust follow-ups:** see "Left for later" in Phase 4 of
-   [rust-cleanup-plan.md](rust-cleanup-plan.md): split the kernel files, tighten
+   [rust-cleanup-plan.md](rust-cleanup-plan.md): tighten
    integer types, and remove invariant `unwrap()`s. These go best one kernel at a
    time.
 2. **Switch temporary `umzi_native_rs` package name back to `umzi_native`** (`crates/umzi-py`, `src/umzi_native/__init__.py`, `pyproject.toml`, `.github/workflows/build.yml`) when ready to retire the C++ build.
