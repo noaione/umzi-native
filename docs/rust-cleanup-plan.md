@@ -27,8 +27,8 @@ Deviations from the plan below:
   kernel's host-to-device and device-to-host copies stay in its own `run_host`.
 - `smosr` and `gaterv3` keep their own cache-key code (raw environment hash and a
   custom key), so their `.umplan` keys don't change.
-- The tiler's three dispatch branches go through one `submit` closure in `run`
-  rather than a separate `run_group_range` function.
+- The tiler's three dispatch branches share one `submit` helper rather than a
+  separate `run_group_range` function. Phase 4 later made it a `PageRun` method.
 - The `model_info.rs` macro covers the six classes with plain fields
   (`ModelSection`, `MoESRModel`, `GFISRv2Model`, `SMoSRModel`, `FiGSRModel`,
   `MoSRModel`). `GateRV3Model`, `GateRV2Model` and `ModelInfo` hold Python objects
@@ -165,13 +165,39 @@ Verified the same way as Phases 1–3:
 - Identical `peek_model` text and option error messages.
 - Unchanged warm FP16 speed.
 
-**Not done, and why:**
+**The tiler**, done as a follow-up:
 
-- `tiler.rs::run_tiled` keeps one large immediately-called closure and four raw
-  pointer blocks around its pinned host page. The closure shares about 20 locals
-  with the function, and the host page is borrowed alongside `tiler` for the whole
-  call. A clean fix means splitting `run_tiled` into a struct with methods, which
-  belongs with item 1 below.
+- `run_tiled` keeps validation and sizing as straight-line code. Everything after
+  allocation is a `PageRun` struct: `run` uploads, dispatches and downloads, and
+  `run_whole_page`, `run_sequential_strips` and `run_banded_strips` replace the
+  three branches of the old 200-line immediately-called closure. Each method keeps
+  its branch's logic unchanged.
+  - `submit` is now a method rather than a closure.
+  - `on_batch` callbacks take the `&PageLaunch` as an argument instead of
+    capturing it, so they don't hold a borrow of `PageRun`.
+  - `TileGrid::select` and `TileGrid::group_end` replace the `set_group` and
+    `group_end` closures.
+- The host page is no longer a raw pointer. `PageTiler::take_staging` lends out
+  the reusable `PinnedBuffer` by value and `run_tiled` puts it back afterwards
+  (float32 output still uses its own buffer). That means:
+  - All copies use bounds-checked slices and `memcpy_*_async`, replacing two
+    `copy_nonoverlapping` calls and two raw driver calls.
+  - On failure the stream is synchronized before the buffer is reused or freed.
+- `CudaError::with_operation` relabels those copy errors, so they still read
+  "Upload input page" and "Download result page".
+- The staging buffer is now taken after the device arena is allocated, so an arena
+  allocation failure can't lose it.
+- Verified bitwise against the pre-Phase-4 build:
+  - The usual 186 outputs.
+  - 36 extra uint8 `run_tiled` outputs from smosr, gaterv2 and moesr. These cover
+    both ring-strip modes (fixed tiling gives one band, variable tiling several)
+    and staging-buffer reuse across two runs. The main harness only uses float32
+    output, which always takes the whole-page path.
+- The only `unsafe` left in `umzi-infer` is the 7 documented
+  `Sync for SharedResources` impls.
+
+**Not done:**
+
 - **Left for later**, best done one kernel at a time while working on it:
   1. Split each 1,700–3,500-line kernel file into modules (options, weights, plan
      tuning, execution) and share family-independent steps through a trait.
