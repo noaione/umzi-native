@@ -117,8 +117,7 @@ impl ActiveRunner {
                 OpKind::Conv => {
                     if !self.matmuls[idx].is_empty() {
                         for m in &self.matmuls[idx] {
-                            let in_ptr =
-                                self.tensor_ptr(m.input_tensor as i32) + ((2 * op.y) as u64);
+                            let in_ptr = self.tensor_ptr(m.input_tensor) + ((2 * op.y) as u64);
                             let wt_ptr = self.weight_ptr(op.weight[0]) + (m.weight_offset as u64);
                             let io = GemmIo {
                                 out: y,

@@ -24,12 +24,12 @@ use super::{
     STAT_FUSED_GATE_POOL_SITES, STAT_FUSED_GATE_REGISTERS, STAT_REPLAY_TUNED_SHAPES,
     STAT_SPLIT_GATE_REGISTERS, SharedResources,
 };
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use umzi_cuda::{cudnn_version, device_uuid};
 
 pub(super) struct MatmulPlan {
     pub(super) plan: CublasLtGemmPlan,
-    pub(super) input_tensor: usize,
+    pub(super) input_tensor: i32,
     pub(super) weight_offset: usize,
     pub(super) accumulate: bool,
 }
@@ -45,7 +45,7 @@ pub(super) struct MatmulSpec {
     /// Bias weight offset, or negative for no bias.
     bias_offset: i32,
     cache_tag: i32,
-    pub(super) input_tensor: usize,
+    pub(super) input_tensor: i32,
     pub(super) weight_offset: usize,
     pub(super) accumulate: bool,
     /// Runs this projection in FP16 inside an FP32 session.
@@ -68,7 +68,10 @@ impl ActiveRunner {
         let scratch_limit_bytes = shared.workspace_limit;
 
         let uuid = device_uuid(device)?;
-        let algo_size = std::mem::size_of::<umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo>() as u32;
+        let algo_size = narrow::<usize, u32>(
+            std::mem::size_of::<umzi_cuda::sys::cublaslt::CublasLtMatmulAlgo>(),
+            "cuBLASLt algorithm size",
+        )?;
         let opt_flags =
             u32::from(fp16) | (u32::from(tune_projections) << 1) | (u32::from(fp16_qkv) << 2);
         let mut hasher = Sha256::new();
@@ -80,9 +83,15 @@ impl ActiveRunner {
         hasher.update(PLAN_FORMAT_VERSION.to_le_bytes());
         hasher.update(ModelFamily::GateRV3.id().to_le_bytes());
         hasher.update(PLAN_SCHEMA.to_le_bytes());
-        hasher.update((std::mem::size_of::<*const c_void>() as u32).to_le_bytes());
+        hasher.update(
+            narrow::<usize, u32>(std::mem::size_of::<*const c_void>(), "pointer size")?
+                .to_le_bytes(),
+        );
         hasher.update(algo_size.to_le_bytes());
-        hasher.update((scratch_limit_bytes as u32).to_le_bytes());
+        // At most 2048 MiB (checked when the session opens), so it fits in a u32.
+        hasher.update(
+            narrow::<usize, u32>(scratch_limit_bytes, "GateRV3 workspace limit")?.to_le_bytes(),
+        );
         hasher.update(opt_flags.to_le_bytes());
         hasher.update(uuid.bytes);
         hash_driver_version(&mut hasher)?;
@@ -218,7 +227,7 @@ impl ActiveRunner {
         let key: PlanShape = [cin, cout, count, ld_in, cache_tag];
         if let Some(&cached) = self.gemm_algorithms.get(&key) {
             plan.algorithm = cached.algorithm;
-            plan.workspace = cached.workspace as usize;
+            plan.workspace = narrow(cached.workspace, "cached cuBLASLt workspace")?;
             return Ok(MatmulPlan {
                 plan,
                 input_tensor,
@@ -249,7 +258,7 @@ impl ActiveRunner {
         let max_cands = if replay { 24 } else { baseline_candidates };
         let results = plan.heuristics(self.blas, self.scratch_limit_bytes as u64, max_cands)?;
         let out_ptr = self.tensor_ptr(op.out);
-        let in_ptr = self.tensor_ptr(input_tensor as i32) + ((2 * op.y) as u64);
+        let in_ptr = self.tensor_ptr(input_tensor) + ((2 * op.y) as u64);
         let weight_ptr = self.weight_ptr(op.weight[0]) + (weight_offset as u64);
         let scratch_ptr = self.scratch.as_ptr();
         let stream_raw = self.stream.raw();
@@ -352,7 +361,7 @@ impl ActiveRunner {
                 ld_w: cin,
                 bias_offset: op.weight[1],
                 cache_tag: i32::from(op.weight[1] >= 0),
-                input_tensor: op.input[0] as usize,
+                input_tensor: op.input[0],
                 weight_offset: 0,
                 accumulate: false,
                 selective,
@@ -399,7 +408,7 @@ impl ActiveRunner {
                     ld_w,
                     bias_offset: bias_off,
                     cache_tag: tag,
-                    input_tensor: cid as usize,
+                    input_tensor: cid,
                     weight_offset: ch_off * 2,
                     accumulate: k > 0,
                     selective,
@@ -444,10 +453,12 @@ impl ActiveRunner {
             let mut restored = false;
             if let Some(&saved) = self.plan_cache.convolutions.get(&key)
                 && (saved.algorithm as usize) < CUDNN_CONVOLUTION_FWD_ALGO_COUNT
-                && (saved.math as i32) <= CUDNN_FMA_MATH
+                && let Ok(saved_algorithm) = i32::try_from(saved.algorithm)
+                && let Ok(saved_math) = i32::try_from(saved.math)
+                && saved_math <= CUDNN_FMA_MATH
                 && saved.workspace <= self.scratch_limit_bytes as u64
                 && let Some(required) =
-                    conv.try_configure_algo(self.cudnn, saved.algorithm as i32, saved.math as i32)
+                    conv.try_configure_algo(self.cudnn, saved_algorithm, saved_math)
                 && (required as u64) == saved.workspace
             {
                 self.workspace_bytes = self.workspace_bytes.max(required);
@@ -503,8 +514,8 @@ impl ActiveRunner {
                 self.plan_cache.convolutions.insert(
                     key,
                     ConvChoice {
-                        algorithm: algo as u32,
-                        math: math as u32,
+                        algorithm: narrow(algo, "cuDNN algorithm")?,
+                        math: narrow(math, "cuDNN math type")?,
                         workspace: ws as u64,
                     },
                 );
@@ -876,7 +887,7 @@ impl ActiveRunner {
             .unwrap()
             .run(self.cudnn, self.silu_bindings[first_site].as_ref().unwrap())?;
         self.stream.synchronize()?;
-        self.fused_silu_count = self.silu_sites.len() as i32;
+        self.fused_silu_count = narrow(self.silu_sites.len(), "GateRV3 SiLU site count")?;
         Ok(())
     }
 }

@@ -13,13 +13,9 @@ use umzi_cuda::{
 };
 
 use super::network::{GateShape, Op, OpKind, ResolvedModel, TensorGeom};
-use super::options::{
-    GT_CREATE_FP16, GT_CREATE_FP16_QKV, GT_CREATE_FUSE_GATE_POOL, GT_CREATE_FUSE_SILU,
-    GT_CREATE_GRAPH, GT_CREATE_TUNE_PROJECTIONS,
-};
 use super::plan::MatmulPlan;
 use super::{PLAN_SCHEMA, STAT_COUNT, SharedResources, THREADS, TILE};
-use crate::error::Result;
+use crate::error::{Result, narrow};
 use umzi_cuda::cudnn_set_stream;
 use umzi_cuda::{memcpy_d_to_h_async, memcpy_h_to_d_async};
 
@@ -93,7 +89,7 @@ impl ActiveRunner {
         blas: umzi_cuda::sys::cublaslt::CublasLtHandle,
         resolved: ResolvedModel,
     ) -> Result<Self> {
-        let flags = shared.flags;
+        let features = shared.features;
         let selected_device = shared.primary.device;
         let context = shared.primary.context;
         let module = shared.module.raw();
@@ -102,12 +98,15 @@ impl ActiveRunner {
         let workspace_limit = shared.workspace_limit;
 
         let stage_start = Instant::now();
-        let fp16 = (flags & GT_CREATE_FP16) != 0;
-        let fuse_silu = (flags & GT_CREATE_FUSE_SILU) != 0;
-        let tune_projections = (flags & GT_CREATE_TUNE_PROJECTIONS) != 0;
-        let fuse_gate_pool = (flags & GT_CREATE_FUSE_GATE_POOL) != 0;
-        let fp16_qkv = !fp16 && (flags & GT_CREATE_FP16_QKV) != 0;
-        let io_bytes = (shape.rgb_bytes(fp16) / (shape.n as u64)) as usize;
+        let fp16 = features.fp16;
+        let fuse_silu = features.fuse_silu;
+        let tune_projections = features.tune_projections;
+        let fuse_gate_pool = features.fuse_gate_pool;
+        let fp16_qkv = !fp16 && features.fp16_qkv;
+        let io_bytes = narrow::<u64, usize>(
+            shape.rgb_bytes(fp16) / narrow::<i32, u64>(shape.n, "GateRV3 batch")?,
+            "GateRV3 tile bytes",
+        )?;
 
         let stream = CudaStream::new_non_blocking(context)?;
         let timing = [
@@ -210,11 +209,11 @@ impl ActiveRunner {
             fusion_diagnostic: String::new(),
         };
 
-        runner.finish_setup(flags, selected_device, stage_start)?;
+        runner.finish_setup(features.graph, selected_device, stage_start)?;
         Ok(runner)
     }
 
-    fn finish_setup(&mut self, flags: u32, device: i32, mut stage_start: Instant) -> Result<()> {
+    fn finish_setup(&mut self, graph: bool, device: i32, mut stage_start: Instant) -> Result<()> {
         self.startup_used[1] = device_used_bytes()?;
         self.setup_ms[0] = stage_start.elapsed().as_secs_f64() * 1000.0;
         stage_start = Instant::now();
@@ -242,7 +241,7 @@ impl ActiveRunner {
             self.bind_silu();
         }
 
-        if (flags & GT_CREATE_GRAPH) != 0 {
+        if graph {
             self.ensure_device_staging(device)?;
             let stream_raw = self.stream.raw();
             memset_d8_async(

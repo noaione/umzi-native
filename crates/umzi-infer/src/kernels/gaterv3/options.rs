@@ -1,17 +1,28 @@
-//! GateRV3 kernel-option names and the feature flags they select.
+//! GateRV3 kernel-option names and the feature switches they select.
 
 pub(super) const DEFAULT_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) const GT_CREATE_GRAPH: u32 = 1;
-pub(super) const GT_CREATE_FP16: u32 = 2;
-pub(super) const GT_CREATE_FUSE_SILU: u32 = 4;
-pub(super) const GT_CREATE_TUNE_PROJECTIONS: u32 = 8;
-pub(super) const GT_CREATE_FUSE_GATE_POOL: u32 = 16;
-pub(super) const GT_CREATE_FP16_QKV: u32 = 32;
+/// Session-wide feature switches. They are not part of the plan-cache key; the key
+/// is built from the per-runner copies of `fp16`, `tune_projections` and `fp16_qkv`.
+#[derive(Clone, Copy, Default)]
+pub(super) struct GateFeatures {
+    pub(super) graph: bool,
+    pub(super) fp16: bool,
+    pub(super) fuse_silu: bool,
+    pub(super) tune_projections: bool,
+    pub(super) fuse_gate_pool: bool,
+    pub(super) fp16_qkv: bool,
+}
 
-pub(super) const GATE_OPTIONS: [(&str, u32); 4] = [
-    ("fuse_silu", GT_CREATE_FUSE_SILU),
-    ("tune_projections", GT_CREATE_TUNE_PROJECTIONS),
-    ("fuse_gate_pool", GT_CREATE_FUSE_GATE_POOL),
-    ("fp16_qkv", GT_CREATE_FP16_QKV),
-];
+impl GateFeatures {
+    /// The switch controlled by the user-facing kernel option `name`.
+    pub(super) fn option_mut(&mut self, name: &str) -> Option<&mut bool> {
+        match name {
+            "fuse_silu" => Some(&mut self.fuse_silu),
+            "tune_projections" => Some(&mut self.tune_projections),
+            "fuse_gate_pool" => Some(&mut self.fuse_gate_pool),
+            "fp16_qkv" => Some(&mut self.fp16_qkv),
+            _ => None,
+        }
+    }
+}

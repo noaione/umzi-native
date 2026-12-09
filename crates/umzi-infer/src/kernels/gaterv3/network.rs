@@ -3,7 +3,7 @@
 use umzi_common::binary::BinaryReader;
 use umzi_common::{Digest, ModelPackage};
 
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -96,23 +96,21 @@ pub(super) struct GateShape {
 }
 
 impl GateShape {
+    /// Guarantees `n > 0` and `0 < h, w <= i32::MAX - 15`, so padding to a multiple of 16
+    /// cannot overflow and every later `as usize` / `as u64` on these is non-negative.
     pub(super) fn checked_dims(n: u32, h: u32, w: u32) -> Result<Self> {
-        if n == 0
-            || h == 0
-            || w == 0
-            || n > i32::MAX as u32
-            || h > (i32::MAX - 15) as u32
-            || w > (i32::MAX - 15) as u32
-        {
-            return Err(InferError::InvalidArgument(
+        let invalid = || {
+            InferError::InvalidArgument(
                 "Batch, height and width must be positive and fit native indexing".into(),
-            ));
+            )
+        };
+        let (Ok(n), Ok(h), Ok(w)) = (i32::try_from(n), i32::try_from(h), i32::try_from(w)) else {
+            return Err(invalid());
+        };
+        if n == 0 || h == 0 || w == 0 || h > i32::MAX - 15 || w > i32::MAX - 15 {
+            return Err(invalid());
         }
-        Ok(Self {
-            n: n as i32,
-            h: h as i32,
-            w: w as i32,
-        })
+        Ok(Self { n, h, w })
     }
 
     pub(super) const fn padded(self, alignment: i32) -> Self {
@@ -182,7 +180,7 @@ impl ModelFile {
                 "Unsupported GateRV3 model architecture or padding alignment".into(),
             ));
         }
-        let padding_alignment = height_alignment as i32;
+        let padding_alignment = narrow::<u32, i32>(height_alignment, "GateRV3 padding alignment")?;
         let tensors = reader.read_u32()? as usize;
         let operations = reader.read_u32()? as usize;
         if !(2..=2000).contains(&operations)
@@ -284,6 +282,8 @@ impl ModelFile {
             } else {
                 shape.w >> spec.level
             };
+            // Guarantees h, w > 0 and n * h * w * channels <= i32::MAX - 256, so every
+            // pixel/element count derived from these tensors is a non-negative i32.
             let limit = (i32::MAX - 256) / spec.channels / shape.n;
             if h <= 0 || w <= 0 || h > limit / w {
                 return Err(InferError::InvalidArgument(
@@ -313,15 +313,17 @@ impl ModelFile {
         self.last_use.resize(tensors.len(), 0);
         let ops_len = self.ops.len();
         for i in 0..ops_len {
+            let index: i32 = narrow(i, "GateRV3 operation index")?;
             let op = self.ops[i];
             let err = || InferError::InvalidArgument(format!("Invalid native model operation {i}"));
             let require = |cond: bool| if cond { Ok(()) } else { Err(err()) };
 
-            require(op.out as usize == i + 1 && op.input[0] >= 0)?;
+            require(op.out == index + 1 && op.input[0] >= 0)?;
             let mut ended = false;
             let mut count = 0usize;
             for id in op.input {
-                require(id >= -1 && id <= i as i32 && (!ended || id == -1))?;
+                // After this, every non-negative input id is at most `i`, a valid tensor index.
+                require(id >= -1 && id <= index && (!ended || id == -1))?;
                 ended |= id < 0;
                 if id < 0 {
                     continue;
@@ -543,6 +545,7 @@ impl ModelFile {
     pub(super) fn resolve(&self, shape: GateShape) -> Result<ResolvedModel> {
         let mut tensors = self.tensor_shapes(shape)?;
         let num_tensors = tensors.len();
+        let tensor_count: i32 = narrow(num_tensors, "GateRV3 tensor count")?;
         let mut uses = vec![0i32; num_tensors];
         for op in &self.ops {
             for &id in &op.input {
@@ -576,7 +579,7 @@ impl ModelFile {
             }
             let mut internal_inputs = true;
             for &id in &cat.input {
-                if id == 0 || id >= (num_tensors as i32 - 1) {
+                if id == 0 || id >= tensor_count - 1 {
                     internal_inputs = false;
                 }
             }
@@ -604,7 +607,7 @@ impl ModelFile {
             let in_id = op.input[0];
             let out_id = op.out;
             if in_id <= 0
-                || in_id + 1 >= num_tensors as i32
+                || in_id + 1 >= tensor_count
                 || uses[in_id as usize] != 1
                 || effective_last[in_id as usize] != i
             {
@@ -687,11 +690,8 @@ impl ModelFile {
                     }
                     offset = offset.max(start + bytes);
                 }
-                offsets[cursor.id] = if offset > i32::MAX as usize {
-                    -1
-                } else {
-                    offset as i32
-                };
+                // -1 marks an offset beyond i32 range; `resolve` turns it into an error.
+                offsets[cursor.id] = i32::try_from(offset).unwrap_or(-1);
                 extent = extent.max(offset + cursor.bytes);
             }
             (offsets, extent)
@@ -755,11 +755,7 @@ impl ModelFile {
                         }
                     }
                 }
-                offsets[cursor.id] = if chosen > i32::MAX as usize {
-                    -1
-                } else {
-                    chosen as i32
-                };
+                offsets[cursor.id] = i32::try_from(chosen).unwrap_or(-1);
                 extent = extent.max(chosen + cursor.bytes);
             }
             (offsets, extent)

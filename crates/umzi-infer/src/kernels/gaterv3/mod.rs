@@ -16,9 +16,9 @@ use umzi_cuda::{
 };
 
 use self::network::{GateShape, ModelFile, OpKind};
-use self::options::{DEFAULT_WORKSPACE_BYTES, GATE_OPTIONS, GT_CREATE_FP16, GT_CREATE_GRAPH};
+use self::options::{DEFAULT_WORKSPACE_BYTES, GateFeatures};
 use self::runner::ActiveRunner;
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernel::KernelSession;
 use crate::kernels::drain_on_failure;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
@@ -34,6 +34,10 @@ const THREADS: i32 = 256;
 const GATE_POOL_CHUNK: i32 = 64;
 const BAD_TIMING: f32 = 1e30;
 const PLAN_SCHEMA: u32 = 1;
+
+fn saturating_i64(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
 
 const STAT_REPLAY_TUNED_SHAPES: usize = 0;
 const STAT_FUSED_GATE_POOL_SITES: usize = 1;
@@ -62,7 +66,7 @@ struct SharedResources {
     blas_shared: CublasLtHandleGuard,
     model: ModelFile,
     cache: Option<PathBuf>,
-    flags: u32,
+    features: GateFeatures,
     workspace_limit: usize,
     build: Digest,
 }
@@ -89,17 +93,13 @@ impl Gaterv3Session {
                 "Unsupported GateRV3 session precision".into(),
             ));
         }
-        let mut flags = (if options.enable_cuda_graph {
-            GT_CREATE_GRAPH
-        } else {
-            0
-        }) | (if options.precision == Precision::Fp16 {
-            GT_CREATE_FP16
-        } else {
-            0
-        });
+        let mut features = GateFeatures {
+            graph: options.enable_cuda_graph,
+            fp16: options.precision == Precision::Fp16,
+            ..GateFeatures::default()
+        };
         let mut workspace_limit = DEFAULT_WORKSPACE_BYTES;
-        let mut seen = 0u32;
+        let mut seen: Vec<&str> = Vec::new();
         let mut seen_workspace = false;
 
         for (name, &value) in &options.kernel_options {
@@ -110,23 +110,22 @@ impl Gaterv3Session {
                     ));
                 }
                 seen_workspace = true;
-                workspace_limit = (value as usize) << 20;
+                // The range check above guarantees 0..=2048, so this cannot fail.
+                workspace_limit = narrow::<i64, usize>(value, "GateRV3 workspace_mib")? << 20;
                 continue;
             }
-            let Some(&(_, bit)) = GATE_OPTIONS.iter().find(|&&(k, _)| k == name) else {
+            let Some(switch) = features.option_mut(name) else {
                 return Err(InferError::InvalidArgument(format!(
                     "Unknown GateRV3 option: {name}"
                 )));
             };
-            if (seen & bit) != 0 || (value != 0 && value != 1) {
+            if seen.contains(&name.as_str()) || (value != 0 && value != 1) {
                 return Err(InferError::InvalidArgument(format!(
                     "Duplicate or invalid GateRV3 option: {name}"
                 )));
             }
-            seen |= bit;
-            if value != 0 {
-                flags |= bit;
-            }
+            seen.push(name);
+            *switch = value != 0;
         }
 
         let model = ModelFile::parse(package)?;
@@ -165,7 +164,7 @@ impl Gaterv3Session {
             blas_shared,
             model,
             cache,
-            flags,
+            features,
             workspace_limit,
             build,
         });
@@ -182,7 +181,7 @@ impl Gaterv3Session {
     }
 
     fn fp16(&self) -> bool {
-        (self.shared.flags & GT_CREATE_FP16) != 0
+        self.shared.features.fp16
     }
 
     fn matches(&self, padded: GateShape) -> bool {
@@ -356,7 +355,7 @@ impl KernelSession for Gaterv3Session {
                     self.shared.model.weight_bytes as u64,
                     self.shared.model.resolve(padded)?.arena_bytes as u64,
                     self.shared.workspace_limit as u64,
-                    if (self.shared.flags & GT_CREATE_GRAPH) != 0 {
+                    if self.shared.features.graph {
                         concrete.rgb_bytes(self.fp16()) * 2
                     } else {
                         0
@@ -462,8 +461,8 @@ impl KernelSession for Gaterv3Session {
                     Some(a) if idx < STAT_COUNT => i64::from(a.optimization_stats[idx]),
                     Some(a) if idx == STAT_COUNT => i64::from(a.fused_silu_count),
                     Some(a) if idx == STAT_COUNT + 1 => i64::from(a.timed_plans),
-                    Some(a) if idx == STAT_COUNT + 2 => a.workspace_bytes as i64,
-                    Some(a) => a.peak_workspace_bytes as i64,
+                    Some(a) if idx == STAT_COUNT + 2 => saturating_i64(a.workspace_bytes),
+                    Some(a) => saturating_i64(a.peak_workspace_bytes),
                 };
                 (name, value)
             })
