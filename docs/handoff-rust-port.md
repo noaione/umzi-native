@@ -55,18 +55,18 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
 ### Verified
 - **`cargo test -p umzi-common --target-dir target/cli`** (with `TEMP`/`TMP` set to writable `target\tmp`): **5/5 passed** (`roundtrip_valid_package`, `rejects_checksum_mismatch`, `write_and_read_plan_cache`, `inspect_matches_written_moesr_package`, `inspect_reports_unknown_family_as_problem`).
 - **`UMZI_SKIP_NVRTC=1 cargo check -p umzi-common -p umzi-cuda -p umzi-infer -p umzi-cli --target-dir target/cli`**: **passed** with zero warnings after fixing CUDA driver `_v2` / `cuGraphInstantiateWithFlags` symbol lookups, Windows `LOAD_WITH_ALTERED_SEARCH_PATH`, GateRV2 `inspect` size (`64` bytes), `tiler.rs` ring-strip `committed_y` borrowing, and `time_cudnn_backend_plan` warmup + median-of-3 bursts.
+- **Rust cleanup (`7ec74c6`, `bdefd6b`, `e5a4dd5`):** see [rust-cleanup-plan.md](rust-cleanup-plan.md#status-done).
+  - **`cargo clippy --workspace --all-targets`** is clean, and the workspace denies clippy lints.
+  - **Model outputs are bitwise identical** to the pre-cleanup build with a warm plan cache.
+  - **`maturin build --release` and `build.rs` NVRTC** now build inside the agent shell too.
 - **`ruff format scripts src`**, **`ruff check scripts src`**, and **`pyrefly check`**: **0 errors** across 53 Python/stub files.
 - **Built `umzi_native_rs` wheel (`cp312-abi3-win_amd64`) tested in scratch on RTX 3050 Laptop GPU:**
   - `load_cuda_libraries`: loaded 18 CUDA/cuDNN/cuFFT DLLs cleanly.
   - `peek_model`: matched C++ `umzi_native` across all 7 families (`figsr`, `gfisrv2`, `gaterv2`, `gaterv3`, `moesr`, `smosr`, `mosr`).
   - **Direct `run()` & `run_tiled()` parity/speed across all 7 families** (`fp32`, `mixed`, `fp16`): `0.97x–1.65x` vs C++ (tiled `0.97x–1.08x`), equal/higher PSNR vs Torch FP32, and `inf` dB / `0–1` FP16 ULP parity in uncached runs; cold `.umplan` tuning (`5abf2c0`) confirmed `1.00x` (`14.70 ms`) on `mosr mixed` and `inf` dB on `moesr fp16` / `figsr fp16`.
 
-### Not runnable inside the agent sandbox (run in normal CUDA shell)
-1. **NVRTC in `build.rs` & `umzi-py` compilation:** Inside this agent's Windows sandbox, newly spawned build scripts / executables fail `USER32.dll` initialization (`0xC0000142`), so `maturin build --release` is run in the normal user terminal.
-
 ---
 
 ## Pick Up Next
 
-1. **Idiomatic Rust cleanup & Clippy zero-warnings pass:** See [rust-cleanup-plan.md](rust-cleanup-plan.md) for the 3-phase plan (`umzi-cuda` handle newtypes, internal `#[allow(...)]` & lint cleanup, and shared kernel/tiler helpers).
-2. **Switch temporary `umzi_native_rs` package name back to `umzi_native`** (`crates/umzi-py`, `src/umzi_native/__init__.py`, `pyproject.toml`, `.github/workflows/build.yml`) when ready to retire the C++ build.
+1. **Switch temporary `umzi_native_rs` package name back to `umzi_native`** (`crates/umzi-py`, `src/umzi_native/__init__.py`, `pyproject.toml`, `.github/workflows/build.yml`) when ready to retire the C++ build.

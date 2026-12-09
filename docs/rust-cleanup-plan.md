@@ -4,6 +4,54 @@ Follow-up refactoring plan for the `crabby` Rust workspace (`crates/`) after par
 
 Plan context: [rust-port-plan.md](rust-port-plan.md) | [handoff-rust-port.md](handoff-rust-port.md)
 
+## Status: Done
+
+Completed in `7ec74c6` (Phase 1), `bdefd6b` (Phase 2) and `e5a4dd5` (Phase 3).
+`cargo clippy --workspace --all-targets` is clean, and the root `Cargo.toml` denies
+every clippy lint. The only remaining `#[allow]`s are the three PyO3 keyword methods
+in `crates/umzi-py/src/lib.rs`.
+
+Deviations from the plan below:
+
+- The shared helpers live in `crates/umzi-infer/src/kernels/mod.rs`:
+  - `flag_option` and `mib_option` validate kernel options.
+  - `ensure_staging` allocates the device staging buffers.
+  - `drain_on_failure` is the shared failure path after a failed enqueue.
+  - `PlanKeyBuilder` is in `umzi-cuda` (`context.rs`).
+- Only GateRV2, GFISRv2, MoESR and MoSR use the option helpers. FiGSR, SMoSR and
+  GateRV3 keep their own parsers because their error text matches the C++ runners.
+  Duplicate-option checks were removed: `kernel_options` is a `BTreeMap`, so a name
+  can't repeat.
+- No `PinnedBuffer` staging wrapper. Only GateRV3 uses pinned host memory, and each
+  kernel's host-to-device and device-to-host copies stay in its own `run_host`.
+- `smosr` and `gaterv3` keep their own cache-key code (raw environment hash and a
+  custom key), so their `.umplan` keys don't change.
+- The tiler's three dispatch branches go through one `submit` closure in `run`
+  rather than a separate `run_group_range` function.
+- The `model_info.rs` macro covers the six classes with plain fields
+  (`ModelSection`, `MoESRModel`, `GFISRv2Model`, `SMoSRModel`, `FiGSRModel`,
+  `MoSRModel`). `GateRV3Model`, `GateRV2Model` and `ModelInfo` hold Python objects
+  and keep hand-written methods.
+
+Verification, without `UMZI_SKIP_NVRTC`, on an RTX 3050 Laptop GPU:
+
+- `cargo test --workspace` passes, with `TEMP`/`TMP` set to `target\tmp`.
+- Release wheels were built with maturin from the pre-cleanup commit (`1cc939f`) and
+  from each phase. These cases were compared:
+  - `run`, and `run_tiled` with fixed, variable and even tiling.
+  - `estimate_tiled_memory` and `fit_tile_size`.
+  - figsr, gfisrv2, gaterv2, gaterv3, moesr and smosr, each in fp32, fp16 and mixed
+    precision, with and without CUDA graphs.
+
+  Results:
+  - With a shared warm plan cache, all 186 outputs are bitwise identical, and no new
+    `.umplan` files were written (the cache keys are unchanged).
+  - Cold-cache runs differ only by as much as two cold baseline runs differ from
+    each other, because algorithm selection is timing-based.
+  - `peek_model` `repr`/`to_dict` and kernel-option error messages are identical.
+  - Warm FP16 `run()` time at batch 4, 128×128, is unchanged within run-to-run noise
+    for all six models.
+
 ---
 
 ## Audit Baseline
@@ -68,17 +116,13 @@ Snapshot from `cargo clippy -p umzi-common -p umzi-cuda -p umzi-infer -p umzi-cl
 
 ## Verification Gate (Run After Each Phase)
 
-```powershell
-$env:UMZI_SKIP_NVRTC = "1"
-cargo clippy -p umzi-common -p umzi-cuda -p umzi-infer -p umzi-cli --all-targets -- -D warnings
-cargo test -p umzi-common
-```
-
-Outside the agent sandbox (with CUDA 13 + NVRTC):
+With CUDA 13 and NVRTC available:
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 maturin build --release
 ```
 
-Re-run side-by-side parity (`check_nocache_parity.py`) and warm/tuned speed checks (`verify_tuning_rebuild.py`) to confirm zero speed or numeric regressions.
+Then compare model outputs and speed with a wheel from the previous commit, as
+described under Status.
