@@ -1,12 +1,13 @@
 # Rust Idiomatic Cleanup & Clippy Plan
 
-Follow-up refactoring plan for the `crabby` Rust workspace (`crates/`) after parity and benchmark validation across all 7 model families (`gaterv3`, `gaterv2`, `moesr`, `mosr`, `gfisrv2`, `smosr`, `figsr`). All phases below are strictly behavior-preserving.
+Follow-up refactoring plan for the `crabby` Rust workspace (`crates/`) after parity and benchmark validation across all 7 model families (`gaterv3`, `gaterv2`, `moesr`, `mosr`, `gfisrv2`, `smosr`, `figsr`). All phases below are strictly behavior-preserving. Phase 4 is under Phase 3.
 
 Plan context: [rust-port-plan.md](rust-port-plan.md) | [handoff-rust-port.md](handoff-rust-port.md)
 
 ## Status: Done
 
-Completed in `7ec74c6` (Phase 1), `bdefd6b` (Phase 2) and `e5a4dd5` (Phase 3).
+Phases 1–3 were completed in `7ec74c6` (Phase 1), `bdefd6b` (Phase 2) and
+`e5a4dd5` (Phase 3). Phase 4 is done except for the follow-ups it lists.
 `cargo clippy --workspace --all-targets` is clean, and the root `Cargo.toml` denies
 every clippy lint. The only remaining `#[allow]`s are the three PyO3 keyword methods
 in `crates/umzi-py/src/lib.rs`.
@@ -111,6 +112,74 @@ Snapshot from `cargo clippy -p umzi-common -p umzi-cuda -p umzi-infer -p umzi-cl
   - Extract a `run_group_range` helper in `tiler.rs` to deduplicate the 3× `group_idx == 0` vs `tiler.edge_runner(...)` branches.
   - Add a declarative macro in `crates/umzi-py/src/model_info.rs` for the repetitive `to_dict()` / `__repr__` boilerplate across the 7 `*Model` pyclasses.
 - **Workspace lint enforcement:** Add `[workspace.lints.clippy]` in root `Cargo.toml` once all crates pass `cargo clippy --all-targets -- -D warnings` with zero warnings.
+
+### Phase 4: Keep `unsafe` in `umzi-cuda`
+
+Phases 1–3 cleaned up signatures and lints, but the kernels still called the
+driver directly. This phase keeps FFI and thread-safety claims in the FFI crate.
+
+**Done:**
+
+- **Thread safety is declared once, at the handle types.**
+  - `opaque_handle!` makes every handle `Send`: a handle is an opaque driver-side
+    id that any thread can use once its context is current.
+  - Only `CUcontext`, `CUmodule` and `CUfunction` are also `Sync`. CUDA requires
+    callers to serialize access to streams, events, graphs and library handles,
+    so those stay `!Sync`.
+  - In `umzi-cuda`, a manual `Send` impl stays only on the types that own raw
+    descriptor or pinned-host pointers: `PinnedBuffer`, `CudnnDescriptor`,
+    `CudnnLegacyConv`, `CublasLtPreferenceGuard` and `CublasLtGemmPlan`. Each has a
+    `// SAFETY:` comment, and every other wrapper is now `Send` automatically.
+  - A `const` block in `umzi-cuda/src/lib.rs` asserts which public wrappers are
+    `Send` and `Sync`, so a field change can't silently drop either.
+  - The kernels went from 21 `unsafe impl`s to 7, one `Sync` per
+    `SharedResources`. Their safety comment states the invariant: only the session
+    that created the resources uses the shared cuDNN/cuBLASLt handles, and clones
+    open their own (`cudnn_owned`, `clone_cudnn`).
+- **The kernels have no `unsafe` blocks** (previously 43). Their raw calls now go
+  through `umzi-cuda`:
+  - New functions: `memcpy_h_to_d_async`, `memcpy_d_to_h_async`,
+    `CudaEvent::wait_in`, `module_function`, `cudnn_set_stream`,
+    `cudnn_backend_execute` (which takes `&CudnnDescriptor`, so the descriptors
+    must be alive), `cudnn_version` and `device_uuid`.
+  - Existing wrappers (`DeviceBuffer::upload_async`, `CudaModule::function`,
+    `CudnnHandleGuard::set_stream`) now delegate to them.
+  - `memset_d8_async` was already in `umzi-cuda`; gaterv3 now calls it instead of
+    the driver directly.
+  - Host copies now pass bounds-checked slices instead of a pointer and a length.
+    Callers already validate buffer sizes, so nothing new can fail.
+- **No more `self as *mut Self` in CUDA graph capture.** All 8 sites aliased
+  `&mut self` through a raw pointer inside the capture closure. The other
+  arguments are `Copy` and are evaluated before the closure borrows `self`, so
+  the closure can call `self.forward(...)` directly.
+- **No more closures that are called once, right where they are defined.** The 14
+  such closures became named methods:
+  - `round_trip(input, output)` uploads, runs, downloads and synchronizes; the
+    error-path synchronize in `run_host` uses `.inspect_err(...)`.
+  - `enqueue_after_pending(input, output, stream)` feeds `drain_on_failure`.
+  - gaterv3 has `try_bind_silu`.
+
+Verified the same way as Phases 1–3:
+- Bitwise-identical outputs (186/186).
+- No new `.umplan` files, so the cache keys are unchanged.
+- Identical `peek_model` text and option error messages.
+- Unchanged warm FP16 speed.
+
+**Not done, and why:**
+
+- `tiler.rs::run_tiled` keeps one large immediately-called closure and four raw
+  pointer blocks around its pinned host page. The closure shares about 20 locals
+  with the function, and the host page is borrowed alongside `tiler` for the whole
+  call. A clean fix means splitting `run_tiled` into a struct with methods, which
+  belongs with item 1 below.
+- **Left for later**, best done one kernel at a time while working on it:
+  1. Split each 1,700–3,500-line kernel file into modules (options, weights, plan
+     tuning, execution) and share family-independent steps through a trait.
+  2. Replace the roughly 470 `as i32` / `as usize` casts with consistent internal
+     types and `try_from` at the boundaries, and the `flags: u32` bitmasks with
+     named `bool`s.
+  3. Replace `unwrap()` on internal invariants (about 57) with a restructure, such
+     as returning the inserted reference, or an `expect` that says why it holds.
 
 ---
 
