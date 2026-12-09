@@ -37,7 +37,7 @@ const BORDER: i32 = 4;
 const FEATURES: i32 = 32;
 const HIDDEN: i32 = 80;
 const FOURIER: i32 = 8;
-const GROUP_BLOCKS: usize = 12;
+const GROUP_BLOCKS: u32 = 12;
 const COMPACT_EXPANSION: usize = 7 * (FOURIER as usize);
 const PLAN_SCHEMA: u32 = 1;
 const SAVED_PLAN_MARKER: u32 = 0x4647;
@@ -48,7 +48,7 @@ const CONFIGURATION: [u32; 11] = [
     BORDER as u32,
     2,
     FEATURES as u32,
-    GROUP_BLOCKS as u32,
+    GROUP_BLOCKS,
     HIDDEN as u32,
     FOURIER as u32,
     13,
@@ -593,7 +593,10 @@ impl KernelSession for FigsrSession {
                 "fp32_accumulation_fallbacks",
                 i64::from(self.fp32_fallbacks),
             ),
-            ("cufft_workspace_bytes", self.fft_bytes as i64),
+            (
+                "cufft_workspace_bytes",
+                i64::try_from(self.fft_bytes).unwrap_or(i64::MAX),
+            ),
         ];
         if self.tune_convolutions {
             out.push((

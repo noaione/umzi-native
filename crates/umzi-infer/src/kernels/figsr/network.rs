@@ -2,6 +2,8 @@
 
 use super::{FEATURES, FOURIER, GROUP_BLOCKS, HIDDEN};
 
+// Dimensions come from the fixed architecture constants, so they are positive and
+// `as usize` on them cannot wrap.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Filter {
     pub(super) cin: i32,
@@ -113,7 +115,7 @@ impl Network {
         let rgb = Self::pack_count(&mut bytes, &mut parameters, filter_bytes, 6, false);
         let mut head = Filter::new(8, FEATURES, 3, 3, 1);
         Self::pack_filter(&mut bytes, &mut parameters, filter_bytes, &mut head);
-        let mut blocks = vec![Block::default(); 2 * GROUP_BLOCKS];
+        let mut blocks = vec![Block::default(); 2 * GROUP_BLOCKS as usize];
         for b in &mut blocks {
             b.norm = Self::pack_count(
                 &mut bytes,

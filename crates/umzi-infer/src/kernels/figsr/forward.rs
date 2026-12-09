@@ -10,7 +10,7 @@ use umzi_cuda::{
 use super::memory::FigsrShape;
 use super::network::Filter;
 use super::{FEATURES, FOURIER, FigsrSession, GROUP_BLOCKS, HIDDEN, SCALE};
-use crate::error::Result;
+use crate::error::{Result, narrow};
 
 #[derive(Clone, Copy)]
 pub(super) enum Buffer {
@@ -110,7 +110,7 @@ impl FigsrSession {
         params: &mut [*mut c_void],
     ) -> Result<()> {
         let threads = 256u32;
-        let blocks = (count as u32).div_ceil(threads);
+        let blocks = narrow::<i32, u32>(count, "FiGSR launch size")?.div_ceil(threads);
         launch_kernel(
             self.shared.functions[kernel as usize],
             target,
@@ -145,9 +145,9 @@ impl FigsrSession {
             w: spatial.w / 2 + 1,
         };
         let mut area = spatial.area();
-        let mut pixels = spatial.pixels() as i32;
+        let mut pixels = narrow::<usize, i32>(spatial.pixels(), "FiGSR padded pixel count")?;
         let mut bins = freq.area();
-        let mut freq_pixels = freq.pixels() as i32;
+        let mut freq_pixels = narrow::<usize, i32>(freq.pixels(), "FiGSR spectrum pixel count")?;
         let mut ortho = 1.0f32 / (area as f32).sqrt();
         let mut fp16_flag = i32::from(self.fp16);
         let mut fp32_flag = i32::from(self.fp32);
@@ -210,7 +210,7 @@ impl FigsrSession {
             ],
         )?;
 
-        let saved_bytes = (pixels as usize) * (FEATURES as usize) * self.element_bytes();
+        let saved_bytes = spatial.pixels() * (FEATURES as usize) * self.element_bytes();
         memcpy_d_to_d_async(
             b[Buffer::Stem as usize],
             b[Buffer::State as usize],
@@ -622,7 +622,7 @@ impl FigsrSession {
                 )?;
             }
 
-            if i + 1 == GROUP_BLOCKS {
+            if i + 1 == GROUP_BLOCKS as usize {
                 memcpy_d_to_d_async(
                     b[Buffer::Middle as usize],
                     b[Buffer::State as usize],
@@ -719,8 +719,10 @@ impl FigsrSession {
         self.conv(b_norm, b_state, self.net.tail, spatial)?;
         let mut out_ptr = output;
         let mut tail_bias = w_base + self.net.tail.bias as u64;
-        let mut shuffle_count =
-            (self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize)) as i32;
+        let mut shuffle_count = narrow::<usize, i32>(
+            self.shape.pixels() * 3 * (SCALE as usize) * (SCALE as usize),
+            "FiGSR output element count",
+        )?;
         self.launch(
             target,
             KernelFn::Shuffle,

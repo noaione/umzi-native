@@ -3,7 +3,7 @@
 use umzi_common::Shape;
 
 use super::{BORDER, COMPACT_EXPANSION, FEATURES, FOURIER, FigsrSession, HIDDEN, SCALE};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, narrow};
 use crate::kernels::ensure_staging;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -23,7 +23,12 @@ impl FigsrShape {
     }
 
     pub(super) const fn nchw(self) -> Shape {
-        Shape::nchw(self.n as u32, 3, self.h as u32, self.w as u32)
+        Shape::nchw(
+            self.n.cast_unsigned(),
+            3,
+            self.h.cast_unsigned(),
+            self.w.cast_unsigned(),
+        )
     }
 
     pub(super) const fn padded(self) -> Self {
@@ -54,10 +59,12 @@ pub(super) fn checked_shape(shape: Shape) -> Result<FigsrShape> {
             "FiGSR expects a supported NCHW RGB shape with height and width at least 6".into(),
         ));
     }
+    // The checks above keep every dimension positive and the padded pixel count
+    // within `i32`, so the rest of this kernel can use `i32` and `usize` freely.
     Ok(FigsrShape {
-        n: n as i32,
-        h: h as i32,
-        w: w as i32,
+        n: narrow(n, "FiGSR batch size")?,
+        h: narrow(h, "FiGSR height")?,
+        w: narrow(w, "FiGSR width")?,
     })
 }
 

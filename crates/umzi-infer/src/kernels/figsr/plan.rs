@@ -81,10 +81,11 @@ impl FigsrSession {
                 .json_plans
                 .get(&Self::cache_shape_key(shape, filter))
             && choice.math == SAVED_PLAN_MARKER
-            && (choice.workspace as usize) <= limit
+            && let Ok(saved_workspace) = usize::try_from(choice.workspace)
+            && saved_workspace <= limit
             && let Some((plan, workspace)) =
                 finalize_cudnn_plan_json(self.cudnn_raw(), &choice.json, limit)
-            && workspace == choice.workspace as usize
+            && workspace == saved_workspace
         {
             self.conv_bytes = self.conv_bytes.max(workspace);
             self.plans.insert(
