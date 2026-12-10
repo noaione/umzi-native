@@ -116,7 +116,7 @@ impl NvrtcApi {
             found
         };
 
-        let lib = unsafe { Library::new(&path) }
+        let lib = unsafe { Library::new(path.as_os_str()) }
             .map_err(|e| format!("Failed to load NVRTC at {}: {e:?}", path.display()))?;
 
         unsafe {
