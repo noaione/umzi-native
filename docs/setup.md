@@ -72,7 +72,13 @@ The package is a [maturin](https://www.maturin.rs/) mixed project: `crates/umzi-
 ### Build prerequisites
 
 - A Rust toolchain (stable).
-- CUDA 13 headers and NVRTC. Isolated builds pull them from the NVIDIA wheels listed in `[build-system]` in [pyproject.toml](../pyproject.toml). cuBLASLt, cuDNN, and cuFFT are loaded at run time and are not needed to build.
+- CUDA 13.2+ headers and CUDA 13 NVRTC, from a CUDA toolkit (`CUDA_PATH`, `CUDA_HOME`, or `CUDA_ROOT`) or from the NVIDIA wheels (`UMZI_CUDA_ROOT`). cuBLASLt, cuDNN, and cuFFT are loaded at run time and are not needed to build.
+
+```powershell
+# CUDA from the NVIDIA wheels instead of a toolkit
+python -m pip install --no-deps --target output/cuda "nvidia-cuda-runtime>=13.4,<13.5" "nvidia-cuda-nvrtc>=13.0.88,<13.1" "nvidia-cuda-crt>=13.4,<13.5" "nvidia-cuda-cccl>=13.3,<14"
+$env:UMZI_CUDA_ROOT = "$PWD/output/cuda/nvidia/cu13"
+```
 
 ```powershell
 # Build and install from checkout
@@ -95,6 +101,6 @@ The standalone CLI builds with `cargo build --release -p umzi-cli`.
 | Variable | Effect |
 | --- | --- |
 | `UMZI_CUDA_ARCHES` | Space- or comma-separated cubin targets (for example `sm_86,sm_120`). Defaults to `sm_86 sm_89 sm_120`. |
-| `UMZI_CUDA_ROOT` | Override the `nvidia/cu13` tree used instead of build-environment wheels. |
+| `UMZI_CUDA_ROOT` | CUDA tree to build with, checked before `CUDA_PATH`, `CUDA_HOME`, and `CUDA_ROOT`. |
 | `UMZI_NVRTC_ROOT` | Use NVRTC from a separate `nvidia/cu13` tree. |
 | `UMZI_CRT_INCLUDE`, `UMZI_CCCL_INCLUDE` | Override CRT and CCCL include directories. |

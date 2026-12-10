@@ -3,7 +3,6 @@ use std::env;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::ptr;
 
 use libloading::Library;
@@ -58,13 +57,13 @@ struct NvrtcApi {
 
 impl NvrtcApi {
     fn load(path: &Path) -> Result<Self, String> {
-        // Strip any \\?\ verbatim prefix and normalize separators; Windows LoadLibraryExW
-        // can reject \\?\ paths or forward slashes when resolving sibling DLLs.
-        let clean = path
-            .to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .replace('/', "\\");
-        let path = PathBuf::from(clean);
+        // LoadLibraryExW can reject \\?\ paths or forward slashes when resolving sibling DLLs.
+        #[cfg(windows)]
+        let path = PathBuf::from(
+            path.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .replace('/', "\\"),
+        );
         let parent = path.parent().ok_or("Invalid NVRTC path")?;
         #[cfg(windows)]
         let _builtins = {
@@ -275,42 +274,11 @@ fn libc_rtld_global_now() -> i32 {
     0x102
 }
 
-fn python_nvidia_cu13_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let mut candidates = Vec::new();
-    if let Some(py) = env::var_os("PYTHON_SYS_EXECUTABLE") {
-        candidates.push(PathBuf::from(py));
-    }
-    #[cfg(windows)]
-    candidates.push(PathBuf::from(r"C:\Python314\python.exe"));
-    candidates.push(PathBuf::from("python3"));
-    candidates.push(PathBuf::from("python"));
-
-    let script = "import importlib.util, pathlib; spec = importlib.util.find_spec('nvidia.cu13'); print(pathlib.Path(next(iter(spec.submodule_search_locations))).resolve() if spec and spec.submodule_search_locations else '')";
-    for py in candidates {
-        let Ok(output) = Command::new(&py).args(["-c", script]).output() else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
-        }
-        let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !line.is_empty() {
-            let p = PathBuf::from(line);
-            if p.is_dir() && !roots.contains(&p) {
-                roots.push(p);
-            }
-        }
-    }
-    roots
-}
-
 fn candidate_cuda_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(explicit) = env::var_os("UMZI_CUDA_ROOT") {
         roots.push(PathBuf::from(explicit));
     }
-    roots.extend(python_nvidia_cu13_roots());
     for var in ["CUDA_PATH", "CUDA_HOME", "CUDA_ROOT"] {
         if let Some(val) = env::var_os(var) {
             roots.push(PathBuf::from(val));
@@ -350,7 +318,7 @@ fn find_cuda_root(roots: &[PathBuf]) -> Result<PathBuf, String> {
             }
         }
     }
-    Err("CUDA 13.2+ headers (include/cuda.h) not found. Set UMZI_CUDA_ROOT or install nvidia-cuda-runtime>=13.2.".into())
+    Err("CUDA 13.2+ headers (include/cuda.h) not found. Set UMZI_CUDA_ROOT or CUDA_PATH to a CUDA toolkit or an nvidia/cu13 wheel tree.".into())
 }
 
 fn find_nvrtc(cuda_root: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
@@ -371,7 +339,7 @@ fn find_nvrtc(cuda_root: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "CUDA 13 NVRTC ({NVRTC_REL}) not found. Set UMZI_NVRTC_ROOT or install nvidia-cuda-nvrtc."
+        "CUDA 13 NVRTC ({NVRTC_REL}) not found. Set UMZI_NVRTC_ROOT to a tree that contains it."
     ))
 }
 
@@ -399,8 +367,9 @@ fn main() {
         "UMZI_CCCL_INCLUDE",
         "UMZI_CUDA_ARCHES",
         "UMZI_SKIP_NVRTC",
-        "PYTHON_SYS_EXECUTABLE",
         "CUDA_PATH",
+        "CUDA_HOME",
+        "CUDA_ROOT",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }

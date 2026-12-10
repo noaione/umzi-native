@@ -43,6 +43,9 @@ jobs:
       - name: Build platform wheel and standalone CLI
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $cuda = Join-Path $env:RUNNER_TEMP 'cuda'
+          python -m pip install --no-deps --target $cuda "nvidia-cuda-runtime>=13.4,<13.5" "nvidia-cuda-nvrtc>=13.0.88,<13.1" "nvidia-cuda-crt>=13.4,<13.5" "nvidia-cuda-cccl>=13.3,<14"
+          $env:UMZI_CUDA_ROOT = Join-Path $cuda 'nvidia/cu13'
           python -m pip wheel --no-deps --wheel-dir dist .
           cargo build --release -p umzi-cli
 
@@ -109,6 +112,8 @@ jobs:
         run: |
           set -euo pipefail
           PYTHON=/opt/python/cp312-cp312/bin/python
+          "$PYTHON" -m pip install --no-deps --target "$RUNNER_TEMP/cuda" "nvidia-cuda-runtime>=13.4,<13.5" "nvidia-cuda-nvrtc>=13.0.88,<13.1" "nvidia-cuda-crt>=13.4,<13.5" "nvidia-cuda-cccl>=13.3,<14"
+          export UMZI_CUDA_ROOT="$RUNNER_TEMP/cuda/nvidia/cu13"
           "$PYTHON" -m pip wheel --no-deps --wheel-dir dist .
           cargo build --release -p umzi-cli
 
