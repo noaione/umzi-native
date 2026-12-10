@@ -9,9 +9,9 @@ use umzi_cuda::sys::cudnn::{
 use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaGraphExec, CudnnBackendPlan, CudnnConvGraph,
-    CudnnConvRun, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanShape, device_used_bytes,
-    device_vram_info, finalize_cudnn_plan_json, memset_d8_async, require_device_memory,
-    run_cudnn_backend_plan, time_cudnn_backend_plan,
+    CudnnConvRun, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanShape, SiluFusion,
+    device_used_bytes, device_vram_info, finalize_cudnn_plan_json, memset_d8_async,
+    require_device_memory, run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
 
 use super::forward::Buffer;
@@ -141,8 +141,7 @@ impl FigsrSession {
                     },
                     fp16_compute: half_compute,
                     layout,
-                    fused_silu: false,
-                    float_silu_bias: false,
+                    silu: SiluFusion::None,
                 },
             )?;
             let mut candidates = graph.candidates(self.cudnn_raw(), limit, true, false)?;

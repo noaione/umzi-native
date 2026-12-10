@@ -133,12 +133,15 @@ pub fn export_model(
     }
     let digest = Sha256::digest(std::fs::read(checkpoint)?);
     let state = checkpoint::load(checkpoint)?;
-    // `_loader.load_checkpoint`: Resselt does not register the old GateRV3
-    // attention flags, so it gets the checkpoint without them, whatever the
-    // family; the GateRV3 packer validates them.
-    let (flags, state): (checkpoint::State, checkpoint::State) = state
-        .into_iter()
-        .partition(|(name, _)| packers::gaterv3::is_attention_flag(name));
+    let (flags, state): (checkpoint::State, checkpoint::State) = if archs::gaterv3::detect(&state) {
+        // Resselt does not register the old GateRV3 attention flags, so it
+        // gets the checkpoint without them; the GateRV3 packer validates them.
+        state
+            .into_iter()
+            .partition(|(name, _)| packers::gaterv3::is_attention_flag(name))
+    } else {
+        (checkpoint::State::new(), state)
+    };
     let Some(&(family, _, export)) = FAMILIES.iter().find(|(_, detect, _)| detect(&state)) else {
         return Err(ExportError::Unsupported(format!(
             "No native packer supports the checkpoint in {}. Available: {}",

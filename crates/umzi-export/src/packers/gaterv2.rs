@@ -2,15 +2,14 @@
 //! native session executes them.
 
 use candle_core::{DType, Tensor};
+use umzi_common::ModelFamily;
+use umzi_common::schema::{GATERV2_MAX_LEVELS as MAX_LEVELS, gaterv2_parameter_counts};
 
 use crate::archs::gaterv2::{Block, GateRV2, GatedCNNBlock, Layer, MetaGated, RMSNorm, TokenMix};
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
 
-pub const FAMILY: u32 = 3;
-pub const SCHEMA: u32 = 1;
-const MAX_LEVELS: usize = 4;
 const RMS_EPS: f64 = 1e-6;
 
 /// `_conv`: the layer is a plain convolution with this kernel, groups and bias.
@@ -172,80 +171,20 @@ impl Packer {
     }
 }
 
-/// `_model._meta_counts`.
-fn meta_counts(dim: usize) -> Vec<usize> {
-    let (hidden, branch) = (3 * dim / 2, dim / 8);
-    vec![
-        dim,
-        dim,
-        2 * dim * dim,
-        2 * dim,
-        2 * dim * 2 * 9,
-        2 * dim,
-        dim * dim,
-        dim,
-        dim,
-        dim,
-        dim,
-        2 * hidden * dim,
-        2 * hidden,
-        branch * 9,
-        branch,
-        branch * 11,
-        branch,
-        branch * 11,
-        branch,
-        dim * hidden,
-        dim,
-        dim,
-    ]
-}
-
-/// `_model.gaterv2_parameter_counts`: the float32 element count of each
-/// packed parameter in payload order.
-fn gaterv2_parameter_counts(
-    base: usize,
-    encoder: &[usize],
-    decoder: &[usize],
-    latent: usize,
-) -> Vec<usize> {
-    let channels = 3;
-    let mut counts = vec![base * channels * 9, base];
-    for (level, &depth) in encoder.iter().enumerate() {
-        let dim = base << level;
-        for _ in 0..depth {
-            counts.extend(meta_counts(dim));
-        }
-        counts.push(dim / 2 * dim * 9);
-    }
-    let width = base << encoder.len();
-    let keys = width / 16;
-    for _ in 0..latent {
-        counts.extend([
-            width,
-            width,
-            3 * width * width,
-            3 * width,
-            (2 * keys + width) * width,
-            2 * keys + width,
-        ]);
-        counts.extend([width * 3 * width / 2, width]);
-    }
-    for (index, &depth) in decoder.iter().enumerate() {
-        let dim = width >> index;
-        counts.extend([2 * dim * dim * 9, dim / 2 * dim, dim / 2]);
-        for _ in 0..depth {
-            counts.extend(meta_counts(dim / 2));
-        }
-    }
-    counts.extend([channels * base * 9, channels]);
-    counts
-}
-
 /// `build_schedule` and `Package.write_model`.
 pub fn export(model: &GateRV2) -> Result<Model> {
-    let encoder: Vec<usize> = model.encode.iter().map(|b| b.gated().len()).collect();
-    let decoder: Vec<usize> = model.decode.iter().map(|b| b.gated().len()).collect();
+    let encoder: Vec<u32> = model
+        .encode
+        .iter()
+        .map(|b| u32::try_from(b.gated().len()))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| unsupported("GateRV2 configuration exceeds 32 bits"))?;
+    let decoder: Vec<u32> = model
+        .decode
+        .iter()
+        .map(|b| u32::try_from(b.gated().len()))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| unsupported("GateRV2 configuration exceeds 32 bits"))?;
     let levels = encoder.len();
     let base = model.in_to_dim.out_channels;
     let mixers: Vec<_> = model
@@ -278,25 +217,19 @@ pub fn export(model: &GateRV2) -> Result<Model> {
     }
     let too_large = || unsupported("GateRV2 configuration exceeds 32 bits");
     let int = |value: usize| u32::try_from(value).map_err(|_| too_large());
-    let depths = |depths: &[usize]| -> Result<Vec<u32>> {
-        let mut all = depths.iter().map(|&d| int(d)).collect::<Result<Vec<_>>>()?;
+    let depths = |depths: &[u32]| -> Vec<u32> {
+        let mut all = depths.to_vec();
         all.resize(MAX_LEVELS, 0);
-        Ok(all)
+        all
     };
     let mut architecture = Vec::new();
-    for value in [
-        3,
-        3,
-        1,
-        int(model.pad)?,
-        int(base)?,
-        int(levels)?,
-        int(mixers.len())?,
-    ] {
+    let base_u32 = int(base)?;
+    let latent_u32 = int(mixers.len())?;
+    for value in [3, 3, 1, int(model.pad)?, base_u32, int(levels)?, latent_u32] {
         architecture.extend(value.to_le_bytes());
     }
     architecture.extend((eps as f32).to_le_bytes());
-    for depth in depths(&encoder)?.into_iter().chain(depths(&decoder)?) {
+    for depth in depths(&encoder).into_iter().chain(depths(&decoder)) {
         architecture.extend(depth.to_le_bytes());
     }
 
@@ -304,8 +237,12 @@ pub fn export(model: &GateRV2) -> Result<Model> {
     packer.build(model, base)?;
     let weights = packer.weights;
     // Each size is in bytes of float32 values.
-    let counts: Vec<usize> = weights.sizes.iter().map(|size| size / 4).collect();
-    if counts != gaterv2_parameter_counts(base, &encoder, &decoder, mixers.len()) {
+    let counts: Vec<u64> = weights
+        .sizes
+        .iter()
+        .map(|size| (*size / 4) as u64)
+        .collect();
+    if counts != gaterv2_parameter_counts(base_u32, &encoder, &decoder, latent_u32) {
         return Err(unsupported(
             "GateRV2 parameter layout differs from the native schema",
         ));
@@ -314,25 +251,27 @@ pub fn export(model: &GateRV2) -> Result<Model> {
         .offsets
         .iter()
         .zip(&counts)
-        .flat_map(|(&offset, &count)| [offset as u64, count as u64])
+        .flat_map(|(&offset, &count)| [offset as u64, count])
         .flat_map(u64::to_le_bytes)
         .collect();
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::GateRV2.id(),
+        schema: ModelFamily::GateRV2.expected_schema(),
         sections: vec![(1, architecture), (2, table), (3, weights.bytes)],
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use umzi_common::schema::gaterv2_meta_counts;
+
     use super::*;
 
     #[test]
     fn parameter_counts_follow_the_depths() {
-        let sum = |counts: Vec<usize>| counts.len();
+        let sum = |counts: Vec<u64>| counts.len();
         let one = sum(gaterv2_parameter_counts(16, &[1, 1], &[1, 1], 1));
-        // Each extra MetaGated adds the 22 parameters of `meta_counts`.
+        // Each extra MetaGated adds the 22 parameters of `gaterv2_meta_counts`.
         assert_eq!(
             sum(gaterv2_parameter_counts(16, &[2, 1], &[1, 1], 1)),
             one + 22
@@ -341,6 +280,6 @@ mod tests {
             sum(gaterv2_parameter_counts(16, &[1, 1], &[1, 1], 2)),
             one + 8
         );
-        assert_eq!(meta_counts(16)[2], 2 * 16 * 16);
+        assert_eq!(gaterv2_meta_counts(16)[2], 2 * 16 * 16);
     }
 }

@@ -102,6 +102,100 @@ pub struct TilePlan {
     pub replicate: bool,
 }
 
+fn gcd(mut a: i32, mut b: i32) -> i32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.abs().max(1)
+}
+
+impl TilePlan {
+    pub fn is_sequential(&self) -> bool {
+        self.groups.iter().all(|g| {
+            g.row == 0 && g.column == 0 && g.rows == self.rows && g.columns == self.columns
+        })
+    }
+
+    pub fn band_chunk_rows(band: &[TileGroup]) -> Result<i32> {
+        let mut chunk_rows = 1i32;
+        for g in band {
+            let g_batch: i32 = convert(g.shape.dimensions[0], "batch size")?;
+            let g_rows = (g_batch + g.columns - 1) / g.columns;
+            chunk_rows = chunk_rows.max(g_rows);
+        }
+        if let Some(first) = band.first() {
+            let b0: i32 = convert(first.shape.dimensions[0], "batch size")?;
+            let cycle = b0 / gcd(b0, first.columns);
+            if cycle <= 4 {
+                chunk_rows = chunk_rows.max(cycle);
+            }
+        }
+        Ok(chunk_rows)
+    }
+
+    /// Ring-strip height in output pixels when `overlap > 0` and normalizing to
+    /// `u8`, or `0` when the whole page fits in one strip.
+    pub fn strip_height(
+        &self,
+        out_height: i32,
+        core_h: i32,
+        output_step: i32,
+        context: i32,
+        scale: i32,
+    ) -> Result<i32> {
+        let mut strip_h = 0i32;
+        if self.is_sequential() {
+            let max_batch = self
+                .groups
+                .iter()
+                .map(|g| g.shape.dimensions[0])
+                .max()
+                .unwrap_or(1);
+            let max_batch: i32 = convert(max_batch, "batch size")?;
+            let tile_out_h = core_h * scale;
+            let max_batch_rows = if max_batch > 1 {
+                1 + (max_batch - 2) / self.columns
+            } else {
+                0
+            };
+            let strip_rows =
+                i64::from(max_batch_rows) * i64::from(output_step) + i64::from(tile_out_h);
+            strip_h = convert(i64::from(out_height).min(strip_rows), "strip height")?;
+        } else {
+            let mut b_start = 0usize;
+            while b_start < self.groups.len() {
+                let mut b_end = b_start + 1;
+                while b_end < self.groups.len()
+                    && self.groups[b_end].row == self.groups[b_start].row
+                {
+                    b_end += 1;
+                }
+                let band_tile_h: i32 =
+                    convert(self.groups[b_start].shape.dimensions[2], "tile height")?;
+                let band_out_h = (band_tile_h - 2 * context) * scale;
+                if b_end - b_start == 1 {
+                    let g = &self.groups[b_start];
+                    let g_batch: i32 = convert(g.shape.dimensions[0], "batch size")?;
+                    let max_batch_rows = (g_batch - 1 + g.columns - 1) / g.columns;
+                    strip_h =
+                        strip_h.max(out_height.min(max_batch_rows * output_step + band_out_h));
+                } else {
+                    let chunk_rows = Self::band_chunk_rows(&self.groups[b_start..b_end])?;
+                    strip_h =
+                        strip_h.max(out_height.min((chunk_rows - 1) * output_step + band_out_h));
+                }
+                b_start = b_end;
+            }
+        }
+        if strip_h >= out_height {
+            strip_h = 0;
+        }
+        Ok(strip_h)
+    }
+}
+
 pub fn tile_origin(
     index: i32,
     count: i32,
@@ -137,6 +231,10 @@ pub const fn align_tile(length: i64, alignment: i64) -> i64 {
     ((length + alignment - 1) / alignment) * alignment
 }
 
+/// Minimum spatial bucket for variable and `"even"` tile sizes, capping
+/// distinct compiled/cached kernel shapes while preserving larger alignments.
+pub const SHAPE_BUCKET: i32 = 16;
+
 pub fn even_tile_size(
     length: i32,
     count: i32,
@@ -144,17 +242,17 @@ pub fn even_tile_size(
     context: i32,
     minimum: i32,
     maximum: i32,
-    align: bool,
+    alignment: i32,
 ) -> i32 {
     let covered = i64::from(length) + i64::from(count - 1) * i64::from(overlap);
     let needed = i64::from(minimum)
         .max((covered + i64::from(count) - 1) / i64::from(count) + 2 * i64::from(context));
     // Saturates at `i32::MAX`; a tile that large fails the model's shape checks.
     let to_i32 = |v: i64| i32::try_from(v).unwrap_or(i32::MAX);
-    if !align {
+    if alignment <= 1 {
         return to_i32(needed);
     }
-    let aligned = align_tile(needed, 16);
+    let aligned = align_tile(needed, i64::from(alignment));
     if aligned <= i64::from(maximum) {
         to_i32(aligned)
     } else {
@@ -247,14 +345,35 @@ where
         let minimum = constraints
             .minimum
             .max(tile.min(constraints.fixed_spatial_through));
+        let even_alignment = if align_even {
+            SHAPE_BUCKET.max(constraints.alignment)
+        } else {
+            0
+        };
         let useful = page_tiles;
         let n = call_tiles(useful);
         let tile_h: u32 = convert(
-            even_tile_size(height, rows, overlap, context, minimum, tile, align_even),
+            even_tile_size(
+                height,
+                rows,
+                overlap,
+                context,
+                minimum,
+                tile,
+                even_alignment,
+            ),
             "height",
         )?;
         let tile_w: u32 = convert(
-            even_tile_size(width, columns, overlap, context, minimum, tile, align_even),
+            even_tile_size(
+                width,
+                columns,
+                overlap,
+                context,
+                minimum,
+                tile,
+                even_alignment,
+            ),
             "width",
         )?;
         let mut shape = Shape::nchw(n, channels, tile_h, tile_w);
@@ -295,6 +414,7 @@ where
 
     if tile <= constraints.fixed_spatial_through {
         let mut plan = fixed()?;
+        plan.replicate = true;
         let useful = page_tiles;
         let tail: u32 = convert(useful % u64::from(batch_n), "tail batch")?;
         if tail != 0 {
@@ -319,7 +439,7 @@ where
         ));
     }
 
-    let bucket = 16.max(constraints.alignment);
+    let bucket = SHAPE_BUCKET.max(constraints.alignment);
     let tolerance = 64.min(tile / 8);
     let may_absorb = |length: i32, count: i32| -> i32 {
         i32::from(
@@ -475,4 +595,73 @@ where
     })?;
     chosen.replicate = true;
     Ok(chosen)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::{Dtype, TensorDesc};
+
+    use super::*;
+
+    fn dummy_describe(shape: Shape) -> Result<IoDesc> {
+        let elems = shape
+            .dimensions
+            .iter()
+            .copied()
+            .map(u64::from)
+            .product::<u64>();
+        Ok(IoDesc {
+            input: TensorDesc {
+                name: "input",
+                shape,
+                dtype: Dtype::Float16,
+                bytes: elems * 2,
+            },
+            output: TensorDesc {
+                name: "output",
+                shape,
+                dtype: Dtype::Float16,
+                bytes: elems * 2,
+            },
+        })
+    }
+
+    #[test]
+    fn even_tile_size_respects_requested_alignment() {
+        assert_eq!(even_tile_size(100, 1, 0, 0, 1, 128, 0), 100);
+        assert_eq!(even_tile_size(100, 1, 0, 0, 1, 128, 16), 112);
+        assert_eq!(even_tile_size(100, 1, 0, 0, 1, 128, 32), 128);
+        // Falls back to unaligned `needed` when aligning exceeds `maximum`.
+        assert_eq!(even_tile_size(120, 1, 0, 0, 1, 124, 16), 120);
+    }
+
+    #[test]
+    fn variable_fixed_spatial_through_sets_replicate() {
+        let plan = plan_tiles(
+            &PlanTilesInput {
+                channels: 3,
+                constraints: TilingConstraints {
+                    alignment: 16,
+                    minimum: 1,
+                    internal_border: 0,
+                    fixed_spatial_through: 128,
+                },
+                height: 200,
+                width: 200,
+                tile: 128,
+                batch: 16,
+                overlap: 0,
+                context: 0,
+                scale: 1,
+                variable: true,
+                even: false,
+                align_even: false,
+            },
+            dummy_describe,
+        )
+        .unwrap();
+        assert!(plan.replicate);
+        assert_eq!(plan.groups.len(), 1);
+        assert_eq!(plan.groups[0].shape, Shape::nchw(4, 3, 128, 128));
+    }
 }

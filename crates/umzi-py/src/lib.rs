@@ -17,7 +17,9 @@ use pyo3::exceptions::{PyKeyError, PyMemoryError, PyRuntimeError, PyTypeError, P
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 use umzi_common::model::Dtype;
-use umzi_common::tiling::{OverlapMethod, PageFormat, TileLayout, TilingOptions};
+use umzi_common::tiling::{
+    OverlapMethod, PageFormat, PlanTilesInput, SHAPE_BUCKET, TileLayout, TilingOptions, plan_tiles,
+};
 use umzi_infer::{
     CacheStatus, InferError, InferenceSession as RustSession, Precision,
     SessionOptions as RustOptions, Shape,
@@ -662,126 +664,120 @@ impl InferenceSession {
         overlap_method: String,
         output_dtype: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        if !matches!(
-            tiling.as_str(),
-            "fixed" | "variable" | "even" | "fewest-even"
-        ) {
-            return Err(PyValueError::new_err(
-                "tiling must be 'fixed', 'variable', 'even', or 'fewest-even'",
-            ));
-        }
-        if !matches!(overlap_method.as_str(), "centered" | "linear") {
-            return Err(PyValueError::new_err(
-                "overlap_method must be 'centered' or 'linear'",
-            ));
-        }
+        let layout = match tiling.as_str() {
+            "fixed" | "variable" => TileLayout::Default,
+            "even" => TileLayout::Even,
+            "fewest-even" => TileLayout::FewestEven,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "tiling must be 'fixed', 'variable', 'even', or 'fewest-even'",
+                ));
+            }
+        };
+        let variable = tiling == "variable";
+        let ov_method = match overlap_method.as_str() {
+            "centered" => OverlapMethod::Centered,
+            "linear" => OverlapMethod::Linear,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "overlap_method must be 'centered' or 'linear'",
+                ));
+            }
+        };
         let raw = raw_output(output_dtype)?;
 
         let guard = self.lock_session()?;
         let sess = open_ref(&guard)?;
         let info = sess.model_info();
-        let scale = info.scale as i64;
-        let context = info.context as i64;
+        let scale = i64::from(info.scale);
+        let context = i64::from(info.context);
         if height.min(width).min(tile_size).min(batch_size).min(scale) < 1
-            || height.max(width).max(tile_size) * scale >= i32::MAX as i64
-            || batch_size >= i32::MAX as i64
+            || height.max(width).max(tile_size) * scale > i32::MAX as i64
+            || batch_size > i32::MAX as i64
             || overlap < 0
-            || (overlap_method == "linear" && overlap >= tile_size - 2 * context)
+            || context > (tile_size - 1) / 2
+            || (context != 0 && scale != 1)
+            || (ov_method == OverlapMethod::Linear && overlap >= tile_size - 2 * context)
         {
             return Err(invalid_tiling());
         }
-        // Everything below is a signed product of values the check above bounded;
-        // `to_u32` and `to_u64` reject any that came out negative or too large.
-        let to_u32 = |v: i64| u32::try_from(v).map_err(|_| invalid_tiling());
-        let to_u64 = |v: i64| u64::try_from(v).map_err(|_| invalid_tiling());
+        // The check above bounds every dimension below within positive `i32`.
+        let to_i32 = |v: i64| i32::try_from(v).map_err(|_| invalid_tiling());
+        let height_i = to_i32(height)?;
+        let width_i = to_i32(width)?;
+        let tile_i = to_i32(tile_size)?;
+        let batch_i = to_i32(batch_size)?;
+        let overlap_i = to_i32(overlap)?;
+        let context_i = to_i32(context)?;
+        let scale_i = to_i32(scale)?;
 
         let io = sess.tensors();
-        let in_channels = i64::from(io.input.shape.dimensions[1]);
-        let out_channels = i64::from(io.output.shape.dimensions[1]);
-        let elem_bytes =
-            i64::try_from(io.input.dtype.element_bytes()).map_err(|_| invalid_tiling())?;
+        let channels = io.input.shape.dimensions[1];
+        let out_channels_n = u64::from(io.output.shape.dimensions[1]);
+        let core = tile_i - 2 * context_i;
+        let eff_overlap = if ov_method == OverlapMethod::Centered {
+            overlap_i.min(core / 2)
+        } else {
+            overlap_i
+        };
+        let even = layout != TileLayout::Default;
+        let plan = plan_tiles(
+            &PlanTilesInput {
+                channels,
+                constraints: sess.tiling_constraints(),
+                height: height_i,
+                width: width_i,
+                tile: tile_i,
+                batch: batch_i,
+                overlap: eff_overlap,
+                context: context_i,
+                scale: scale_i,
+                variable,
+                even,
+                align_even: layout == TileLayout::Even,
+            },
+            |s| {
+                sess.describe(s)
+                    .map_err(|e| umzi_common::CommonError::InvalidInput(e.to_string()))
+            },
+        )
+        .map_err(|e| to_py_err(InferError::Common(e)))?;
 
-        let core = tile_size - 2 * context;
-        let eff_overlap = if overlap_method == "centered" {
-            overlap.min(core / 2)
-        } else {
-            overlap
-        };
-        let step = 1.max(core - eff_overlap);
-        let cols = if width <= eff_overlap {
-            1
-        } else {
-            1 + (width - eff_overlap - 1) / step
-        };
-        let rows = if height <= eff_overlap {
-            1
-        } else {
-            1 + (height - eff_overlap - 1) / step
-        };
-
-        let (tile_h, tile_w, actual_batch) = if matches!(tiling.as_str(), "even" | "fewest-even") {
-            let minimum = if info.kernel == "gaterv3" {
-                tile_size.min(128)
-            } else {
-                1
-            };
-            let even_edge = |length: i64, count: i64| -> i64 {
-                let needed = minimum
-                    .max((length + (count - 1) * eff_overlap + count - 1) / count + 2 * context);
-                if tiling == "even" {
-                    let aligned = ((needed + 15) / 16) * 16;
-                    if aligned <= tile_size {
-                        aligned
-                    } else {
-                        needed
-                    }
-                } else {
-                    needed
-                }
-            };
-            (
-                even_edge(height, rows),
-                even_edge(width, cols),
-                batch_size.min(rows * cols),
-            )
-        } else {
-            (tile_size, tile_size, batch_size)
-        };
-
-        let tile_shape = Shape::nchw(
-            to_u32(actual_batch)?,
-            io.input.shape.dimensions[1],
-            to_u32(tile_h)?,
-            to_u32(tile_w)?,
-        );
+        let tile_shape = plan.groups[0].shape;
         let mem = sess.estimate_memory(tile_shape).map_err(to_py_err)?;
         let model_shape_bytes = mem.buffer_bytes[1] + mem.buffer_bytes[2] + mem.buffer_bytes[3];
 
-        let align_up = |v: u64| -> u64 { v.next_multiple_of(256) };
-        let core_h = tile_h - 2 * context;
-        let core_w = tile_w - 2 * context;
-        let out_tile_h = core_h * scale;
-        let out_tile_w = core_w * scale;
-        let source_size = to_u64(width * height * in_channels)?;
-        let max_input = to_u64(actual_batch * in_channels * tile_h * tile_w * elem_bytes)?;
-        let max_output =
-            to_u64(actual_batch * out_channels * out_tile_h * out_tile_w * elem_bytes)?;
-        let out_width = width * scale;
-        let out_height = height * scale;
-        let num_pixels = to_u64(out_width * out_height)?;
-        let out_channels_n = u64::from(io.output.shape.dimensions[1]);
+        let max_input = plan
+            .groups
+            .iter()
+            .map(|g| g.io.input.bytes)
+            .max()
+            .unwrap_or(0);
+        let max_output = plan
+            .groups
+            .iter()
+            .map(|g| g.io.output.bytes)
+            .max()
+            .unwrap_or(0);
+        let out_width = u64::from(width_i as u32) * u64::from(info.scale);
+        let out_height = height_i * scale_i;
+        let num_pixels = out_width * u64::from(out_height as u32);
+        let source_size =
+            u64::from(width_i as u32) * u64::from(height_i as u32) * u64::from(channels);
         let result_size = num_pixels * out_channels_n * if raw { 4 } else { 1 };
 
         let (sum_size, weight_size) = if eff_overlap > 0 {
-            let accum_pixels = if !raw {
-                let out_step_y = 1.max(core_h - eff_overlap) * scale;
-                let max_batch_rows = if actual_batch > 1 {
-                    1 + (actual_batch - 2) / cols
-                } else {
-                    0
-                };
-                let strip_h = out_height.min(max_batch_rows * out_step_y + out_tile_h);
-                to_u64(out_width * strip_h)?
+            let tile_h = i32::try_from(tile_shape.dimensions[2]).map_err(|_| invalid_tiling())?;
+            let core_h = (if even { tile_h } else { tile_i }) - 2 * context_i;
+            let output_step = 1.max(core_h - eff_overlap) * scale_i;
+            let strip_h = if !raw {
+                plan.strip_height(out_height, core_h, output_step, context_i, scale_i)
+                    .map_err(|_| invalid_tiling())?
+            } else {
+                0
+            };
+            let accum_pixels = if !raw && strip_h > 0 {
+                out_width * u64::from(strip_h as u32)
             } else {
                 num_pixels
             };
@@ -804,7 +800,7 @@ impl InferenceSession {
             },
         ] {
             if sz > 0 {
-                arena_bytes += align_up(sz);
+                arena_bytes += sz.next_multiple_of(256);
             }
         }
         let needed_bytes = model_shape_bytes + arena_bytes;
@@ -865,8 +861,13 @@ impl InferenceSession {
             return Err(PyValueError::new_err("headroom_fraction must be in [0, 1)"));
         }
         if whole_page {
+            let alignment = {
+                let guard = self.lock_session()?;
+                i64::from(SHAPE_BUCKET.max(open_ref(&guard)?.tiling_constraints().alignment))
+            };
             let min_whole = candidates.iter().copied().max().unwrap_or(default_tile);
-            if let Some(whole) = whole_page_tile(height.max(width), min_whole, max_whole_tile, 16)
+            if let Some(whole) =
+                whole_page_tile(height.max(width), min_whole, max_whole_tile, alignment)
                 && let Ok(est) = self.estimate_tiled_memory(
                     py,
                     height,

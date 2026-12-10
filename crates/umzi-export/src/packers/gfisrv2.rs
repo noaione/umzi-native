@@ -2,20 +2,15 @@
 //! narrowing checkpoint weights.
 
 use candle_core::{DType, Tensor};
+use umzi_common::ModelFamily;
+use umzi_common::schema::{GFISRV2_CONFIG, gfisrv2_parameter_sizes};
 
 use crate::archs::gfisrv2::{Branch, GFISRV2, GatedCNNBlock, InToDim, Layer, RMSNorm};
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
 
-pub const FAMILY: u32 = 2;
-pub const SCHEMA: u32 = 1;
-
 const NORM_EPS: f64 = 1e-6;
-
-/// `_model.GFISRV2_CONFIG`: input channels, output channels, scale, base
-/// width, blocks, gated hidden width and Fourier branch width.
-const CONFIG: [u32; 7] = [3, 3, 4, 48, 24, 128, 30];
 
 struct Packer {
     weights: Weights,
@@ -152,7 +147,7 @@ impl Packer {
     }
 
     fn build(&mut self, model: &GFISRV2) -> Result<()> {
-        let [cin, cout, scale, dim, blocks, hidden, fourier] = CONFIG.map(|v| v as usize);
+        let [cin, cout, scale, dim, blocks, hidden, fourier] = GFISRV2_CONFIG.map(|v| v as usize);
         let body = &model.gfisr_body;
         let layers = &model.upscale.layers;
         if model.scale != scale
@@ -176,55 +171,29 @@ impl Packer {
     }
 }
 
-/// `_model.gfisrv2_parameter_sizes`: FP32 tensor sizes in bytes in native
-/// execution order.
-fn parameter_sizes() -> Vec<usize> {
-    let [cin, cout, scale, dim, blocks, hidden, fourier] = CONFIG.map(|v| v as usize);
-    let band = (dim - fourier) / 3;
-    let packed = 2 * fourier;
-    let conv = |inputs: usize, outputs: usize, taps: usize, groups: usize| {
-        [outputs * (inputs / groups) * taps * 4, outputs * 4]
-    };
-    let block = [
-        &[dim * 4, dim * 4][..],
-        &conv(dim, 2 * hidden, 9, 1),
-        &[packed * 4, packed * 4],
-        &conv(packed, packed, 9, packed),
-        &conv(packed, packed, 1, 1),
-        &[fourier * 4, fourier * 4],
-        &conv(band, band, 9, band),
-        &conv(band, band, 11, band),
-        &conv(band, band, 11, band),
-        &conv(hidden, dim, 9, 1),
-        &[dim * 4],
-    ]
-    .concat();
-    let mut sizes = conv(cin, dim, 9, 1).to_vec();
-    for _ in 0..blocks {
-        sizes.extend(&block);
-    }
-    sizes.extend(conv(dim, 2 * dim, 9, 1));
-    sizes.extend(conv(2 * dim, dim, 9, 1));
-    sizes.extend(conv(dim, cout * scale * scale, 9, 1));
-    sizes
-}
-
 /// `build_schedule` and `Package.write_model`.
 pub fn export(model: &GFISRV2) -> Result<Model> {
     let mut packer = Packer {
         weights: Weights::default(),
     };
     packer.build(model)?;
-    if packer.weights.sizes != parameter_sizes() {
+    let actual: Vec<u64> = packer.weights.sizes.iter().map(|&s| s as u64).collect();
+    if actual != gfisrv2_parameter_sizes() {
         return Err(unsupported(
             "GFISRv2 parameters differ from the native schema",
         ));
     }
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::GFISRv2.id(),
+        schema: ModelFamily::GFISRv2.expected_schema(),
         sections: vec![
-            (1, CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect()),
+            (
+                1,
+                GFISRV2_CONFIG
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect(),
+            ),
             (3, packer.weights.bytes),
         ],
     })
@@ -237,6 +206,6 @@ mod tests {
     #[test]
     fn parameter_sizes_cover_every_tensor() {
         // Stem, 24 blocks of 21 tensors, two body convolutions and the shuffle convolution.
-        assert_eq!(parameter_sizes().len(), 2 + 24 * 21 + 2 + 2 + 2);
+        assert_eq!(gfisrv2_parameter_sizes().len(), 2 + 24 * 21 + 2 + 2 + 2);
     }
 }

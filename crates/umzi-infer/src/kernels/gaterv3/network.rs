@@ -1,58 +1,10 @@
 //! GateRV3 model description: schedule ops, tensor geometry, arena layout and fusion-site discovery.
 
+pub(super) use umzi_common::GateRV3Op as OpKind;
 use umzi_common::binary::BinaryReader;
 use umzi_common::{Digest, ModelPackage};
 
 use crate::error::{InferError, Result, narrow};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub(super) enum OpKind {
-    Pack = 0,
-    Conv = 1,
-    Rms = 2,
-    Local = 3,
-    MeanProject = 4,
-    LocalSkip = 5,
-    Inception = 6,
-    GlobalSkip = 7,
-    Shuffle = 8,
-    Concat = 9,
-    Silu = 10,
-    Span = 11,
-    Depthwise = 12,
-    Attention = 13,
-    Gate = 14,
-    Add = 15,
-    Rgb = 16,
-    ShuffleConcat = 17,
-}
-
-impl OpKind {
-    fn from_i32(v: i32) -> Option<Self> {
-        match v {
-            0 => Some(Self::Pack),
-            1 => Some(Self::Conv),
-            2 => Some(Self::Rms),
-            3 => Some(Self::Local),
-            4 => Some(Self::MeanProject),
-            5 => Some(Self::LocalSkip),
-            6 => Some(Self::Inception),
-            7 => Some(Self::GlobalSkip),
-            8 => Some(Self::Shuffle),
-            9 => Some(Self::Concat),
-            10 => Some(Self::Silu),
-            11 => Some(Self::Span),
-            12 => Some(Self::Depthwise),
-            13 => Some(Self::Attention),
-            14 => Some(Self::Gate),
-            15 => Some(Self::Add),
-            16 => Some(Self::Rgb),
-            17 => Some(Self::ShuffleConcat),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct TensorSpec {

@@ -21,8 +21,8 @@ pub use cublaslt::{
 };
 pub use cudnn_graph::{
     ConvGraphSpec, ConvShape, CudnnBackendPlan, CudnnCandidate, CudnnConvGraph, CudnnConvRun,
-    CudnnDescriptor, CudnnHandleGuard, CudnnLegacyConv, CudnnSiluPlan, bind_conv_variant,
-    check_cudnn, cudnn_backend_execute, cudnn_set_stream, cudnn_version, finalize_cudnn_plan_json,
+    CudnnDescriptor, CudnnHandleGuard, CudnnLegacyConv, SiluFusion, bind_conv_variant, check_cudnn,
+    cudnn_backend_execute, cudnn_set_stream, cudnn_version, finalize_cudnn_plan_json,
     restore_cudnn_plan_json, run_cudnn_backend_plan, select_fastest_cudnn_plan,
     time_cudnn_backend_plan,
 };
@@ -59,7 +59,6 @@ const _: () = {
     send::<CudnnBackendPlan>();
     send::<CudnnConvGraph>();
     send::<CudnnLegacyConv>();
-    send::<CudnnSiluPlan>();
     send::<CufftPlan>();
     sync::<PrimaryContext>();
     sync::<CudaModule>();

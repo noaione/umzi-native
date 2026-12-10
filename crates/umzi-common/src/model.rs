@@ -64,10 +64,6 @@ impl ModelFamily {
     pub const fn requires_cufft(self) -> bool {
         matches!(self, Self::GFISRv2 | Self::FiGSR)
     }
-
-    pub const fn uses_fast_math(self) -> bool {
-        matches!(self, Self::GateRV3)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -160,27 +156,4 @@ pub struct ModelInfo {
     pub kernel: &'static str,
     pub scale: u32,
     pub context: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub enum GateRV3Op {
-    Pack = 0,
-    Conv = 1,
-    Rms = 2,
-    Local = 3,
-    MeanProject = 4,
-    LocalSkip = 5,
-    Inception = 6,
-    GlobalSkip = 7,
-    Shuffle = 8,
-    Concat = 9,
-    Silu = 10,
-    Span = 11,
-    Depthwise = 12,
-    Attention = 13,
-    Gate = 14,
-    Add = 15,
-    Rgb = 16,
-    ShuffleConcat = 17,
 }

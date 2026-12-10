@@ -217,6 +217,17 @@ pub struct ConvShape {
     pub kw: i32,
 }
 
+/// Fused convolution + SiLU epilogue mode for [`CudnnConvGraph`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SiluFusion {
+    #[default]
+    None,
+    BiasFree,
+    WithBias {
+        float_bias: bool,
+    },
+}
+
 /// Construction parameters for [`CudnnConvGraph`].
 #[derive(Debug, Clone, Copy)]
 pub struct ConvGraphSpec {
@@ -225,8 +236,7 @@ pub struct ConvGraphSpec {
     pub io_type: c_int,
     pub fp16_compute: bool,
     pub layout: c_int,
-    pub fused_silu: bool,
-    pub float_silu_bias: bool,
+    pub silu: SiluFusion,
 }
 
 /// Handle, stream and device operands for executing or timing a backend conv plan.
@@ -249,9 +259,9 @@ impl CudnnConvGraph {
             io_type,
             fp16_compute,
             layout,
-            fused_silu,
-            float_silu_bias,
+            silu,
         } = *spec;
+        let fused_silu = !matches!(silu, SiluFusion::None);
         let ConvShape {
             n,
             h,
@@ -344,9 +354,13 @@ impl CudnnConvGraph {
             io_type,
             false,
         )?;
+        let y_uid = match silu {
+            SiluFusion::BiasFree => 4,
+            _ => 3,
+        };
         let y = make_tensor(
             &mut descriptors,
-            3,
+            y_uid,
             n.into(),
             cout.into(),
             h.into(),
@@ -458,63 +472,41 @@ impl CudnnConvGraph {
         let mut ops = [op.raw(), ptr::null_mut(), ptr::null_mut()];
         descriptors.push(op);
 
-        if fused_silu {
-            let bias_type = if float_silu_bias {
-                CUDNN_DATA_FLOAT
-            } else {
-                io_type
-            };
-            let biased = make_tensor(
-                &mut descriptors,
-                4,
-                n.into(),
-                cout.into(),
-                h.into(),
-                w.into(),
-                bias_type,
-                true,
-            )?;
-            let bias = make_tensor(&mut descriptors, 5, 1, cout.into(), 1, 1, bias_type, false)?;
-            let result = make_tensor(
-                &mut descriptors,
-                6,
-                n.into(),
-                cout.into(),
-                h.into(),
-                w.into(),
-                io_type,
-                false,
-            )?;
-
-            let mut make_pw = |pw_mode: c_int,
-                               x_desc: CudnnBackendDescriptor,
-                               y_desc: CudnnBackendDescriptor,
-                               b_desc: Option<CudnnBackendDescriptor>|
-             -> Result<CudnnBackendDescriptor> {
+        let op_count = match silu {
+            SiluFusion::None => 1,
+            SiluFusion::BiasFree => {
+                let result = make_tensor(
+                    &mut descriptors,
+                    3,
+                    n.into(),
+                    cout.into(),
+                    h.into(),
+                    w.into(),
+                    io_type,
+                    false,
+                )?;
                 let pw = CudnnDescriptor::new(CUDNN_BACKEND_POINTWISE_DESCRIPTOR)?;
-                let math = CUDNN_DATA_FLOAT;
+                let swish = CUDNN_POINTWISE_SWISH_FWD;
+                let beta: f32 = 1.0;
                 unsafe {
                     pw.set_raw(
                         CUDNN_ATTR_POINTWISE_MODE,
                         CUDNN_TYPE_POINTWISE_MODE,
                         1,
-                        (&pw_mode as *const c_int).cast(),
+                        (&swish as *const c_int).cast(),
                     )?;
                     pw.set_raw(
                         CUDNN_ATTR_POINTWISE_MATH_PREC,
                         CUDNN_TYPE_DATA_TYPE,
                         1,
-                        (&math as *const c_int).cast(),
+                        (&compute as *const c_int).cast(),
                     )?;
-                    if pw_mode == CUDNN_POINTWISE_SWISH_FWD {
-                        let beta: f32 = 1.0;
-                        pw.set_raw(
-                            CUDNN_ATTR_POINTWISE_SWISH_BETA,
-                            CUDNN_TYPE_FLOAT,
-                            1,
-                            (&beta as *const f32).cast(),
-                        )?;
-                    }
+                    pw.set_raw(
+                        CUDNN_ATTR_POINTWISE_SWISH_BETA,
+                        CUDNN_TYPE_FLOAT,
+                        1,
+                        (&beta as *const f32).cast(),
+                    )?;
                 }
                 pw.finalize()?;
                 let pw_raw = pw.raw();
@@ -532,34 +524,123 @@ impl CudnnConvGraph {
                         CUDNN_ATTR_OPERATION_POINTWISE_XDESC,
                         CUDNN_TYPE_BACKEND_DESCRIPTOR,
                         1,
-                        (&x_desc as *const CudnnBackendDescriptor).cast(),
+                        (&y as *const CudnnBackendDescriptor).cast(),
                     )?;
                     pw_op.set_raw(
                         CUDNN_ATTR_OPERATION_POINTWISE_YDESC,
                         CUDNN_TYPE_BACKEND_DESCRIPTOR,
                         1,
-                        (&y_desc as *const CudnnBackendDescriptor).cast(),
+                        (&result as *const CudnnBackendDescriptor).cast(),
                     )?;
-                    if let Some(b) = b_desc {
-                        pw_op.set_raw(
-                            CUDNN_ATTR_OPERATION_POINTWISE_BDESC,
-                            CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                            1,
-                            (&b as *const CudnnBackendDescriptor).cast(),
-                        )?;
-                    }
                 }
                 pw_op.finalize()?;
-                let raw = pw_op.raw();
+                ops[1] = pw_op.raw();
                 descriptors.push(pw_op);
-                Ok(raw)
-            };
+                2
+            }
+            SiluFusion::WithBias { float_bias } => {
+                let bias_type = if float_bias {
+                    CUDNN_DATA_FLOAT
+                } else {
+                    io_type
+                };
+                let biased = make_tensor(
+                    &mut descriptors,
+                    4,
+                    n.into(),
+                    cout.into(),
+                    h.into(),
+                    w.into(),
+                    bias_type,
+                    true,
+                )?;
+                let bias =
+                    make_tensor(&mut descriptors, 5, 1, cout.into(), 1, 1, bias_type, false)?;
+                let result = make_tensor(
+                    &mut descriptors,
+                    6,
+                    n.into(),
+                    cout.into(),
+                    h.into(),
+                    w.into(),
+                    io_type,
+                    false,
+                )?;
 
-            ops[1] = make_pw(CUDNN_POINTWISE_ADD, y, biased, Some(bias))?;
-            ops[2] = make_pw(CUDNN_POINTWISE_SWISH_FWD, biased, result, None)?;
-        }
+                let mut make_pw = |pw_mode: c_int,
+                                   x_desc: CudnnBackendDescriptor,
+                                   y_desc: CudnnBackendDescriptor,
+                                   b_desc: Option<CudnnBackendDescriptor>|
+                 -> Result<CudnnBackendDescriptor> {
+                    let pw = CudnnDescriptor::new(CUDNN_BACKEND_POINTWISE_DESCRIPTOR)?;
+                    let math = CUDNN_DATA_FLOAT;
+                    unsafe {
+                        pw.set_raw(
+                            CUDNN_ATTR_POINTWISE_MODE,
+                            CUDNN_TYPE_POINTWISE_MODE,
+                            1,
+                            (&pw_mode as *const c_int).cast(),
+                        )?;
+                        pw.set_raw(
+                            CUDNN_ATTR_POINTWISE_MATH_PREC,
+                            CUDNN_TYPE_DATA_TYPE,
+                            1,
+                            (&math as *const c_int).cast(),
+                        )?;
+                        if pw_mode == CUDNN_POINTWISE_SWISH_FWD {
+                            let beta: f32 = 1.0;
+                            pw.set_raw(
+                                CUDNN_ATTR_POINTWISE_SWISH_BETA,
+                                CUDNN_TYPE_FLOAT,
+                                1,
+                                (&beta as *const f32).cast(),
+                            )?;
+                        }
+                    }
+                    pw.finalize()?;
+                    let pw_raw = pw.raw();
+                    descriptors.push(pw);
 
-        let op_count = if fused_silu { 3 } else { 1 };
+                    let pw_op = CudnnDescriptor::new(CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR)?;
+                    unsafe {
+                        pw_op.set_raw(
+                            CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR,
+                            CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                            1,
+                            (&pw_raw as *const CudnnBackendDescriptor).cast(),
+                        )?;
+                        pw_op.set_raw(
+                            CUDNN_ATTR_OPERATION_POINTWISE_XDESC,
+                            CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                            1,
+                            (&x_desc as *const CudnnBackendDescriptor).cast(),
+                        )?;
+                        pw_op.set_raw(
+                            CUDNN_ATTR_OPERATION_POINTWISE_YDESC,
+                            CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                            1,
+                            (&y_desc as *const CudnnBackendDescriptor).cast(),
+                        )?;
+                        if let Some(b) = b_desc {
+                            pw_op.set_raw(
+                                CUDNN_ATTR_OPERATION_POINTWISE_BDESC,
+                                CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                                1,
+                                (&b as *const CudnnBackendDescriptor).cast(),
+                            )?;
+                        }
+                    }
+                    pw_op.finalize()?;
+                    let raw = pw_op.raw();
+                    descriptors.push(pw_op);
+                    Ok(raw)
+                };
+
+                ops[1] = make_pw(CUDNN_POINTWISE_ADD, y, biased, Some(bias))?;
+                ops[2] = make_pw(CUDNN_POINTWISE_SWISH_FWD, biased, result, None)?;
+                3
+            }
+        };
         let graph = CudnnDescriptor::new(CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR)?;
         unsafe {
             graph.set_raw(
@@ -1437,407 +1518,5 @@ impl Drop for CudnnLegacyConv {
                 }
             }
         }
-    }
-}
-
-/// Fused bias-free 32-channel 3x3 NHWC convolution + SiLU execution plan for GateRV3.
-pub struct CudnnSiluPlan {
-    _descriptors: Vec<CudnnDescriptor>,
-    plan: CudnnDescriptor,
-    pub workspace: usize,
-}
-
-impl CudnnSiluPlan {
-    pub fn initialize(
-        handle: CudnnHandle,
-        batch: i32,
-        height: i32,
-        width: i32,
-        fp16: bool,
-        limit: usize,
-    ) -> Result<Self> {
-        let mut descriptors = Vec::new();
-        let make_tensor = |descriptors: &mut Vec<CudnnDescriptor>,
-                           uid: i64,
-                           tn: i64,
-                           tc: i64,
-                           th: i64,
-                           tw: i64,
-                           is_virtual: bool|
-         -> Result<CudnnBackendDescriptor> {
-            let desc = CudnnDescriptor::new(CUDNN_BACKEND_TENSOR_DESCRIPTOR)?;
-            let alignment: i64 = 16;
-            let dtype = CUDNN_DATA_HALF;
-            let dims = [tn, tc, th, tw];
-            let strides = [th * tw * tc, 1, tw * tc, tc];
-            let virt = u8::from(is_virtual);
-            unsafe {
-                desc.set_raw(
-                    CUDNN_ATTR_TENSOR_UNIQUE_ID,
-                    CUDNN_TYPE_INT64,
-                    1,
-                    (&uid as *const i64).cast(),
-                )?;
-                desc.set_raw(
-                    CUDNN_ATTR_TENSOR_DATA_TYPE,
-                    CUDNN_TYPE_DATA_TYPE,
-                    1,
-                    (&dtype as *const c_int).cast(),
-                )?;
-                desc.set_raw(
-                    CUDNN_ATTR_TENSOR_DIMENSIONS,
-                    CUDNN_TYPE_INT64,
-                    4,
-                    dims.as_ptr().cast(),
-                )?;
-                desc.set_raw(
-                    CUDNN_ATTR_TENSOR_STRIDES,
-                    CUDNN_TYPE_INT64,
-                    4,
-                    strides.as_ptr().cast(),
-                )?;
-                desc.set_raw(
-                    CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT,
-                    CUDNN_TYPE_INT64,
-                    1,
-                    (&alignment as *const i64).cast(),
-                )?;
-                desc.set_raw(
-                    CUDNN_ATTR_TENSOR_IS_VIRTUAL,
-                    CUDNN_TYPE_BOOLEAN,
-                    1,
-                    (&virt as *const u8).cast(),
-                )?;
-            }
-            desc.finalize()?;
-            let raw = desc.raw();
-            descriptors.push(desc);
-            Ok(raw)
-        };
-
-        let n = i64::from(batch);
-        let h = i64::from(height);
-        let w = i64::from(width);
-        let x = make_tensor(&mut descriptors, 1, n, 32, h, w, false)?;
-        let weights = make_tensor(&mut descriptors, 2, 32, 32, 3, 3, false)?;
-        let tmp = make_tensor(&mut descriptors, 3, n, 32, h, w, true)?;
-        let output = make_tensor(&mut descriptors, 4, n, 32, h, w, false)?;
-
-        let comp_type = if fp16 {
-            CUDNN_DATA_HALF
-        } else {
-            CUDNN_DATA_FLOAT
-        };
-        let conv_desc = CudnnDescriptor::new(CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR)?;
-        let spatial: i64 = 2;
-        let unit = [1i64, 1];
-        let mode = CUDNN_CROSS_CORRELATION;
-        unsafe {
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_COMP_TYPE,
-                CUDNN_TYPE_DATA_TYPE,
-                1,
-                (&comp_type as *const c_int).cast(),
-            )?;
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_CONV_MODE,
-                CUDNN_TYPE_CONVOLUTION_MODE,
-                1,
-                (&mode as *const c_int).cast(),
-            )?;
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS,
-                CUDNN_TYPE_INT64,
-                1,
-                (&spatial as *const i64).cast(),
-            )?;
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS,
-                CUDNN_TYPE_INT64,
-                2,
-                unit.as_ptr().cast(),
-            )?;
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_POST_PADDINGS,
-                CUDNN_TYPE_INT64,
-                2,
-                unit.as_ptr().cast(),
-            )?;
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_DILATIONS,
-                CUDNN_TYPE_INT64,
-                2,
-                unit.as_ptr().cast(),
-            )?;
-            conv_desc.set_raw(
-                CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES,
-                CUDNN_TYPE_INT64,
-                2,
-                unit.as_ptr().cast(),
-            )?;
-        }
-        conv_desc.finalize()?;
-        let conv_desc_raw = conv_desc.raw();
-        descriptors.push(conv_desc);
-
-        let conv = CudnnDescriptor::new(CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR)?;
-        let one: f32 = 1.0;
-        let zero: f32 = 0.0;
-        unsafe {
-            conv.set_raw(
-                CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA,
-                CUDNN_TYPE_FLOAT,
-                1,
-                (&one as *const f32).cast(),
-            )?;
-            conv.set_raw(
-                CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA,
-                CUDNN_TYPE_FLOAT,
-                1,
-                (&zero as *const f32).cast(),
-            )?;
-            conv.set_raw(
-                CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&conv_desc_raw as *const CudnnBackendDescriptor).cast(),
-            )?;
-            conv.set_raw(
-                CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&x as *const CudnnBackendDescriptor).cast(),
-            )?;
-            conv.set_raw(
-                CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&weights as *const CudnnBackendDescriptor).cast(),
-            )?;
-            conv.set_raw(
-                CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&tmp as *const CudnnBackendDescriptor).cast(),
-            )?;
-        }
-        conv.finalize()?;
-        let conv_raw = conv.raw();
-        descriptors.push(conv);
-
-        let pw_desc = CudnnDescriptor::new(CUDNN_BACKEND_POINTWISE_DESCRIPTOR)?;
-        let swish = CUDNN_POINTWISE_SWISH_FWD;
-        unsafe {
-            pw_desc.set_raw(
-                CUDNN_ATTR_POINTWISE_MODE,
-                CUDNN_TYPE_POINTWISE_MODE,
-                1,
-                (&swish as *const c_int).cast(),
-            )?;
-            pw_desc.set_raw(
-                CUDNN_ATTR_POINTWISE_MATH_PREC,
-                CUDNN_TYPE_DATA_TYPE,
-                1,
-                (&comp_type as *const c_int).cast(),
-            )?;
-            pw_desc.set_raw(
-                CUDNN_ATTR_POINTWISE_SWISH_BETA,
-                CUDNN_TYPE_FLOAT,
-                1,
-                (&one as *const f32).cast(),
-            )?;
-        }
-        pw_desc.finalize()?;
-        let pw_raw = pw_desc.raw();
-        descriptors.push(pw_desc);
-
-        let silu = CudnnDescriptor::new(CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR)?;
-        unsafe {
-            silu.set_raw(
-                CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&pw_raw as *const CudnnBackendDescriptor).cast(),
-            )?;
-            silu.set_raw(
-                CUDNN_ATTR_OPERATION_POINTWISE_XDESC,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&tmp as *const CudnnBackendDescriptor).cast(),
-            )?;
-            silu.set_raw(
-                CUDNN_ATTR_OPERATION_POINTWISE_YDESC,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                1,
-                (&output as *const CudnnBackendDescriptor).cast(),
-            )?;
-        }
-        silu.finalize()?;
-        let silu_raw = silu.raw();
-        descriptors.push(silu);
-
-        let graph = CudnnDescriptor::new(CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR)?;
-        let ops = [conv_raw, silu_raw];
-        unsafe {
-            graph.set_raw(
-                CUDNN_ATTR_OPERATIONGRAPH_HANDLE,
-                CUDNN_TYPE_HANDLE,
-                1,
-                (&handle as *const CudnnHandle).cast(),
-            )?;
-            graph.set_raw(
-                CUDNN_ATTR_OPERATIONGRAPH_OPS,
-                CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                2,
-                ops.as_ptr().cast(),
-            )?;
-        }
-        graph.finalize()?;
-
-        let api = CudaRuntime::cudnn()?;
-        for heur_mode in [CUDNN_HEUR_MODE_A, CUDNN_HEUR_MODE_FALLBACK] {
-            let heuristic = CudnnDescriptor::new(CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR)?;
-            unsafe {
-                heuristic.set_raw(
-                    CUDNN_ATTR_ENGINEHEUR_MODE,
-                    CUDNN_TYPE_HEUR_MODE,
-                    1,
-                    (&heur_mode as *const c_int).cast(),
-                )?;
-            }
-            heuristic.set_ref(CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH, &graph)?;
-            if heuristic.try_finalize()? != CUDNN_STATUS_SUCCESS {
-                continue;
-            }
-            let mut found = 0i64;
-            check_cudnn(
-                unsafe {
-                    (api.backend_get_attribute)(
-                        heuristic.raw(),
-                        CUDNN_ATTR_ENGINEHEUR_RESULTS,
-                        CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                        0,
-                        &mut found,
-                        ptr::null_mut(),
-                    )
-                },
-                "cudnnBackendGetAttribute",
-            )?;
-            if found <= 0 {
-                continue;
-            }
-            let cap = count_usize(found).min(12);
-            let mut cfgs = Vec::with_capacity(cap);
-            let mut raw_cfgs = Vec::with_capacity(cap);
-            for _ in 0..cap {
-                let c = CudnnDescriptor::new(CUDNN_BACKEND_ENGINECFG_DESCRIPTOR)?;
-                raw_cfgs.push(c.raw());
-                cfgs.push(c);
-            }
-            let mut returned = 0i64;
-            check_cudnn(
-                unsafe {
-                    (api.backend_get_attribute)(
-                        heuristic.raw(),
-                        CUDNN_ATTR_ENGINEHEUR_RESULTS,
-                        CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                        count_i64(cap),
-                        &mut returned,
-                        raw_cfgs.as_mut_ptr().cast(),
-                    )
-                },
-                "cudnnBackendGetAttribute",
-            )?;
-            for &cfg in &raw_cfgs[..count_usize(returned).min(cap)] {
-                let candidate = CudnnDescriptor::new(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR)?;
-                unsafe {
-                    candidate.set_raw(
-                        CUDNN_ATTR_EXECUTION_PLAN_HANDLE,
-                        CUDNN_TYPE_HANDLE,
-                        1,
-                        (&handle as *const CudnnHandle).cast(),
-                    )?;
-                    candidate.set_raw(
-                        CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
-                        CUDNN_TYPE_BACKEND_DESCRIPTOR,
-                        1,
-                        (&cfg as *const CudnnBackendDescriptor).cast(),
-                    )?;
-                }
-                if candidate.try_finalize()? != CUDNN_STATUS_SUCCESS {
-                    continue;
-                }
-                let mut bytes = 0i64;
-                let mut count = 0i64;
-                check_cudnn(
-                    unsafe {
-                        (api.backend_get_attribute)(
-                            candidate.raw(),
-                            CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
-                            CUDNN_TYPE_INT64,
-                            1,
-                            &mut count,
-                            (&mut bytes as *mut i64).cast(),
-                        )
-                    },
-                    "cudnnBackendGetAttribute",
-                )?;
-                let Some(workspace) = usize::try_from(bytes).ok().filter(|&w| w <= limit) else {
-                    continue;
-                };
-                descriptors.push(heuristic);
-                descriptors.extend(cfgs);
-                return Ok(Self {
-                    _descriptors: descriptors,
-                    plan: candidate,
-                    workspace,
-                });
-            }
-        }
-        Err(CudaError::Unsupported(
-            "No supported cuDNN convolution/SiLU graph plan".into(),
-        ))
-    }
-
-    pub fn bind(
-        x: CUdeviceptr,
-        weights: CUdeviceptr,
-        y: CUdeviceptr,
-        scratch: CUdeviceptr,
-    ) -> Result<CudnnDescriptor> {
-        let variant = CudnnDescriptor::new(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR)?;
-        let ids = [1i64, 2, 4];
-        let data = [x as *mut c_void, weights as *mut c_void, y as *mut c_void];
-        let ws = scratch as *mut c_void;
-        unsafe {
-            variant.set_raw(
-                CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS,
-                CUDNN_TYPE_INT64,
-                3,
-                ids.as_ptr().cast(),
-            )?;
-            variant.set_raw(
-                CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS,
-                CUDNN_TYPE_VOID_PTR,
-                3,
-                data.as_ptr().cast(),
-            )?;
-            variant.set_raw(
-                CUDNN_ATTR_VARIANT_PACK_WORKSPACE,
-                CUDNN_TYPE_VOID_PTR,
-                1,
-                (&ws as *const *mut c_void).cast(),
-            )?;
-        }
-        variant.finalize()?;
-        Ok(variant)
-    }
-
-    pub fn run(&self, handle: CudnnHandle, bindings: &CudnnDescriptor) -> Result<()> {
-        let api = CudaRuntime::cudnn()?;
-        check_cudnn(
-            unsafe { (api.backend_execute)(handle, self.plan.raw(), bindings.raw()) },
-            "cudnnBackendExecute",
-        )
     }
 }

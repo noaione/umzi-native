@@ -2,35 +2,22 @@
 //! CUDA session.
 
 use candle_core::Tensor;
+use umzi_common::ModelFamily;
+use umzi_common::schema::{
+    FIGSR_BLOCK_FILTERS, FIGSR_CONFIG, FIGSR_HEAD, FIGSR_TAIL, figsr_parameter_sizes,
+};
 
 use crate::archs::figsr::{Figsr, GatedCNNBlock, Layer, RMSNorm};
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
 
-pub const FAMILY: u32 = 6;
-pub const SCHEMA: u32 = 1;
-
-/// Input and output channels, scale, reflection padding, alignment, base
-/// width, blocks per group, hidden width, Fourier width, and the square and
-/// band kernels.
-const CONFIG: [u32; 11] = [3, 3, 2, 4, 2, 32, 12, 80, 8, 13, 17];
-
 /// Input lanes, output lanes, kernel height and width, groups.
 type Filter = [usize; 5];
-const HEAD: Filter = [8, 32, 3, 3, 1];
-/// `fc1`, `fpe`, `fdc`, `convhw`, `convw`, `convh`, `fc2` of every block.
-const BLOCK_FILTERS: [Filter; 7] = [
-    [32, 160, 3, 3, 1],
-    [16, 16, 3, 3, 16],
-    [16, 16, 1, 1, 1],
-    [8, 8, 13, 13, 1],
-    [8, 8, 1, 17, 1],
-    [8, 8, 17, 1, 1],
-    [80, 32, 3, 3, 1],
-];
-/// The convolution after the last block, `cat_to_dim`, and the pixel-shuffle convolution.
-const TAIL: [Filter; 3] = [[32, 32, 3, 3, 1], [96, 32, 1, 1, 1], [32, 16, 3, 3, 1]];
+
+fn filter_usize(filter: [u64; 5]) -> Filter {
+    filter.map(|v| v as usize)
+}
 
 struct Packer {
     weights: Weights,
@@ -127,7 +114,10 @@ impl Packer {
             &block.conv.convh,
             &block.fc2,
         ];
-        for (layer, packed) in layers.into_iter().zip(BLOCK_FILTERS) {
+        for (layer, packed) in layers
+            .into_iter()
+            .zip(FIGSR_BLOCK_FILTERS.map(filter_usize))
+        {
             self.convolution(layer, packed, None, None)?;
         }
         Ok(())
@@ -146,7 +136,7 @@ impl Packer {
             fourier,
             _,
             _,
-        ] = CONFIG.map(|v| v as usize);
+        ] = FIGSR_CONFIG.map(|v| v as usize);
         let (first, second) = (&model.gfisr_body_half, &model.gfisr_body_half_2);
         let scale_norm = model.scale_norm.flatten_all()?.to_vec1::<f32>()?;
         // `second` excludes the closing convolution, which the type holds apart.
@@ -170,38 +160,21 @@ impl Packer {
             0,
         )?;
         self.weights.f32(&affine)?;
-        self.convolution(&model.in_to_dim, HEAD, Some(cin), None)?;
+        self.convolution(&model.in_to_dim, filter_usize(FIGSR_HEAD), Some(cin), None)?;
         for (index, block) in first.iter().chain(second).enumerate() {
             self.block(block, index, dim, hidden, fourier)?;
         }
-        self.convolution(&model.gfisr_body_half_2_conv, TAIL[0], None, None)?;
-        self.convolution(&model.cat_to_dim, TAIL[1], None, None)?;
+        let tail = FIGSR_TAIL.map(filter_usize);
+        self.convolution(&model.gfisr_body_half_2_conv, tail[0], None, None)?;
+        self.convolution(&model.cat_to_dim, tail[1], None, None)?;
         let Layer::Conv2d(shuffle) = &model.upscale[0] else {
             return Err(unsupported(format!(
                 "Unsupported FiGSR convolution for packed shape {:?}",
-                TAIL[2]
+                tail[2]
             )));
         };
-        self.convolution(shuffle, TAIL[2], None, Some(cout * scale * scale))
+        self.convolution(shuffle, tail[2], None, Some(cout * scale * scale))
     }
-}
-
-/// `_model.figsr_parameter_sizes`: unaligned byte sizes in the native weight order.
-fn figsr_parameter_sizes() -> Vec<usize> {
-    let convolution =
-        |[cin, cout, kh, kw, groups]: Filter| [cout * (cin / groups) * kh * kw * 4, cout * 4];
-    let norms = [32, 16, 8].map(|channels| (2 * channels + 2) * 4);
-    let block: Vec<usize> = norms
-        .into_iter()
-        .chain(BLOCK_FILTERS.into_iter().flat_map(convolution))
-        .collect();
-    let mut sizes = vec![6 * 4];
-    sizes.extend(convolution(HEAD));
-    for _ in 0..24 {
-        sizes.extend(&block);
-    }
-    sizes.extend(TAIL.into_iter().flat_map(convolution));
-    sizes
 }
 
 /// `build_schedule` and `Package.write_model`.
@@ -210,16 +183,20 @@ pub fn export(model: &Figsr) -> Result<Model> {
         weights: Weights::default(),
     };
     packer.build(model)?;
-    if packer.weights.sizes != figsr_parameter_sizes() {
+    let actual: Vec<u64> = packer.weights.sizes.iter().map(|&s| s as u64).collect();
+    if actual != figsr_parameter_sizes() {
         return Err(unsupported(
             "FiGSR parameters differ from the native schema",
         ));
     }
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::FiGSR.id(),
+        schema: ModelFamily::FiGSR.expected_schema(),
         sections: vec![
-            (1, CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect()),
+            (
+                1,
+                FIGSR_CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            ),
             (3, packer.weights.bytes),
         ],
     })
@@ -251,7 +228,7 @@ mod tests {
             weights: Weights::default(),
         };
         packer
-            .convolution(&layer, HEAD, Some(3), None)
+            .convolution(&layer, filter_usize(FIGSR_HEAD), Some(3), None)
             .expect("pack");
         assert_eq!(packer.weights.sizes, [32 * 9 * 8 * 4, 32 * 4]);
         let ones = packer.weights.bytes[..32 * 9 * 8 * 4]
@@ -259,6 +236,10 @@ mod tests {
             .filter(|v| *v == 1f32.to_le_bytes())
             .count();
         assert_eq!(ones, 32 * 9 * 3);
-        assert!(packer.convolution(&layer, HEAD, None, None).is_err());
+        assert!(
+            packer
+                .convolution(&layer, filter_usize(FIGSR_HEAD), None, None)
+                .is_err()
+        );
     }
 }

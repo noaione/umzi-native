@@ -1,44 +1,13 @@
 //! `exporter/_smosr.py`: pack the eval-mode convolutions of the
 //! direct-shuffle 2x SMoSR model.
 
+use umzi_common::ModelFamily;
+use umzi_common::schema::{SMOSR_CONFIG, SMOSR_FILTERS};
+
 use crate::archs::smosr::{Layer, SMoSR};
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
-
-pub const FAMILY: u32 = 5;
-pub const SCHEMA: u32 = 2;
-
-/// `SMOSR_CONFIG`: input and output channels, scale, reflection padding, base
-/// width, and the block counts of the first list, the middle list, and the
-/// end block.
-const CONFIG: [u32; 8] = [3, 3, 2, 2, 48, 2, 3, 1];
-/// `SMOSR_FILTERS`: input channels, output channels and kernel width after
-/// padding lanes for cuDNN.
-const FILTERS: [(usize, usize, usize); 22] = [
-    (8, 16, 1),
-    (8, 48, 1),
-    (8, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (64, 16, 3),
-];
 
 /// `convolution`: the layer, checked against the kernel's expectations.
 fn convolution(layer: Option<&Conv2d>, cin: usize, cout: usize, size: usize) -> Result<&Conv2d> {
@@ -62,7 +31,7 @@ fn convolution(layer: Option<&Conv2d>, cin: usize, cout: usize, size: usize) -> 
 
 /// The filters in the order the native kernel runs them.
 fn filters(model: &SMoSR) -> Result<Vec<&Conv2d>> {
-    let [cin, cout, scale, context, dim, _, middle, _] = CONFIG.map(|v| v as usize);
+    let [cin, cout, scale, context, dim, _, middle, _] = SMOSR_CONFIG.map(|v| v as usize);
     // The block counts of `blocks_1` and `end_block` are fixed by their types.
     let [conv, Layer::PixelShuffle(factor)] = model.upsampler.layers.as_slice() else {
         return Err(unsupported("Unsupported SMoSR topology"));
@@ -116,28 +85,31 @@ pub fn export(model: &mut SMoSR) -> Result<Model> {
     // the packed values independent of the CPU and BLAS summation order.
     model.eval()?;
     let filters = filters(model)?;
-    if filters.len() != FILTERS.len() {
+    if filters.len() != SMOSR_FILTERS.len() {
         return Err(unsupported("Unsupported SMoSR topology"));
     }
     let mut weights = Weights::default();
-    for (layer, (inputs, outputs, _)) in filters.into_iter().zip(FILTERS) {
+    for (layer, (inputs, outputs, _)) in filters.into_iter().zip(SMOSR_FILTERS) {
         let bias = layer
             .bias()
             .ok_or_else(|| unsupported("Missing SMoSR bias"))?;
-        let lanes = outputs - bias.elem_count();
+        let lanes = (outputs as usize) - bias.elem_count();
         let weight = layer
             .weight()
-            .pad_with_zeros(1, 0, inputs - layer.in_channels)?
+            .pad_with_zeros(1, 0, (inputs as usize) - layer.in_channels)?
             .pad_with_zeros(0, 0, lanes)?;
         // OIHW to OHWI, rounded from float64 to the packed float32.
         weights.f32(&weight.permute((0, 2, 3, 1))?)?;
         weights.f32(&bias.pad_with_zeros(0, 0, lanes)?)?;
     }
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::SMoSR.id(),
+        schema: ModelFamily::SMoSR.expected_schema(),
         sections: vec![
-            (1, CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect()),
+            (
+                1,
+                SMOSR_CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            ),
             (3, weights.bytes),
         ],
     })

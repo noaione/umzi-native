@@ -12,7 +12,7 @@ use umzi_cuda::sys::cudnn::{
 };
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaGraphExec, CudnnBackendPlan, CudnnConvGraph,
-    CudnnConvRun, CudnnDescriptor, DeviceBuffer, device_used_bytes, device_vram_info,
+    CudnnConvRun, CudnnDescriptor, DeviceBuffer, SiluFusion, device_used_bytes, device_vram_info,
     finalize_cudnn_plan_json, memset_d8_async, memset_d16_async, require_device_memory,
     run_cudnn_backend_plan, time_cudnn_backend_plan,
 };
@@ -181,8 +181,13 @@ impl SmosrSession {
                 } else {
                     CUDNN_TENSOR_NHWC
                 },
-                fused_silu: bias != 0,
-                float_silu_bias: !self.fp16,
+                silu: if bias != 0 {
+                    SiluFusion::WithBias {
+                        float_bias: !self.fp16,
+                    }
+                } else {
+                    SiluFusion::None
+                },
             },
         )?;
 

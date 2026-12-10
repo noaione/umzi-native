@@ -5,13 +5,7 @@ use crate::error::{InferError, Result, narrow};
 use umzi_common::Shape;
 use umzi_common::binary::BinaryReader;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-/// Upsampler ids beyond 0 (plain pixel shuffle).
-pub(super) enum UpsamplerKind {
-    Gps = 1,
-    Dys = 2,
-}
+pub(super) use umzi_common::MosrUpsampler as UpsamplerKind;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Architecture {

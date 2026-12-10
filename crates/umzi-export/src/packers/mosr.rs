@@ -1,12 +1,12 @@
 //! `exporter/_mosr.py`: pack a MoSR model for the native CUDA session.
 
+use umzi_common::schema::{MosrLayoutSpec, mosr_parameter_sizes};
+use umzi_common::{ModelFamily, MosrUpsampler};
+
 use crate::archs::mosr::{GatedCNNBlock, Layer, MoSR, Upsampler};
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
-
-pub const FAMILY: u32 = 7;
-pub const SCHEMA: u32 = 1;
 
 const NORM_EPS: f64 = 1e-6;
 
@@ -160,14 +160,14 @@ impl Packer {
                     1,
                     true,
                 )?;
-                (scale, 1)
+                (scale, MosrUpsampler::Gps as usize)
             }
             Upsampler::Sequential([conv, shuffle]) => {
                 let Layer::PixelShuffle(scale) = *shuffle else {
                     return Err(unsupported("Unsupported MoSR pixel-shuffle upsampler"));
                 };
                 self.conv(conv, dim, out_ch * scale * scale, [3, 3], 1, true)?;
-                (scale, 0)
+                (scale, MosrUpsampler::Ps as usize)
             }
             Upsampler::DySample(up) => {
                 let Some(end_conv) = up.end_conv.as_ref().filter(|_| up.end_convolution) else {
@@ -182,7 +182,7 @@ impl Packer {
                 self.conv2d(&up.offset, dim, offset_ch, [1, 1], 1, true)?;
                 self.conv2d(&up.scope, dim, offset_ch, [1, 1], 1, false)?;
                 self.conv2d(end_conv, dim, out_ch, [1, 1], 1, true)?;
-                (scale, 2)
+                (scale, MosrUpsampler::Dys as usize)
             }
         };
         let config = [
@@ -207,105 +207,33 @@ impl Packer {
     }
 }
 
-/// `_model.mosr_parameter_sizes`: FP32 tensor sizes in native execution order.
-#[allow(clippy::too_many_arguments)]
-fn mosr_parameter_sizes(
-    input_channels: usize,
-    output_channels: usize,
-    scale: usize,
-    blocks: usize,
-    dim: usize,
-    hidden: usize,
-    kernel_size: usize,
-    upsampler: usize,
-    dysample_groups: usize,
-) -> Result<Vec<usize>> {
-    let conv = |inputs: usize, outputs: usize, kh: usize, kw: usize, groups: usize, bias: bool| {
-        let mut sizes = vec![outputs * (inputs / groups) * kh * kw * 4];
-        if bias {
-            sizes.push(outputs * 4);
-        }
-        sizes
-    };
-    let block = [
-        vec![dim * 4, dim * 4],
-        conv(dim, 2 * hidden, 3, 3, 1, true),
-        conv(dim, dim, kernel_size, kernel_size, dim, true),
-        conv(hidden, dim, 3, 3, 1, true),
-    ]
-    .concat();
-    let mut sizes = conv(input_channels, dim, 3, 3, 1, true);
-    for _ in 0..blocks {
-        sizes.extend(&block);
-    }
-    sizes.extend(conv(dim, 2 * dim, 3, 3, 1, true));
-    sizes.extend(conv(2 * dim, dim, 3, 3, 1, true));
-    sizes.extend(conv(dim, dim, 1, 1, 1, true));
-    sizes.extend(conv(input_channels, dim, 3, 3, 1, true));
-    sizes.extend(conv(dim, dim, 3, 3, 1, true));
-    sizes.extend(conv(input_channels, dim, 1, 1, 1, true));
-    match upsampler {
-        0 => sizes.extend(conv(dim, output_channels * scale * scale, 3, 3, 1, true)),
-        1 => sizes.extend(conv(
-            dim,
-            output_channels * scale * scale * 8,
-            3,
-            3,
-            1,
-            true,
-        )),
-        2 => {
-            let offset_ch = 2 * dysample_groups * scale * scale;
-            sizes.extend(conv(dim, offset_ch, 1, 1, 1, true));
-            sizes.extend(conv(dim, offset_ch, 1, 1, 1, false));
-            sizes.extend(conv(dim, output_channels, 1, 1, 1, true));
-        }
-        _ => {
-            return Err(unsupported(format!(
-                "Unsupported MoSR upsampler kind: {upsampler}"
-            )));
-        }
-    }
-    Ok(sizes)
-}
-
 /// `build_schedule` and `Package.write_model`.
 pub fn export(model: &MoSR) -> Result<Model> {
     let mut packer = Packer {
         weights: Weights::default(),
     };
     let config = packer.build(model)?;
-    let [
-        in_ch,
-        out_ch,
-        scale,
-        blocks,
-        dim,
-        hidden,
-        kernel_size,
-        kind,
-        groups,
-        _,
-    ] = config.map(|v| v as usize);
-    let expected = mosr_parameter_sizes(
-        in_ch,
-        out_ch,
-        scale,
-        blocks,
-        dim,
-        hidden,
-        kernel_size,
-        kind,
-        groups,
-    )?;
-    if packer.weights.sizes != expected {
+    let expected = mosr_parameter_sizes(&MosrLayoutSpec {
+        input_channels: config[0],
+        output_channels: config[1],
+        scale: config[2],
+        blocks: config[3],
+        dim: config[4],
+        hidden: config[5],
+        kernel_size: config[6],
+        upsampler: config[7],
+        dysample_groups: config[8],
+    })
+    .ok_or_else(|| unsupported(format!("Unsupported MoSR upsampler kind: {}", config[7])))?;
+    let actual: Vec<u64> = packer.weights.sizes.iter().map(|&s| s as u64).collect();
+    if actual != expected {
         return Err(unsupported(
             "Packed MoSR parameters differ from the native schema",
         ));
     }
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::MoSR.id(),
+        schema: ModelFamily::MoSR.expected_schema(),
         sections: vec![
             (1, config.iter().flat_map(|v| v.to_le_bytes()).collect()),
             (3, packer.weights.bytes),

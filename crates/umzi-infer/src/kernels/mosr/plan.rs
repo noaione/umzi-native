@@ -10,7 +10,7 @@ use umzi_cuda::sys::cudnn::{
 };
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, JsonPlanChoice,
-    PlanShape, device_used_bytes, restore_cudnn_plan_json, select_fastest_cudnn_plan,
+    PlanShape, SiluFusion, device_used_bytes, restore_cudnn_plan_json, select_fastest_cudnn_plan,
 };
 
 const SAVED_PLAN_MARKER: u32 = 0x4d4f;
@@ -136,8 +136,7 @@ impl MosrSession {
                 io_type,
                 fp16_compute: half_compute,
                 layout,
-                fused_silu: false,
-                float_silu_bias: false,
+                silu: SiluFusion::None,
             },
         )?;
         let mut candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;
@@ -159,8 +158,7 @@ impl MosrSession {
                     io_type,
                     fp16_compute: false,
                     layout,
-                    fused_silu: false,
-                    float_silu_bias: false,
+                    silu: SiluFusion::None,
                 },
             )?;
             candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;

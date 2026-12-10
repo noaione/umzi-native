@@ -12,9 +12,10 @@ use umzi_cuda::sys::cudnn::{
     CUDNN_STATUS_SUCCESS, CUDNN_TENSOR_NHWC, CUDNN_TENSOR_OP_MATH,
 };
 use umzi_cuda::{
-    ConvChoice, ConvShape, CublasLtGemmPlan, CudaError, CudaGraphExec, CudnnLegacyConv,
-    CudnnSiluPlan, DeviceBuffer, GemmChoice, GemmDesc, GemmIo, MatrixShape, PlanShape,
-    cublaslt_version, device_used_bytes, func_num_regs, hash_driver_version, memset_d8_async,
+    ConvChoice, ConvGraphSpec, ConvShape, CublasLtGemmPlan, CudaError, CudaGraphExec,
+    CudnnBackendPlan, CudnnConvGraph, CudnnLegacyConv, DeviceBuffer, GemmChoice, GemmDesc, GemmIo,
+    MatrixShape, PlanShape, SiluFusion, bind_conv_variant, cublaslt_version, cudnn_backend_execute,
+    device_used_bytes, func_num_regs, hash_driver_version, memset_d8_async,
 };
 
 use super::network::{GateShape, Op, OpKind, TensorGeom};
@@ -848,17 +849,43 @@ impl ActiveRunner {
                 "Schedule has no compatible non-aliasing convolution/SiLU sites".into();
             return;
         }
-        match CudnnSiluPlan::initialize(
+        let graph = match CudnnConvGraph::new(
             self.cudnn,
-            self.batch,
-            self.height,
-            self.width,
-            self.fp16,
-            self.scratch_limit_bytes,
+            &ConvGraphSpec {
+                shape: ConvShape {
+                    n: self.batch,
+                    h: self.height,
+                    w: self.width,
+                    cin: 32,
+                    cout: 32,
+                    kh: 3,
+                    kw: 3,
+                },
+                groups: 1,
+                io_type: CUDNN_DATA_HALF,
+                fp16_compute: self.fp16,
+                layout: CUDNN_TENSOR_NHWC,
+                silu: SiluFusion::BiasFree,
+            },
         ) {
-            Ok(plan) => {
-                self.workspace_bytes = self.workspace_bytes.max(plan.workspace);
-                self.silu_plan = Some(plan);
+            Ok(graph) => graph,
+            Err(e) => {
+                self.disable_fusion(e.to_string());
+                return;
+            }
+        };
+        match graph.candidates(self.cudnn, self.scratch_limit_bytes, true, false) {
+            Ok(mut candidates) if !candidates.is_empty() => {
+                let chosen = candidates.swap_remove(0);
+                self.workspace_bytes = self.workspace_bytes.max(chosen.workspace);
+                self.silu_plan = Some(CudnnBackendPlan {
+                    graph: Some(graph),
+                    plan: chosen.plan,
+                    workspace: chosen.workspace,
+                });
+            }
+            Ok(_) => {
+                self.disable_fusion("No supported cuDNN convolution/SiLU graph plan".into());
             }
             Err(e) => self.disable_fusion(e.to_string()),
         }
@@ -878,19 +905,20 @@ impl ActiveRunner {
         self.silu_bindings.resize_with(self.ops.len(), || None);
         for &i in &self.silu_sites {
             let conv = self.ops[i];
-            let desc = CudnnSiluPlan::bind(
+            let desc = bind_conv_variant(
                 self.tensor_ptr(conv.input[0]),
                 self.weight_ptr(conv.weight[0]),
                 self.tensor_ptr(self.ops[i + 1].out),
                 self.scratch.as_ptr(),
+                0,
             )?;
             self.silu_bindings[i] = Some(desc);
         }
         // A trial run on the first site checks the bindings before graph capture.
-        if let (Some(plan), Some(&first)) = (&self.silu_plan, self.silu_sites.first())
+        if let (Some(silu), Some(&first)) = (&self.silu_plan, self.silu_sites.first())
             && let Some(binding) = &self.silu_bindings[first]
         {
-            plan.run(self.cudnn, binding)?;
+            cudnn_backend_execute(self.cudnn, &silu.plan, binding)?;
         }
         self.stream.synchronize()?;
         self.fused_silu_count = narrow(self.silu_sites.len(), "GateRV3 SiLU site count")?;

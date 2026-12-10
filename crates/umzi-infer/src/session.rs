@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use umzi_common::model::IoDesc;
-use umzi_common::{Digest, ModelInfo, ModelPackage, Precision, Shape, TileLayout, TilingOptions};
+use umzi_common::{
+    Digest, ModelInfo, ModelPackage, Precision, Shape, TileLayout, TilingConstraints, TilingOptions,
+};
 use umzi_cuda::load_cuda_libraries;
 
 use crate::error::{InferError, Result};
@@ -103,6 +105,10 @@ impl InferenceSession {
 
     pub fn model_info(&self) -> ModelInfo {
         self.kernel.model_info()
+    }
+
+    pub fn tiling_constraints(&self) -> TilingConstraints {
+        self.kernel.tiling_constraints()
     }
 
     pub fn tensors(&self) -> IoDesc {

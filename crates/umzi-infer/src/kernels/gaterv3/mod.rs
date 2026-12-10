@@ -356,7 +356,7 @@ impl KernelSession for Gaterv3Session {
                     self.shared.model.resolve(padded)?.arena_bytes as u64,
                     self.shared.workspace_limit as u64,
                     if self.shared.features.graph {
-                        concrete.rgb_bytes(self.fp16()) * 2
+                        padded.rgb_bytes(self.fp16()) * 2
                     } else {
                         0
                     },

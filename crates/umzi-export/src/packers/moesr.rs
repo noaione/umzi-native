@@ -2,18 +2,14 @@
 //! native CUDA session.
 
 use candle_core::{DType, Tensor};
+use umzi_common::ModelFamily;
+use umzi_common::schema::{MOESR_CONFIG, moesr_parameter_sizes};
 
 use crate::archs::moesr::{Blocks, GatedCNNBlock, Layer, MoESR};
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
 
-pub const FAMILY: u32 = 4;
-pub const SCHEMA: u32 = 1;
-
-/// `MOESR_CONFIG`: input and output channels, scale, alignment, width,
-/// groups, full and reduced blocks per group, and their hidden widths.
-const CONFIG: [usize; 10] = [3, 3, 4, 2, 64, 9, 4, 3, 170, 96];
 const NORM_EPS: f64 = 1e-6;
 const LEAKY_SLOPE: f64 = 0.1;
 
@@ -92,7 +88,8 @@ impl Packer {
     }
 
     fn group(&mut self, group: &Blocks, dim: usize) -> Result<()> {
-        let [_, _, _, _, _, _, full, reduced, full_hidden, reduced_hidden] = CONFIG;
+        let [_, _, _, _, _, _, full, reduced, full_hidden, reduced_hidden] =
+            MOESR_CONFIG.map(|v| v as usize);
         if group.blocks.len() != full || group.msg.gated.len() != reduced {
             return Err(unsupported("Unsupported MoESR group"));
         }
@@ -117,7 +114,7 @@ impl Packer {
     }
 
     fn build(&mut self, model: &MoESR) -> Result<()> {
-        let [cin, cout, scale, _, dim, groups, ..] = CONFIG;
+        let [cin, cout, scale, _, dim, groups, ..] = MOESR_CONFIG.map(|v| v as usize);
         if model.scale != scale || model.blocks.len() != groups || model.upscale.layers.len() != 2 {
             return Err(unsupported("Unsupported MoESR topology"));
         }
@@ -133,65 +130,25 @@ impl Packer {
     }
 }
 
-/// `_model.moesr_parameter_sizes`: packed parameter sizes in bytes, in the
-/// order used by the native runner.
-fn parameter_sizes() -> Vec<usize> {
-    let [
-        _,
-        _,
-        _,
-        _,
-        dim,
-        groups,
-        full,
-        reduced,
-        full_hidden,
-        reduced_hidden,
-    ] = CONFIG;
-    let branch = dim / 8;
-    let convolution = |cin: usize, cout: usize| [cin * cout * 9 * 2, cout * 4];
-    let block = |hidden: usize| {
-        let mut sizes = vec![dim * 4, dim * 4];
-        sizes.extend(convolution(dim, 2 * hidden));
-        for taps in [9, 11, 11] {
-            sizes.extend([branch * taps * 4, branch * 4]);
-        }
-        sizes.extend(convolution(hidden, dim));
-        sizes.push(dim * 4);
-        sizes
-    };
-    let mut sizes = convolution(3, dim).to_vec();
-    for _ in 0..groups {
-        sizes.extend(block(full_hidden).repeat(full));
-        sizes.extend(convolution(dim, dim / 4));
-        sizes.extend(block(reduced_hidden).repeat(reduced));
-        sizes.extend(convolution(dim, 4 * dim));
-    }
-    sizes.extend(convolution(dim, 48));
-    sizes
-}
-
 /// `build_schedule` and `Package.write_model`.
 pub fn export(model: &MoESR) -> Result<Model> {
     let mut packer = Packer {
         weights: Weights::default(),
     };
     packer.build(model)?;
-    if packer.weights.sizes != parameter_sizes() {
+    let actual: Vec<u64> = packer.weights.sizes.iter().map(|&s| s as u64).collect();
+    if actual != moesr_parameter_sizes() {
         return Err(unsupported(
             "Packed MoESR parameters differ from the native schema",
         ));
     }
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::MoESR.id(),
+        schema: ModelFamily::MoESR.expected_schema(),
         sections: vec![
             (
                 1,
-                CONFIG
-                    .iter()
-                    .flat_map(|v| (*v as u32).to_le_bytes())
-                    .collect(),
+                MOESR_CONFIG.iter().flat_map(|v| v.to_le_bytes()).collect(),
             ),
             (3, packer.weights.bytes),
         ],
@@ -206,6 +163,6 @@ mod tests {
     fn parameter_sizes_match_the_config() {
         // 9 groups of 7 blocks (13 tensors each) and two convolutions + the final convolution
         let tensors = 2 + 9 * ((4 + 3) * 13 + 4) + 2;
-        assert_eq!(parameter_sizes().len(), tensors);
+        assert_eq!(moesr_parameter_sizes().len(), tensors);
     }
 }

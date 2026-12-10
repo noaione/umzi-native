@@ -1,6 +1,7 @@
 //! `exporter/_gaterv3.py`: build the GateRV3 operation schedule and packed weights.
 
 use candle_core::{DType, Tensor};
+use umzi_common::{GateRV3Op as Op, ModelFamily};
 
 use crate::archs::gaterv3::{
     Block, GateRV3, GatedCNNBlock, Layer, MetaGated, RMSNorm, Spab, TokenMix,
@@ -9,33 +10,6 @@ use crate::checkpoint::State;
 use crate::pack::Weights;
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
-
-pub const FAMILY: u32 = 1;
-pub const SCHEMA: u32 = 1;
-
-/// `GateRV3Op` in `_model.py`.
-#[derive(Clone, Copy)]
-#[repr(i32)]
-enum Op {
-    Pack = 0,
-    Conv = 1,
-    Rms = 2,
-    Local = 3,
-    MeanProject = 4,
-    LocalSkip = 5,
-    Inception = 6,
-    GlobalSkip = 7,
-    Shuffle = 8,
-    Concat = 9,
-    Silu = 10,
-    Span = 11,
-    Depthwise = 12,
-    Attention = 13,
-    Gate = 14,
-    Add = 15,
-    Rgb = 16,
-    ShuffleConcat = 17,
-}
 
 /// A tensor's `(height, width, channels)`.
 type Shape = [usize; 3];
@@ -508,8 +482,8 @@ pub fn export(model: &mut GateRV3, flags: &State) -> Result<Model> {
         table.extend(op.iter().flat_map(|v| v.to_le_bytes()));
     }
     Ok(Model {
-        family: FAMILY,
-        schema: SCHEMA,
+        family: ModelFamily::GateRV3.id(),
+        schema: ModelFamily::GateRV3.expected_schema(),
         sections: vec![(1, architecture), (2, table), (3, schedule.weights.bytes)],
     })
 }

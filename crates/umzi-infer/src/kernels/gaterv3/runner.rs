@@ -7,8 +7,8 @@ use std::time::Instant;
 use umzi_common::{Digest, ModelFamily};
 use umzi_cuda::sys::cuda::{CUdeviceptr, CUfunction, CUmodule, CUstream};
 use umzi_cuda::{
-    CudaEvent, CudaGraphExec, CudaPlanCache, CudaStream, CudnnDescriptor, CudnnLegacyConv,
-    CudnnSiluPlan, DeviceBuffer, GemmChoice, PinnedBuffer, PlanShape, device_used_bytes,
+    CudaEvent, CudaGraphExec, CudaPlanCache, CudaStream, CudnnBackendPlan, CudnnDescriptor,
+    CudnnLegacyConv, DeviceBuffer, GemmChoice, PinnedBuffer, PlanShape, device_used_bytes,
     launch_kernel, memcpy_d_to_d_async, memset_d8_async,
 };
 
@@ -68,7 +68,7 @@ pub(super) struct ActiveRunner {
     pub(super) gate_pool_kernel: Option<CUfunction>,
     pub(super) apply_channel_attention: Option<CUfunction>,
     pub(super) pool_fused: Vec<bool>,
-    pub(super) silu_plan: Option<CudnnSiluPlan>,
+    pub(super) silu_plan: Option<CudnnBackendPlan>,
     pub(super) silu_sites: Vec<usize>,
     pub(super) silu_bindings: Vec<Option<CudnnDescriptor>>,
     pub(super) fused_silu_count: i32,

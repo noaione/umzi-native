@@ -5,7 +5,7 @@ use umzi_common::{Digest, ModelFamily};
 use umzi_cuda::sys::cudnn::{CUDNN_DATA_HALF, CUDNN_TENSOR_NHWC};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudnnBackendPlan, CudnnConvGraph, CudnnConvRun, JsonPlanChoice,
-    KernelImage, PlanKeyBuilder, PlanShape, device_used_bytes, restore_cudnn_plan_json,
+    KernelImage, PlanKeyBuilder, PlanShape, SiluFusion, device_used_bytes, restore_cudnn_plan_json,
     select_fastest_cudnn_plan,
 };
 
@@ -119,8 +119,7 @@ impl MoesrSession {
                 io_type: CUDNN_DATA_HALF,
                 fp16_compute: self.accumulate_fp16,
                 layout: CUDNN_TENSOR_NHWC,
-                fused_silu: false,
-                float_silu_bias: false,
+                silu: SiluFusion::None,
             },
         )?;
         let mut candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;

@@ -3,7 +3,9 @@
 use std::ffi::c_void;
 
 use umzi_cuda::sys::cuda::{CUfunction, CUstream};
-use umzi_cuda::{CudaError, CudaGraphExec, GemmIo, check_cublas, launch_kernel};
+use umzi_cuda::{
+    CudaError, CudaGraphExec, GemmIo, check_cublas, cudnn_backend_execute, launch_kernel,
+};
 
 use super::network::OpKind;
 use super::runner::ActiveRunner;
@@ -47,10 +49,11 @@ impl ActiveRunner {
             }
             if self.fused_silu_count > 0 {
                 if let Some(binding) = &self.silu_bindings[idx] {
-                    self.silu_plan
+                    let silu = self
+                        .silu_plan
                         .as_ref()
-                        .expect("SiLU bindings exist only alongside the SiLU plan")
-                        .run(self.cudnn, binding)?;
+                        .expect("SiLU bindings exist only alongside the SiLU plan");
+                    cudnn_backend_execute(self.cudnn, &silu.plan, binding)?;
                     continue;
                 }
                 if idx > 0 && self.silu_bindings[idx - 1].is_some() {

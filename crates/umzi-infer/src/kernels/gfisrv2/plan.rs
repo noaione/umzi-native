@@ -20,7 +20,7 @@ use umzi_cuda::sys::cudnn::{
 use umzi_cuda::sys::cufft::{CUFFT_C2R, CUFFT_R2C};
 use umzi_cuda::{
     ConvGraphSpec, ConvShape, CudaError, CudaGraphExec, CudnnBackendPlan, CudnnConvGraph,
-    CudnnConvRun, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanShape,
+    CudnnConvRun, CudnnLegacyConv, CufftPlan, DeviceBuffer, JsonPlanChoice, PlanShape, SiluFusion,
     device_used_bytes, memset_d8_async, require_device_memory, restore_cudnn_plan_json,
     select_fastest_cudnn_plan,
 };
@@ -140,8 +140,7 @@ impl Gfisrv2Session {
                 io_type,
                 fp16_compute,
                 layout: umzi_cuda::sys::cudnn::CUDNN_TENSOR_NHWC,
-                fused_silu: false,
-                float_silu_bias: false,
+                silu: SiluFusion::None,
             },
         )?;
         let mut candidates = graph.candidates_matching(cudnn, limit, 0, |_, _| true, true)?;

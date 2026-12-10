@@ -233,15 +233,6 @@ fn launch_1d(
     Ok(())
 }
 
-fn gcd(mut a: i32, mut b: i32) -> i32 {
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a.abs().max(1)
-}
-
 /// Kernels, stream and device buffers shared by every batch submitted for one page.
 #[derive(Clone, Copy)]
 struct PageLaunch {
@@ -660,73 +651,12 @@ where
     let step_x = 1.max(core_w - overlap_i);
     let output_step = step_y * scale_i;
 
-    let sequential = plan
-        .groups
-        .iter()
-        .all(|g| g.row == 0 && g.column == 0 && g.rows == plan.rows && g.columns == plan.columns);
-
-    let mut strip_h = 0i32;
-    if overlap > 0 && !raw {
-        if sequential {
-            let max_batch = plan
-                .groups
-                .iter()
-                .map(|g| g.shape.dimensions[0])
-                .max()
-                .unwrap_or(1);
-            let max_batch: i32 = narrow(max_batch, "GPU tiling batch size")?;
-            let tile_out_h = core_h * scale_i;
-            let max_batch_rows = if max_batch > 1 {
-                1 + (max_batch - 2) / plan.columns
-            } else {
-                0
-            };
-            let strip_rows =
-                i64::from(max_batch_rows) * i64::from(output_step) + i64::from(tile_out_h);
-            strip_h = narrow(
-                i64::from(out_height).min(strip_rows),
-                "GPU tiling strip height",
-            )?;
-        } else {
-            let mut b_start = 0usize;
-            while b_start < plan.groups.len() {
-                let mut b_end = b_start + 1;
-                while b_end < plan.groups.len()
-                    && plan.groups[b_end].row == plan.groups[b_start].row
-                {
-                    b_end += 1;
-                }
-                let band_tile_h = group_dim(&plan.groups[b_start], 2)?;
-                let band_out_h = (band_tile_h - 2 * context_i) * scale_i;
-                if b_end - b_start == 1 {
-                    let g = &plan.groups[b_start];
-                    let g_batch = group_dim(g, 0)?;
-                    let max_batch_rows = (g_batch - 1 + g.columns - 1) / g.columns;
-                    strip_h =
-                        strip_h.max(out_height.min(max_batch_rows * output_step + band_out_h));
-                } else {
-                    let mut chunk_rows = 1i32;
-                    for g in &plan.groups[b_start..b_end] {
-                        let g_batch = group_dim(g, 0)?;
-                        let g_rows = (g_batch + g.columns - 1) / g.columns;
-                        chunk_rows = chunk_rows.max(g_rows);
-                    }
-                    let b0 = group_dim(&plan.groups[b_start], 0)?;
-                    let c0 = plan.groups[b_start].columns;
-                    let cycle = b0 / gcd(b0, c0);
-                    if cycle <= 4 {
-                        chunk_rows = chunk_rows.max(cycle);
-                    }
-                    strip_h =
-                        strip_h.max(out_height.min((chunk_rows - 1) * output_step + band_out_h));
-                }
-                b_start = b_end;
-            }
-        }
-        if strip_h >= out_height {
-            strip_h = 0;
-        }
-    }
+    let sequential = plan.is_sequential();
+    let strip_h = if overlap > 0 && !raw {
+        plan.strip_height(out_height, core_h, output_step, context_i, scale_i)?
+    } else {
+        0
+    };
 
     let mut grid = TileGrid {
         width: width_i,
@@ -1102,18 +1032,7 @@ where
                 let tiles = group.first..selected.group_end(group)?;
                 self.submit(b_start == 0, group, selected, tiles, &mut on_batch)?;
             } else {
-                let mut chunk_rows = 1i32;
-                for g in &plan.groups[b_start..b_end] {
-                    let g_batch = group_dim(g, 0)?;
-                    let g_rows = (g_batch + g.columns - 1) / g.columns;
-                    chunk_rows = chunk_rows.max(g_rows);
-                }
-                let b0 = group_dim(&plan.groups[b_start], 0)?;
-                let c0 = plan.groups[b_start].columns;
-                let cycle = b0 / gcd(b0, c0);
-                if cycle <= 4 {
-                    chunk_rows = chunk_rows.max(cycle);
-                }
+                let chunk_rows = TilePlan::band_chunk_rows(&plan.groups[b_start..b_end])?;
                 let mut r = 0i32;
                 while r < band_rows {
                     let r_end = band_rows.min(r + chunk_rows);

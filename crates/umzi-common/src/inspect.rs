@@ -6,6 +6,11 @@ use sha2::{Digest as Sha2Digest, Sha256};
 
 use crate::binary::BinaryReader;
 use crate::model::ModelFamily;
+use crate::schema::{
+    FIGSR_CONFIG, GATERV2_MAX_LEVELS, GFISRV2_CONFIG, GateRV3Op, MOESR_CONFIG, MosrLayoutSpec,
+    MosrUpsampler, SMOSR_CONFIG, SMOSR_FILTERS, figsr_parameter_sizes, gaterv2_parameter_counts,
+    gfisrv2_parameter_sizes, moesr_parameter_sizes, mosr_parameter_sizes,
+};
 
 const MAGIC: &[u8; 8] = b"UMZINPKG";
 const VERSION: u32 = 1;
@@ -23,54 +28,10 @@ const TENSOR_SPEC_SIZE: usize = 8;
 const OPERATION_SIZE: usize = 44;
 const GATERV2_ARCHITECTURE_SIZE: usize = 64;
 const GATERV2_PARAMETER_SIZE: usize = 16;
-const GATERV2_MAX_LEVELS: usize = 4;
 const GFISRV2_ARCHITECTURE_SIZE: usize = 28;
 const SMOSR_ARCHITECTURE_SIZE: usize = 32;
 const FIGSR_ARCHITECTURE_SIZE: usize = 44;
 const MOSR_ARCHITECTURE_SIZE: usize = 40;
-
-const MOESR_CONFIG: [u32; 10] = [3, 3, 4, 2, 64, 9, 4, 3, 170, 96];
-const GFISRV2_CONFIG: [u32; 7] = [3, 3, 4, 48, 24, 128, 30];
-const SMOSR_CONFIG: [u32; 8] = [3, 3, 2, 2, 48, 2, 3, 1];
-const FIGSR_CONFIG: [u32; 11] = [3, 3, 2, 4, 2, 32, 12, 80, 8, 13, 17];
-
-const SMOSR_FILTERS: [(u64, u64, u64); 22] = [
-    (8, 16, 1),
-    (8, 48, 1),
-    (8, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (48, 48, 3),
-    (48, 96, 3),
-    (48, 48, 3),
-    (64, 16, 3),
-];
-
-const FIGSR_HEAD: (u64, u64, u64, u64, u64) = (8, 32, 3, 3, 1);
-const FIGSR_BLOCK_FILTERS: [(u64, u64, u64, u64, u64); 7] = [
-    (32, 160, 3, 3, 1),
-    (16, 16, 3, 3, 16),
-    (16, 16, 1, 1, 1),
-    (8, 8, 13, 13, 1),
-    (8, 8, 1, 17, 1),
-    (8, 8, 17, 1, 1),
-    (80, 32, 3, 3, 1),
-];
-const FIGSR_TAIL: [(u64, u64, u64, u64, u64); 3] =
-    [(32, 32, 3, 3, 1), (96, 32, 1, 1, 1), (32, 16, 3, 3, 1)];
 
 #[derive(Debug)]
 pub enum InspectError {
@@ -277,39 +238,6 @@ fn section_name(kind: u32) -> String {
 
 fn family_from_raw(id: u32) -> Option<ModelFamily> {
     ModelFamily::from_id(id).ok()
-}
-
-fn gaterv3_op_name(kind: i32) -> Option<&'static str> {
-    match kind {
-        0 => Some("Pack"),
-        1 => Some("Conv"),
-        2 => Some("Rms"),
-        3 => Some("Local"),
-        4 => Some("MeanProject"),
-        5 => Some("LocalSkip"),
-        6 => Some("Inception"),
-        7 => Some("GlobalSkip"),
-        8 => Some("Shuffle"),
-        9 => Some("Concat"),
-        10 => Some("Silu"),
-        11 => Some("Span"),
-        12 => Some("Depthwise"),
-        13 => Some("Attention"),
-        14 => Some("Gate"),
-        15 => Some("Add"),
-        16 => Some("Rgb"),
-        17 => Some("ShuffleConcat"),
-        _ => None,
-    }
-}
-
-fn mosr_upsampler_name(id: u32) -> Option<&'static str> {
-    match id {
-        0 => Some("ps"),
-        1 => Some("gps"),
-        2 => Some("dys"),
-        _ => None,
-    }
 }
 
 fn align_up_256(acc: u64, size: u64) -> Option<u64> {
@@ -684,15 +612,16 @@ fn read_gaterv3(
             problems.push("Invalid GateRV3 RGB shape".to_string());
         }
         for (index, op) in ops.iter().enumerate() {
-            let kind = op[0];
+            let kind_raw = op[0];
+            let kind = GateRV3Op::from_i32(kind_raw);
             let out = op[1];
             let inputs = &op[2..6];
             let weights = &op[6..9];
             let mut ended = false;
-            let mut invalid = usize::try_from(out) != Ok(index + 1)
-                || gaterv3_op_name(kind).is_none()
-                || inputs[0] < 0;
-            invalid |= (kind == 0) != (index == 0) || (kind == 16) != (index + 1 == ops.len());
+            let mut invalid =
+                usize::try_from(out) != Ok(index + 1) || kind.is_none() || inputs[0] < 0;
+            invalid |= (kind == Some(GateRV3Op::Pack)) != (index == 0)
+                || (kind == Some(GateRV3Op::Rgb)) != (index + 1 == ops.len());
             for &item in inputs {
                 invalid |= item < -1
                     || usize::try_from(item).is_ok_and(|item| item > index)
@@ -700,8 +629,9 @@ fn read_gaterv3(
                 ended |= item < 0;
             }
             for &weight in weights {
-                invalid |= u64::try_from(weight)
-                    .is_ok_and(|weight| weight % 256 != 0 || weight >= weight_bytes);
+                invalid |= weight < -1
+                    || u64::try_from(weight)
+                        .is_ok_and(|weight| weight % 256 != 0 || weight >= weight_bytes);
             }
             if invalid {
                 problems.push(format!("Invalid native model operation {index}"));
@@ -709,7 +639,8 @@ fn read_gaterv3(
             }
         }
         for op in &ops {
-            let name = gaterv3_op_name(op[0])
+            let name = GateRV3Op::from_i32(op[0])
+                .map(GateRV3Op::name)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("kind {}", op[0]));
             if let Some((_, count)) = op_kinds.iter_mut().find(|(k, _)| *k == name) {
@@ -734,76 +665,6 @@ fn read_gaterv3(
         checkpoint: checkpoint.map(hex_lower),
         op_kinds,
     })
-}
-
-fn meta_counts(dim: u64) -> [u64; 18] {
-    let hidden = 3 * dim / 2;
-    let branch = dim / 8;
-    [
-        dim,
-        dim,
-        2 * dim * dim,
-        2 * dim,
-        2 * dim * 2 * 9,
-        2 * dim,
-        dim * dim,
-        dim,
-        dim,
-        dim,
-        dim,
-        2 * hidden * dim,
-        2 * hidden,
-        branch * 9,
-        branch,
-        branch * 11,
-        branch,
-        branch * 11,
-    ]
-}
-
-fn gaterv2_parameter_counts(base: u32, encoder: &[u32], decoder: &[u32], latent: u32) -> Vec<u64> {
-    let base = u64::from(base);
-    let channels = 3u64;
-    let mut counts = vec![base * channels * 9, base];
-    for (level, &depth) in encoder.iter().enumerate() {
-        let dim = base << level;
-        for _ in 0..depth {
-            let m = meta_counts(dim);
-            let branch = dim / 8;
-            let hidden = 3 * dim / 2;
-            counts.extend_from_slice(&m);
-            counts.extend_from_slice(&[branch, dim * hidden, dim, dim]);
-        }
-        counts.push((dim / 2) * dim * 9);
-    }
-    let width = base << encoder.len();
-    let keys = width / 16;
-    for _ in 0..latent {
-        counts.extend_from_slice(&[
-            width,
-            width,
-            3 * width * width,
-            3 * width,
-            (2 * keys + width) * width,
-            2 * keys + width,
-            width * 3 * width / 2,
-            width,
-        ]);
-    }
-    for (index, &depth) in decoder.iter().enumerate() {
-        let dim = width >> index;
-        counts.extend_from_slice(&[2 * dim * dim * 9, (dim / 2) * dim, dim / 2]);
-        for _ in 0..depth {
-            let sub = dim / 2;
-            let m = meta_counts(sub);
-            let branch = sub / 8;
-            let hidden = 3 * sub / 2;
-            counts.extend_from_slice(&m);
-            counts.extend_from_slice(&[branch, sub * hidden, sub, sub]);
-        }
-    }
-    counts.extend_from_slice(&[channels * base * 9, channels]);
-    counts
 }
 
 fn read_gaterv2(
@@ -911,46 +772,6 @@ fn read_gaterv2(
     })
 }
 
-fn moesr_parameter_sizes() -> Vec<u64> {
-    let dim = u64::from(MOESR_CONFIG[4]);
-    let groups = MOESR_CONFIG[5];
-    let full = MOESR_CONFIG[6];
-    let reduced = MOESR_CONFIG[7];
-    let full_hidden = u64::from(MOESR_CONFIG[8]);
-    let reduced_hidden = u64::from(MOESR_CONFIG[9]);
-    let branch = dim / 8;
-
-    let conv = |cin: u64, cout: u64| [cin * cout * 9 * 2, cout * 4];
-    let block = |hidden: u64| {
-        let mut v = vec![dim * 4, dim * 4];
-        v.extend_from_slice(&conv(dim, 2 * hidden));
-        for taps in [9u64, 11, 11] {
-            v.push(branch * taps * 4);
-            v.push(branch * 4);
-        }
-        v.extend_from_slice(&conv(hidden, dim));
-        v.push(dim * 4);
-        v
-    };
-
-    let mut sizes = Vec::new();
-    sizes.extend_from_slice(&conv(3, dim));
-    for _ in 0..groups {
-        let fb = block(full_hidden);
-        for _ in 0..full {
-            sizes.extend_from_slice(&fb);
-        }
-        sizes.extend_from_slice(&conv(dim, dim / 4));
-        let rb = block(reduced_hidden);
-        for _ in 0..reduced {
-            sizes.extend_from_slice(&rb);
-        }
-        sizes.extend_from_slice(&conv(dim, 4 * dim));
-    }
-    sizes.extend_from_slice(&conv(dim, 48));
-    sizes
-}
-
 fn read_moesr(
     schema: u32,
     architecture: Option<&[u8]>,
@@ -1040,25 +861,6 @@ fn read_smosr(
     None
 }
 
-fn figsr_parameter_sizes() -> Vec<u64> {
-    let conv = |(cin, cout, kh, kw, groups): (u64, u64, u64, u64, u64)| {
-        [cout * (cin / groups) * kh * kw * 4, cout * 4]
-    };
-    let mut block = vec![(2 * 32 + 2) * 4, (2 * 16 + 2) * 4, (2 * 8 + 2) * 4];
-    for &shape in &FIGSR_BLOCK_FILTERS {
-        block.extend_from_slice(&conv(shape));
-    }
-    let mut sizes = vec![6 * 4];
-    sizes.extend_from_slice(&conv(FIGSR_HEAD));
-    for _ in 0..24 {
-        sizes.extend_from_slice(&block);
-    }
-    for &shape in &FIGSR_TAIL {
-        sizes.extend_from_slice(&conv(shape));
-    }
-    sizes
-}
-
 fn read_figsr(
     schema: u32,
     architecture: Option<&[u8]>,
@@ -1104,45 +906,6 @@ fn read_figsr(
     })
 }
 
-fn gfisrv2_parameter_sizes() -> Vec<u64> {
-    let cin = u64::from(GFISRV2_CONFIG[0]);
-    let cout = u64::from(GFISRV2_CONFIG[1]);
-    let scale = u64::from(GFISRV2_CONFIG[2]);
-    let dim = u64::from(GFISRV2_CONFIG[3]);
-    let blocks = GFISRV2_CONFIG[4];
-    let hidden = u64::from(GFISRV2_CONFIG[5]);
-    let fourier = u64::from(GFISRV2_CONFIG[6]);
-    let band = (dim - fourier) / 3;
-    let packed = 2 * fourier;
-
-    let conv = |inputs: u64, outputs: u64, taps: u64, groups: u64| {
-        [outputs * (inputs / groups) * taps * 4, outputs * 4]
-    };
-
-    let mut block = Vec::new();
-    block.extend_from_slice(&[dim * 4, dim * 4]);
-    block.extend_from_slice(&conv(dim, 2 * hidden, 9, 1));
-    block.extend_from_slice(&[packed * 4, packed * 4]);
-    block.extend_from_slice(&conv(packed, packed, 9, packed));
-    block.extend_from_slice(&conv(packed, packed, 1, 1));
-    block.extend_from_slice(&[fourier * 4, fourier * 4]);
-    block.extend_from_slice(&conv(band, band, 9, band));
-    block.extend_from_slice(&conv(band, band, 11, band));
-    block.extend_from_slice(&conv(band, band, 11, band));
-    block.extend_from_slice(&conv(hidden, dim, 9, 1));
-    block.push(dim * 4);
-
-    let mut sizes = Vec::new();
-    sizes.extend_from_slice(&conv(cin, dim, 9, 1));
-    for _ in 0..blocks {
-        sizes.extend_from_slice(&block);
-    }
-    sizes.extend_from_slice(&conv(dim, 2 * dim, 9, 1));
-    sizes.extend_from_slice(&conv(2 * dim, dim, 9, 1));
-    sizes.extend_from_slice(&conv(dim, cout * scale * scale, 9, 1));
-    sizes
-}
-
 fn read_gfisrv2(
     schema: u32,
     architecture: Option<&[u8]>,
@@ -1186,99 +949,6 @@ fn read_gfisrv2(
     None
 }
 
-/// Architecture fields that determine the MoSR parameter layout.
-struct MosrLayoutSpec {
-    input_channels: u32,
-    output_channels: u32,
-    scale: u32,
-    blocks: u32,
-    dim: u32,
-    hidden: u32,
-    kernel_size: u32,
-    upsampler: u32,
-    dysample_groups: u32,
-}
-
-fn mosr_parameter_sizes(spec: &MosrLayoutSpec) -> Option<Vec<u64>> {
-    let MosrLayoutSpec {
-        input_channels,
-        output_channels,
-        scale,
-        blocks,
-        dim,
-        hidden,
-        kernel_size,
-        upsampler,
-        dysample_groups,
-    } = *spec;
-    let input_channels = u64::from(input_channels);
-    let output_channels = u64::from(output_channels);
-    let scale = u64::from(scale);
-    let dim = u64::from(dim);
-    let hidden = u64::from(hidden);
-    let kernel_size = u64::from(kernel_size);
-    let dysample_groups = u64::from(dysample_groups);
-
-    let push_conv = |dst: &mut Vec<u64>,
-                     inputs: u64,
-                     outputs: u64,
-                     kh: u64,
-                     kw: u64,
-                     groups: u64,
-                     bias: bool| {
-        dst.push(outputs * (inputs / groups) * kh * kw * 4);
-        if bias {
-            dst.push(outputs * 4);
-        }
-    };
-
-    let mut block = vec![dim * 4, dim * 4];
-    push_conv(&mut block, dim, 2 * hidden, 3, 3, 1, true);
-    push_conv(&mut block, dim, dim, kernel_size, kernel_size, dim, true);
-    push_conv(&mut block, hidden, dim, 3, 3, 1, true);
-
-    let mut sizes = Vec::new();
-    push_conv(&mut sizes, input_channels, dim, 3, 3, 1, true);
-    for _ in 0..blocks {
-        sizes.extend_from_slice(&block);
-    }
-    push_conv(&mut sizes, dim, 2 * dim, 3, 3, 1, true);
-    push_conv(&mut sizes, 2 * dim, dim, 3, 3, 1, true);
-    push_conv(&mut sizes, dim, dim, 1, 1, 1, true);
-    push_conv(&mut sizes, input_channels, dim, 3, 3, 1, true);
-    push_conv(&mut sizes, dim, dim, 3, 3, 1, true);
-    push_conv(&mut sizes, input_channels, dim, 1, 1, 1, true);
-
-    match upsampler {
-        0 => push_conv(
-            &mut sizes,
-            dim,
-            output_channels * scale * scale,
-            3,
-            3,
-            1,
-            true,
-        ),
-        1 => push_conv(
-            &mut sizes,
-            dim,
-            output_channels * scale * scale * 8,
-            3,
-            3,
-            1,
-            true,
-        ),
-        2 => {
-            let offset_ch = 2 * dysample_groups * scale * scale;
-            push_conv(&mut sizes, dim, offset_ch, 1, 1, 1, true);
-            push_conv(&mut sizes, dim, offset_ch, 1, 1, 1, false);
-            push_conv(&mut sizes, dim, output_channels, 1, 1, 1, true);
-        }
-        _ => return None,
-    }
-    Some(sizes)
-}
-
 fn read_mosr(
     schema: u32,
     architecture: Option<&[u8]>,
@@ -1318,7 +988,7 @@ fn read_mosr(
     ) = (
         vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[9],
     );
-    let upsampler_name = mosr_upsampler_name(upsampler);
+    let upsampler_kind = MosrUpsampler::from_u32(upsampler);
     let mut valid = (input_channels, output_channels) == (3, 3)
         && (1..=8).contains(&scale)
         && (1..=64).contains(&blocks)
@@ -1327,14 +997,14 @@ fn read_mosr(
         && (dim..=4 * dim).contains(&hidden)
         && kernel_size % 2 == 1
         && (1..=31).contains(&kernel_size)
-        && upsampler_name.is_some()
+        && upsampler_kind.is_some()
         && flags == 0;
-    if upsampler == 2 {
+    if upsampler_kind == Some(MosrUpsampler::Dys) {
         valid = valid && scale >= 2 && dysample_groups > 0 && dim % dysample_groups == 0;
     } else {
         valid = valid && dysample_groups == 0;
     }
-    let Some(upsampler_str) = upsampler_name.filter(|_| valid) else {
+    let Some(upsampler_str) = upsampler_kind.filter(|_| valid).map(MosrUpsampler::name) else {
         problems.push("Unsupported MoSR model architecture".to_string());
         return None;
     };
