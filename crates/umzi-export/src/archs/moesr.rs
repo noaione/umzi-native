@@ -84,14 +84,16 @@ fn size(value: f64) -> Result<usize> {
 /// `MoESRArch.load`: read the constructor arguments from tensor shapes and
 /// the `MetaUpsample` buffer, and build the model from the checkpoint.
 pub fn load(sd: &StateDict) -> Result<MoESR> {
-    let stem = sd.shape("in_to_dim.weight")?;
-    let (dim, in_ch) = (stem[0], stem[1]);
+    let (dim, in_ch) = (
+        sd.dim("in_to_dim.weight", 0)?,
+        sd.dim("in_to_dim.weight", 1)?,
+    );
     let n_blocks = sd.seq_len("blocks");
     let n_block = sd.seq_len("blocks.0.blocks");
-    let fc1 = sd.shape("blocks.0.blocks.0.fc1.weight")?;
-    let expansion_factor = truediv(fc1[0], fc1[1])? / 2.0;
-    let msg = sd.shape("blocks.0.msg.gated.0.fc1.weight")?;
-    let expansion_msg = truediv(msg[0], msg[1])? / 2.0;
+    let fc1 = "blocks.0.blocks.0.fc1.weight";
+    let expansion_factor = truediv(sd.dim(fc1, 0)?, sd.dim(fc1, 1)?)? / 2.0;
+    let msg = "blocks.0.msg.gated.0.fc1.weight";
+    let expansion_msg = truediv(sd.dim(msg, 0)?, sd.dim(msg, 1)?)? / 2.0;
     // `_, index, scale, _, out_ch, upsample_dim, _ = state[...]`
     let meta = sd.tensor("upscale.MetaUpsample")?;
     if meta.dims() != [7] {

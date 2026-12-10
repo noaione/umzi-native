@@ -102,6 +102,17 @@ impl<'a> StateDict<'a> {
         Ok(self.tensor(key)?.dims())
     }
 
+    /// `state[key].shape[index]`, failing like Python's `IndexError` when the
+    /// tensor has fewer dimensions.
+    pub fn dim(&self, key: &str, index: usize) -> Result<usize> {
+        let shape = self.shape(key)?;
+        shape.get(index).copied().ok_or_else(|| {
+            unsupported(format!(
+                "{key} has shape {shape:?}, without dimension {index}"
+            ))
+        })
+    }
+
     /// `state[key]` in its stored dtype, counted as loaded: for a buffer that
     /// `load` reads its config from and the model then overwrites.
     pub fn take(&self, key: &str) -> Result<Tensor> {

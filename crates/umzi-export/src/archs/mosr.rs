@@ -33,22 +33,21 @@ pub fn detect(state: &State) -> bool {
 /// build the model from the checkpoint.
 pub fn load(sd: &StateDict) -> Result<MoSR> {
     let n_block = sd.seq_len("gblocks") as isize - 6;
-    let stem = sd.shape("gblocks.0.weight")?;
-    let (in_ch, dim) = (stem[1], stem[0]);
-    let fc1 = sd.shape("gblocks.1.fc1.weight")?;
-    let expansion_ratio = truediv(fc1[0], fc1[1])? / 2.0;
-    let conv = sd.shape("gblocks.1.conv.weight")?;
-    let conv_ratio = truediv(conv[0], dim)?;
-    let kernel_size = conv[2];
+    let in_ch = sd.dim("gblocks.0.weight", 1)?;
+    let dim = sd.dim("gblocks.0.weight", 0)?;
+    let fc1 = "gblocks.1.fc1.weight";
+    let expansion_ratio = truediv(sd.dim(fc1, 0)?, sd.dim(fc1, 1)?)? / 2.0;
+    let conv_ratio = truediv(sd.dim("gblocks.1.conv.weight", 0)?, dim)?;
+    let kernel_size = sd.dim("gblocks.1.conv.weight", 2)?;
     let (upsampler, out_ch, upscale) = if sd.contains("upsampler.init_pos") {
-        let out_ch = sd.shape("upsampler.end_conv.weight")?[0];
-        let upscale = dysample_scale(sd.shape("upsampler.offset.weight")?[0]);
+        let out_ch = sd.dim("upsampler.end_conv.weight", 0)?;
+        let upscale = dysample_scale(sd.dim("upsampler.offset.weight", 0)?);
         (Upsampling::Dys, out_ch, upscale)
     } else if sd.contains("upsampler.in_to_k.weight") {
-        let upscale = floordiv(sd.shape("upsampler.in_to_k.weight")?[0] / 8, in_ch)?.isqrt();
+        let upscale = floordiv(sd.dim("upsampler.in_to_k.weight", 0)? / 8, in_ch)?.isqrt();
         (Upsampling::Gps, in_ch, upscale)
     } else {
-        let upscale = pixelshuffle_scale(sd.shape("upsampler.0.weight")?[0], in_ch)?;
+        let upscale = pixelshuffle_scale(sd.dim("upsampler.0.weight", 0)?, in_ch)?;
         (Upsampling::Ps, in_ch, upscale)
     };
     let args = Args {
