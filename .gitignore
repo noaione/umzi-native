@@ -31,3 +31,4 @@ target/
 
 # maturin develop copies the extension into the package
 src/umzi_native/_native.*
+CHANGELOG_GENERATED.md

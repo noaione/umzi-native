@@ -1612,7 +1612,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "umzi-cli"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "clap",
  "umzi-common",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "umzi-common"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "sha2",
  "tempfile",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "umzi-cuda"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "libc",
  "libloading",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "umzi-export"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "umzi-infer"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "sha2",
  "thiserror 2.0.21",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "umzi-py"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "half",
  "numpy",

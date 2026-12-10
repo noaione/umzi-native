@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+CHANGELOG_FILE = ROOT_DIR / "CHANGELOG.md"
+CHANGELOG_GENERATED_FILE = ROOT_DIR / "CHANGELOG-GENERATED.md"
+
+INNER_DESC = """The following release notes are automatically generated.
+
+For the complete changelog, visit [here](https://github.com/noaione/umzi-native/blob/master/CHANGELOG.md).
+If you encounter any problems, please report them on the [issues](https://github.com/noaione/umzi-native/issues) page.
+
+> [!NOTE]
+> **Requirements**:
+> - NVIDIA GPU with compute capability 7.5 or newer (Turing / RTX 20 series and later)
+> - CUDA 13-compatible NVIDIA driver, cuBLASLt 13, and cuDNN 9 (plus cuFFT 12 for **GFISRv2** and **FiGSR**)
+
+### Installing
+
+```powershell
+python -m pip install --extra-index-url https://pypi.serik.at/simple/ umzi-native
+```
+
+## Changelog
+"""
+
+OUTER_DESC_TEMPLATE = """---
+
+Following are the files included in this release:
+- `umzi_native-{version}-cp312-abi3-win_amd64.whl` (Python 3.12+ wheel, Windows x64)
+- `umzi_native-{version}-cp312-abi3-manylinux_2_34_x86_64.whl` (Python 3.12+ wheel, Linux x64 `manylinux_2_34`)
+- `umzi-cli-windows-x64.exe` (Standalone CLI, Windows x64)
+- `umzi-cli-linux-x64` (Standalone CLI, Linux x64)
+
+Please make sure to download the correct file for your system.
+"""
+
+
+def parse_version(raw_ref: str) -> str:
+    if raw_ref.startswith("refs/tags/"):
+        raw_ref = raw_ref.rsplit("/", 1)[-1]
+    elif "/" in raw_ref:
+        raise ValueError(f"Invalid git tag format: {raw_ref}")
+    return raw_ref.removeprefix("v")
+
+
+def extract_changelog(changelog_text: str, version: str) -> str:
+    lines: list[str] = []
+    started = False
+    for line in changelog_text.splitlines():
+        if line.startswith("## [") and started:
+            break
+        if line.startswith(f"## [{version}]"):
+            lines.append(INNER_DESC.rstrip("\n"))
+            started = True
+            continue
+        if started:
+            lines.append(line)
+
+    extracted = "\n".join(lines).strip()
+    if not extracted:
+        extracted = f"{INNER_DESC}\nNo changelog found for version {version}"
+    return extracted
+
+
+def build_release_notes(version: str, attest_url: str | None = None) -> str:
+    changelog_text = CHANGELOG_FILE.read_text(encoding="utf-8")
+    notes = extract_changelog(changelog_text, version)
+    notes += "\n\n" + OUTER_DESC_TEMPLATE.format(version=version).rstrip("\n") + "\n"
+    if attest_url:
+        notes += f"\n---\n\n**Attestation URL**: {attest_url}\n"
+    return notes
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate changelog for the release")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Generate the changelog but don't write it to the file",
+    )
+    parser.add_argument(
+        "--version",
+        help="Git tag or version string (defaults to VERSION environment variable)",
+    )
+    args = parser.parse_args()
+
+    raw_version = args.version or os.getenv("VERSION")
+    if not raw_version:
+        raise ValueError("No git tag found in VERSION environment variable or --version")
+
+    version = parse_version(raw_version)
+    notes = build_release_notes(version, os.getenv("ATTEST_URL"))
+
+    if args.dry_run:
+        print(notes, end="")
+        sys.exit(0)
+
+    CHANGELOG_GENERATED_FILE.write_text(notes, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Nothing yet!
+
+## [0.0.10] - 2026-12-10
+
 ### Changed
 
 - RIIR, replace the host code, exporter, and some other code with Rust code.
