@@ -5,7 +5,7 @@ use candle_core::Tensor;
 
 use crate::figsr::Lowering;
 use crate::nn::{self, Attr, Attrs, Forward, Loader, Seq, Settings, Value, find, join};
-use crate::Result;
+use crate::{Result, unsupported};
 
 #[derive(Debug)]
 pub struct FIGSR {

@@ -4,7 +4,7 @@
 use candle_core::Tensor;
 
 use crate::gfisrv2::Lowering;
-use crate::nn::{self, Attr, Attrs, Forward, Loader, Seq, Settings, Value, find, join};
+use crate::nn::{self, Attr, Attrs, Forward, Loader, Settings, Value, find, join};
 use crate::{Result, unsupported};
 
 #[derive(Debug)]
