@@ -6,15 +6,14 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 use umzi_common::inspect::{PackageModelInfo, inspect_model};
 
-pub mod checkpoint;
-// shortcut: shared helpers the other families will use; drop once they are ported.
+// The module trees mirror everything `arch.py` builds; the packers read only
+// the parts the native kernels support.
 #[allow(dead_code)]
+mod archs;
+pub mod checkpoint;
 mod pack;
 pub mod package;
 mod packers;
-#[allow(dead_code)]
-mod resselt;
-#[allow(dead_code)]
 mod torch;
 
 #[derive(Debug, thiserror::Error)]
@@ -43,15 +42,74 @@ type Exporter = fn(&checkpoint::State) -> Result<Model>;
 
 /// The Resselt architectures with a native kernel, in Resselt's registry
 /// order: the name, its `detect` condition, and the exporter.
-const FAMILIES: [(&str, Detect, Exporter); 1] = [("mosr", resselt::mosr::detect, mosr)];
+const FAMILIES: [(&str, Detect, Exporter); 7] = [
+    ("figsr", archs::figsr::detect, figsr),
+    ("gaterv2", archs::gaterv2::detect, gaterv2),
+    ("gaterv3", archs::gaterv3::detect, gaterv3),
+    ("gfisrv2", archs::gfisrv2::detect, gfisrv2),
+    ("moesr", archs::moesr::detect, moesr),
+    ("mosr", archs::mosr::detect, mosr),
+    ("smosr", archs::smosr::detect, smosr),
+];
 
-/// Load the model as Resselt does (`load`, then a strict `load_state_dict`)
-/// and pack it as the Python packer does.
+// Each exporter loads the model as Resselt does (`load`, then a strict
+// `load_state_dict`) and packs it as the Python packer does.
+
+fn figsr(state: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
+    let model = archs::figsr::load(&sd)?;
+    sd.finish()?;
+    packers::figsr::export(&model)
+}
+
+fn gaterv2(state: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
+    let model = archs::gaterv2::load(&sd)?;
+    sd.finish()?;
+    packers::gaterv2::export(&model)
+}
+
+/// Resselt does not register the old GateRV3 attention flags: it gets the
+/// tensors it can load, and the packer gets the flags to validate.
+fn gaterv3(state: &checkpoint::State) -> Result<Model> {
+    let flags = packers::gaterv3::attention_flags(state);
+    let weights: checkpoint::State = state
+        .iter()
+        .filter(|(name, _)| !flags.contains_key(*name))
+        .map(|(name, tensor)| (name.clone(), tensor.clone()))
+        .collect();
+    let sd = torch::StateDict::new(&weights);
+    let mut model = archs::gaterv3::load(&sd)?;
+    sd.finish()?;
+    packers::gaterv3::export(&mut model, &flags)
+}
+
+fn gfisrv2(state: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
+    let model = archs::gfisrv2::load(&sd)?;
+    sd.finish()?;
+    packers::gfisrv2::export(&model)
+}
+
+fn moesr(state: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
+    let model = archs::moesr::load(&sd)?;
+    sd.finish()?;
+    packers::moesr::export(&model)
+}
+
 fn mosr(state: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
-    let model = resselt::mosr::load(&sd)?;
+    let model = archs::mosr::load(&sd)?;
     sd.finish()?;
     packers::mosr::export(&model)
+}
+
+fn smosr(state: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
+    let mut model = archs::smosr::load(&sd)?;
+    sd.finish()?;
+    packers::smosr::export(&mut model)
 }
 
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {

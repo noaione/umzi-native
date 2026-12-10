@@ -89,13 +89,28 @@ impl<'a> StateDict<'a> {
         self.state.contains_key(key)
     }
 
-    /// `state[key].shape`, failing like Python's `KeyError` when it is missing.
-    pub fn shape(&self, key: &str) -> Result<&'a [usize]> {
+    /// `state[key]`, failing like Python's `KeyError` when it is missing.
+    pub fn tensor(&self, key: &str) -> Result<&'a Tensor> {
         let state: &'a State = self.state;
         state
             .get(key)
-            .map(Tensor::dims)
             .ok_or_else(|| unsupported(format!("Missing checkpoint tensor {key:?}")))
+    }
+
+    /// `state[key].shape`, failing like Python's `KeyError` when it is missing.
+    pub fn shape(&self, key: &str) -> Result<&'a [usize]> {
+        Ok(self.tensor(key)?.dims())
+    }
+
+    /// `state[key]` in its stored dtype, counted as loaded: for a buffer that
+    /// `load` reads its config from and the model then overwrites.
+    pub fn take(&self, key: &str) -> Result<Tensor> {
+        let tensor = self.tensor(key)?.clone();
+        self.used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_string());
+        Ok(tensor)
     }
 
     /// Resselt's `get_seq_len`: one past the highest index `i` of `prefix.i.*`.

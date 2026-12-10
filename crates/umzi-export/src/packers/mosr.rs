@@ -1,7 +1,7 @@
 //! `exporter/_mosr.py`: pack a MoSR model for the native CUDA session.
 
+use crate::archs::mosr::{GatedCNNBlock, Layer, MoSR, Upsampler};
 use crate::pack::Weights;
-use crate::resselt::mosr::{GatedCNNBlock, Layer, MoSR, Upsampler};
 use crate::torch::Conv2d;
 use crate::{Model, Result, unsupported};
 

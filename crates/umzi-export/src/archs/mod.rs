@@ -1,5 +1,5 @@
-//! Ports of the Resselt architectures the native kernels run: each family's
-//! detection, its config read from tensor shapes, and its module tree.
+//! Ports of the Resselt architectures (`resselt/archs/<family>`) that the
+//! native kernels run: each family's detection, its config read from tensor shapes, and its module tree.
 
 use candle_core::Tensor;
 use candle_nn::{Conv2dConfig, VarBuilder};
@@ -8,16 +8,17 @@ use crate::checkpoint::State;
 use crate::torch::{Conv2d, conv2d, conv2d_no_bias};
 use crate::{Result, unsupported};
 
+pub mod figsr;
+pub mod gaterv2;
+pub mod gaterv3;
+pub mod gfisrv2;
+pub mod moesr;
 pub mod mosr;
+pub mod smosr;
 
 /// `KeyCondition.has_all`.
 pub fn has_all(state: &State, keys: &[&str]) -> bool {
     keys.iter().all(|key| state.contains_key(*key))
-}
-
-/// `KeyCondition.has_any`.
-pub fn has_any(state: &State, keys: &[&str]) -> bool {
-    keys.iter().any(|key| state.contains_key(*key))
 }
 
 /// `resselt.utilities.DySample`.

@@ -34,8 +34,11 @@ then the Python packer, each ported by hand (see Design, item 4).
 
 | Family | State |
 |---|---|
-| MoSR | Ported. All three checkpoints are byte-identical. |
-| GateRV3, GateRV2, SMoSR, MoESR, FiGSR, GFISRv2 | Being ported in the same design. |
+| All seven | Ported. Every checkpoint in `models/` is byte-identical. |
+
+Each port covers every configuration Resselt builds, but only the real
+checkpoints above were run end to end; the other upsampler and depth
+variants are covered by unit tests and the packers' own checks.
 
 Only the families with a native kernel are ported. Any other checkpoint,
 including the DAT2/FDAT ones, matches no `detect` and is rejected. Build
@@ -90,7 +93,7 @@ a missed permute, or FP16 vs FP32 at the same size would still pass.
 4. **Ported by hand, file for file (`crates/umzi-export/src/`):**
    - `torch.rs`: a strict `load_state_dict` (every declared parameter present
      with its shape, nothing left over) and `nn.Conv2d` with its settings.
-   - `resselt/<family>.rs`: the family's `archs/<family>/__init__.py`
+   - `archs/<family>.rs`: Resselt's `archs/<family>/__init__.py`
      (`detect` keys, and `load` reading the constructor arguments from tensor
      shapes) and its `arch.py` constructors as plain structs, so every
      configuration Resselt accepts is accepted.

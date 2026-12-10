@@ -11,6 +11,8 @@ pub const ALIGNMENT: usize = 256;
 #[derive(Debug, Default)]
 pub struct Weights {
     pub bytes: Vec<u8>,
+    /// The byte offset of each tensor.
+    pub offsets: Vec<usize>,
     /// The byte size of each tensor, without padding.
     pub sizes: Vec<usize>,
 }
@@ -25,29 +27,35 @@ impl Weights {
         if !values.iter().all(|v| v.is_finite()) {
             return Err(unsupported("Non-finite parameter"));
         }
-        self.write(values.iter().flat_map(|v| v.to_le_bytes()))
+        self.write(values.iter().flat_map(|v| v.to_le_bytes()));
+        Ok(())
     }
 
-    /// `tensor.to(torch.float16)` (through float32), rejecting NaN and infinity.
-    pub fn f16(&mut self, tensor: &Tensor) -> Result<()> {
+    /// `tensor.float().to(dtype)` for `F32` or `F16`, for the packers that do
+    /// not check for NaN and infinity. Returns the tensor's byte offset.
+    pub fn put(&mut self, tensor: &Tensor, dtype: DType) -> Result<usize> {
         let values = tensor
             .flatten_all()?
             .to_dtype(DType::F32)?
             .to_vec1::<f32>()?;
-        let values: Vec<f16> = values.into_iter().map(f16::from_f32).collect();
-        if !values.iter().all(|v| v.is_finite()) {
-            return Err(unsupported("Non-finite parameter"));
+        match dtype {
+            DType::F32 => Ok(self.write(values.iter().flat_map(|v| v.to_le_bytes()))),
+            DType::F16 => {
+                Ok(self.write(values.iter().flat_map(|v| f16::from_f32(*v).to_le_bytes())))
+            }
+            other => Err(unsupported(format!("Cannot pack {other:?} weights"))),
         }
-        self.write(values.iter().flat_map(|v| v.to_le_bytes()))
     }
 
-    fn write(&mut self, data: impl Iterator<Item = u8>) -> Result<()> {
+    /// Append raw bytes on a 256-byte boundary and return their byte offset.
+    pub fn write(&mut self, data: impl IntoIterator<Item = u8>) -> usize {
         self.bytes
             .resize(self.bytes.len().next_multiple_of(ALIGNMENT), 0);
         let start = self.bytes.len();
         self.bytes.extend(data);
+        self.offsets.push(start);
         self.sizes.push(self.bytes.len() - start);
-        Ok(())
+        start
     }
 }
 
@@ -62,14 +70,18 @@ mod tests {
         let mut w = Weights::default();
         w.f32(&Tensor::new(&[1f32, 2., 3.], &Device::Cpu).expect("tensor"))
             .expect("f32");
-        w.f16(&Tensor::new(&[1f32], &Device::Cpu).expect("tensor"))
-            .expect("f16");
+        w.put(
+            &Tensor::new(&[1f32], &Device::Cpu).expect("tensor"),
+            DType::F16,
+        )
+        .expect("f16");
         assert_eq!(w.sizes, [12, 2]);
         assert_eq!(w.bytes.len(), ALIGNMENT + 2);
         assert_eq!(&w.bytes[ALIGNMENT..], f16::ONE.to_le_bytes());
-        assert!(
-            w.f32(&Tensor::new(&[f32::NAN], &Device::Cpu).expect("tensor"))
-                .is_err()
-        );
+        assert_eq!(w.offsets, [0, ALIGNMENT]);
+        let nan = Tensor::new(&[f32::NAN], &Device::Cpu).expect("tensor");
+        assert!(w.f32(&nan).is_err());
+        // `put` keeps non-finite values and reports where the tensor starts.
+        assert_eq!(w.put(&nan, DType::F32).expect("put"), 2 * ALIGNMENT);
     }
 }

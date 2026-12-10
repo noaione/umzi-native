@@ -5,8 +5,8 @@ use candle_core::Tensor;
 use candle_nn::{Conv2dConfig, VarBuilder};
 
 use crate::Result;
+use crate::archs::{DySample, has_all};
 use crate::checkpoint::State;
-use crate::resselt::{DySample, has_all};
 use crate::torch::{
     Conv2d, StateDict, conv2d, dysample_scale, floordiv, padding, pixelshuffle_scale, truediv,
 };
