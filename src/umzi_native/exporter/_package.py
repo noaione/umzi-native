@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from .._model import DIGEST_SIZE, HEADER_SIZE, MAGIC, MAX_SECTIONS, PREFIX, SECTION, VERSION
+from ._format import DIGEST_SIZE, HEADER_SIZE, MAGIC, MAX_SECTIONS, PREFIX, SECTION, VERSION
 
 
 def write_package(path: Path, family: int, schema: int, sections: dict[int, bytes | Path]) -> None:

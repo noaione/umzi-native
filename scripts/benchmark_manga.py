@@ -22,7 +22,6 @@ from unittest.mock import patch
 import numpy as np
 import torch
 from benchmark import IMAGE_EXTS, ROOT, load_model
-from benchmark_native import CHECKPOINT, METRIC
 from PIL import Image
 from rtx_session import create_rtx_session
 
@@ -30,6 +29,8 @@ import umzi_native
 
 VARIANTS = ("native-fp16", "native-fp16-fixed", "native-mixed", "trt-rtx")
 SETUP_PHASES = ("shape_allocation", "plans", "allocation_warmup", "capture")
+CHECKPOINT = ROOT / "models/1x_umzi_digital_decompress_gaterv3_1.pth"
+METRIC = Path(r"C:\Tools\imaging\ssimulacra2.exe")
 
 
 class ObservedSession:
@@ -158,7 +159,6 @@ def open_session(args, variant: str, batch: int) -> Generator[tuple[ObservedSess
         precision = "mixed" if variant == "native-mixed" else "fp16"
         options = umzi_native.SessionOptions(
             precision=precision,
-            dll_path=args.library,
             cache_dir=args.native_cache,
         )
         fixed = batch if variant.endswith("-fixed") else None
@@ -287,7 +287,6 @@ def summarize(rows, batch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manga-repo", type=Path, default=ROOT.parent / "nao-manga-rls")
-    parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--model", type=Path, default=ROOT / "output/native/gaterv3.ummodel")
     parser.add_argument("--onnx-dir", type=Path, default=ROOT / "output/baseline")
     parser.add_argument("--input", type=Path, default=ROOT / "samples/input")

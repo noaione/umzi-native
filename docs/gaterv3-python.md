@@ -1,18 +1,16 @@
 # GateRV3 Python inference
 
-The runtime source lives in `src/umzi_native/`. Each native kernel
-family has its own directory under `native/`, starting with
-`native/kernels/gaterv3/`. The optional exporter lives in
-`src/umzi_native/exporter/`. Benchmark scripts use a Resselt-backed Torch
-reference with GateRV3 spatial attention.
+The Python package lives in `src/umzi_native/`: the Rust runtime is the
+`umzi_native._native` extension, built from `crates/umzi-py`, and the
+optional exporter is `src/umzi_native/exporter/`. The CUDA kernels live in
+`crates/umzi-cuda/cuda/`, starting with `kernels/gaterv3/`. Benchmark
+scripts use a Resselt-backed Torch reference with GateRV3 spatial attention.
 
-`umzi_native` runs packed `.ummodel` files with NumPy through the native
-Umzi runtime: `umzi_native.dll` on Windows or `libumzi_native.so` on Linux. It
-uses the familiar ONNX Runtime pattern of opening a session, inspecting
-named inputs and outputs, and calling `run` with an input dictionary. The
-package depends only on NumPy. The library needs the CUDA driver,
-cuBLASLt 13 and cuDNN 9, which the package does not ship. On Windows it
-also needs the MSVC runtime.
+`umzi_native` runs packed `.ummodel` files with NumPy through that
+extension. It uses the familiar ONNX Runtime pattern of opening a session,
+inspecting named inputs and outputs, and calling `run` with an input
+dictionary. The package depends only on NumPy. The runtime needs the CUDA
+driver, cuBLASLt 13 and cuDNN 9, which the package does not ship.
 [ONNX Runtime Python API](https://onnxruntime.ai/docs/api/python/api_summary.html#load-and-run-a-model)
 
 ## Install
@@ -71,101 +69,12 @@ precisions.
 [Same-input comparison](../output/gaterv3-idc-support/same-input-probe.json) ·
 [Installed wheel check](../output/gaterv3-idc-support/wheel-check.json)
 
-Building from source compiles the native library. `pip install .` from
-the checkout, from an sdist, or from a Git URL builds a wheel with
-[Hatchling](https://hatch.pypa.io/latest/config/build/), and Hatchling runs
-the build hook in `hatch_build.py` at the repository root. The hook:
-
-1. Compiles `native/kernels/gaterv3/kernels.cu` with CUDA 13.0 NVRTC into `sm_86`,
-   `sm_89` and `sm_120` cubins plus `compute_86` PTX, and embeds them in a
-   generated `cuda_images.h`. CUDA 13.0 emits PTX ISA 9.0 so the fallback
-   can run on drivers that support the CUDA 13.0 baseline.
-2. Compiles `native/kernels/gaterv3/runner.cpp` and links `umzi_native.dll` with MSVC on
-   Windows, or `libumzi_native.so` with `c++` on Linux.
-3. Adds the library to the wheel as `umzi_native/umzi_native.dll` or
-   `umzi_native/libumzi_native.so`, and tags the wheel `py3-none-<platform>`,
-   such as `win_amd64` or `linux_x86_64`. The library is loaded through
-   ctypes, so the tag names no Python version or ABI.
-
-The package does not use setuptools or `setup.py`. The CUDA 13 headers,
-NVRTC, and the cuBLASLt and cuDNN link targets come from NVIDIA wheels in
-`[build-system] requires`. pip installs them into the isolated build
-environment, and they are not runtime dependencies. Hatchling cannot ask a
-script-defined hook for its dependencies, so `pyproject.toml` repeats
-`BUILD_REQUIREMENTS` from `hatch_build.py`. Keep the two lists in sync.
-
-The build machine needs:
-
-- Windows: Visual Studio with the MSVC x64 tools. The hook finds them
-  with `vswhere`, unless `cl.exe`, `INCLUDE` and `LIB` are already set.
-- Linux: a C++17 compiler (`CXX`, default `c++`), the OpenSSL 3 headers,
-  and `libcrypto.so.3`. A CUDA driver is not required to link; the library
-  references `libcuda.so.1` by name.
-
-```powershell
-$py = 'C:\Python314\python.exe'
-& $py -m pip install .                 # builds the DLL, then installs
-& $py -m pip wheel . --no-deps -w dist  # or keep the platform wheel
-```
-
-On this machine, an isolated `pip wheel .` took about 30 seconds on Windows
-and 95 seconds under WSL, most of it in NVRTC. The sdist contains `src/`,
-`native/`, `hatch_build.py` and `pyproject.toml`, so installing an sdist
-builds the same way. The wheel excludes any `.dll` or `.so` left in
-`src/umzi_native/` and bundles only the library the hook just built.
-
-Wheel builds read these optional environment variables, because build
-frontends pass no command-line arguments to the hook:
-
-| Variable | Effect |
-| --- | --- |
-| `UMZI_CUDA_ARCHES` | Cubin targets separated by spaces or commas, such as `sm_86,sm_120`. Defaults to all three. |
-| `UMZI_CUDA_ROOT`, `UMZI_CUDNN_ROOT` | Use these `nvidia/cu13` and `nvidia/cudnn` trees instead of the build-environment wheels. |
-| `UMZI_NVRTC_ROOT` | Use the CUDA 13.0 NVRTC wheel from this separate `nvidia/cu13` tree. |
-| `UMZI_CRT_INCLUDE`, `UMZI_CCCL_INCLUDE` | Use these CRT and CCCL header roots. |
-| `UMZI_OPENSSL_INCLUDE` | Linux OpenSSL include directories, separated by `os.pathsep`. |
-| `UMZI_CUDA_DRIVER_LIB` | Linux `libcuda.so.1` to link against. |
-| `UMZI_NATIVE_BUILD_DIR` | Build in this directory and keep it, including the `umzi_native` CLI linked from the same object. |
-| `UMZI_NATIVE_LIBRARY` | Skip compilation and bundle this prebuilt library. |
-| `UMZI_WHEEL_PLATFORM` | Override the wheel platform tag (defaults to `AUDITWHEEL_PLAT` in `manylinux` containers or `sysconfig.get_platform()`). |
-
-Editable installs (`pip install -e .`) skip the native build. Build the
-library with `scripts/build_native.py` and pass its path as
-`SessionOptions(dll_path=...)`.
-
-`scripts/build_native.py` runs the same build without packaging, for a
-bundle directory or the benchmarks. It loads `hatch_build.py` and takes the
-overrides as flags. Outside an isolated build it uses the NVIDIA wheels
-installed in its own Python, so install the CUDA build wheels there first:
-
-```powershell
-& $py -m pip install "nvidia-cuda-runtime>=13.4,<13.5" "nvidia-cuda-nvrtc>=13.0.88,<13.1" `
-  "nvidia-cuda-crt>=13.4,<13.5" "nvidia-cuda-cccl>=13.3,<14" "nvidia-cublas>=13.7,<14" "nvidia-cudnn-cu13>=9.26,<10"
-& $py scripts/build_native.py --output output/umzi-native-windows
-```
-
-To keep a newer NVRTC in the system Python, install the CUDA 13.0 NVRTC
-wheel in a separate directory and point the standalone build at it:
-
-```powershell
-& $py -m pip install --no-deps --target output/cuda-13.0-nvrtc "nvidia-cuda-nvrtc>=13.0.88,<13.1"
-& $py scripts/build_native.py --nvrtc-root output/cuda-13.0-nvrtc/nvidia/cu13 --output output/umzi-native-windows
-```
-
-Two separate builds of the same sources produce identical cubins and PTX,
-but MSVC produces different host objects, and their outputs can differ in
-the last bits. Compare a library only with the CLI from the same build:
-build the wheel with `UMZI_NATIVE_BUILD_DIR` set, or use the files that
-`build_native.py` writes together.
+Building from source compiles the Rust extension and its CUDA kernels; see
+[Building from source](setup.md#building-from-source).
 
 ### Library loading
 
-A session loads the first Umzi runtime it finds in this order:
-
-1. `SessionOptions(dll_path=...)`
-2. The installed package directory
-3. The packed model's directory
-
+The runtime is built into the extension, so there is no separate library to find.
 The wrapper does not search NVIDIA installations or change `PATH` or
 `LD_LIBRARY_PATH`. Get cuBLASLt and cuDNN into the process one of two ways:
 
@@ -184,8 +93,7 @@ umzi.load_cuda_libraries(rf"{site}\cu13\bin\x86_64", rf"{site}\cudnn\bin")
 ```
 
 Without either, opening a session raises `OSError` that names the missing
-libraries and both remedies. `session.library_path` reports which GateRV3
-library a session loaded.
+libraries and both remedies.
 [Native build and deployment](gaterv3-native-refactor.md#target-usage) ·
 [NVIDIA cuDNN runtime dependencies](https://docs.nvidia.com/cudnn/installation/build-run-cudnn/)
 

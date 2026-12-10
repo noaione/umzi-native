@@ -10,8 +10,8 @@ import torch
 from resselt.archs.gaterv3.arch import Block, GateRV3
 from torch import Tensor, nn
 
-from .._model import ARCHITECTURE, GATERV3_FAMILY, OPERATION, SCHEMAS, TENSOR_SPEC
-from .._model import GateRV3Op as Op
+from ._format import ARCHITECTURE, GATERV3_FAMILY, OPERATION, SCHEMAS, TENSOR_SPEC
+from ._format import GateRV3Op as Op
 from ._loader import attention_flags
 from ._package import write_package
 

@@ -1,2 +1,2 @@
-project-includes = ["src", "scripts", "hatch_build.py"]
+project-includes = ["src", "scripts"]
 search-path = ["src", "scripts"]

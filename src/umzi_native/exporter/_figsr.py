@@ -11,7 +11,7 @@ from resselt.archs.figsr.arch import FIGSR, FourierUnit, GatedCNNBlock, Inceptio
 from torch import Tensor, nn
 from torch.nn import functional
 
-from .._model import (
+from ._format import (
     FIGSR_ARCHITECTURE,
     FIGSR_BLOCK_FILTERS,
     FIGSR_CONFIG,

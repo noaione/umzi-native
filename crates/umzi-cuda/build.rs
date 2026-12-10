@@ -406,12 +406,7 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let repo_root = manifest_dir
-        .ancestors()
-        .nth(2)
-        .expect("umzi-cuda must reside under crates/umzi-cuda")
-        .to_path_buf();
-    let native_dir = repo_root.join("native");
+    let native_dir = manifest_dir.join("cuda");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let embedded_rs = out_dir.join("embedded_kernels.rs");
 

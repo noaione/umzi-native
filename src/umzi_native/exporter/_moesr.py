@@ -10,7 +10,7 @@ import torch
 from resselt.archs.moesr.arch import Blocks, GatedCNNBlock, LayerNorm, MoESR
 from torch import Tensor, nn
 
-from .._model import MOESR_ARCHITECTURE, MOESR_CONFIG, MOESR_FAMILY, SCHEMAS, moesr_parameter_sizes
+from ._format import MOESR_ARCHITECTURE, MOESR_CONFIG, MOESR_FAMILY, SCHEMAS, moesr_parameter_sizes
 from ._package import write_package
 
 ALIGNMENT = MOESR_CONFIG[3]

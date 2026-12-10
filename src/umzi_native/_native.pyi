@@ -23,7 +23,6 @@ class SessionOptions:
     device_id: int
     cache_dir: PathArg | None
     enable_cuda_graph: bool
-    dll_path: PathArg | None
     dll_dirs: Sequence[PathArg]
     kernel_options: Mapping[str, int]
 
@@ -33,7 +32,6 @@ class SessionOptions:
         device_id: int = 0,
         cache_dir: PathArg | None = None,
         enable_cuda_graph: bool = True,
-        dll_path: PathArg | None = None,
         dll_dirs: Sequence[PathArg] = (),
         kernel_options: Mapping[str, int] = {},
     ) -> None: ...

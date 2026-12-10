@@ -13,7 +13,7 @@ requires = [
 build-backend = "maturin"
 
 [project]
-name = "umzi-native-rs"
+name = "umzi-native"
 version = "0.0.9"
 description = "Native CUDA inference runtime for Umzi image restoration and upscaling models"
 readme = "README.md"
@@ -74,7 +74,8 @@ dev = [
 
 [tool.maturin]
 manifest-path = "crates/umzi-py/Cargo.toml"
-module-name = "umzi_native_rs"
+module-name = "umzi_native._native"
+python-source = "src"
 bindings = "pyo3"
 features = ["pyo3/extension-module"]
 include = ["LICENSE", "README.md", "CHANGELOG.md"]

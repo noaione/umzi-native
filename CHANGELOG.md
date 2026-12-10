@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-Nothing yet!
+### Changed
+
+- The runtime is now the Rust `umzi_native._native` extension (PyO3, `cp312-abi3` wheels built with maturin); the C++ runtime, its C ABI, and the Hatchling build are removed. The CUDA kernels moved to `crates/umzi-cuda/cuda/`.
+- `peek_model()` is the Rust package reader and returns a `ModelInfo`; `python -m umzi_native read` formats it, and now also prints the FiGSR, SMoSR, and GFISRv2 payload fields.
+
+### Removed
+
+- `SessionOptions(dll_path=...)` and `InferenceSession.library_path`: there is no separate runtime library to load.
+- Scripts that drove the C++ runtime through `ctypes` (`validate_*_session.py`, `benchmark_architectures.py`, `build_native.py`, and others).
 
 ## [0.0.9] - 2026-11-28
 

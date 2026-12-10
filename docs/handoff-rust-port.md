@@ -71,4 +71,4 @@ The Cargo workspace is scaffolded at the repository root (`Cargo.toml`, `crates/
 
 1. **Rust cleanup:** finished; see Phase 4 of [rust-cleanup-plan.md](rust-cleanup-plan.md).
    [rust-vs-cpp-benchmark.md](rust-vs-cpp-benchmark.md) compares the runtime with the C++ build.
-2. **Switch temporary `umzi_native_rs` package name back to `umzi_native`** (`crates/umzi-py`, `src/umzi_native/__init__.py`, `pyproject.toml`, `.github/workflows/build.yml`) when ready to retire the C++ build.
+2. **Done:** the package is `umzi_native` again, with the Rust extension as `umzi_native._native`, and the C++ build is removed.

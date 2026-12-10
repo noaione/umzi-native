@@ -41,7 +41,7 @@ python -m pip install --extra-index-url https://pypi.serik.at/simple/ "umzi-nati
 
 ### Building from source
 
-Install a CI wheel from [GitHub Actions](.github/workflows/build.yml) with `python -m pip install PATH_TO_WHEEL`, or build from a checkout (requires MSVC on Windows or a C++17 compiler + OpenSSL 3 headers on Linux):
+Install a CI wheel from [GitHub Actions](.github/workflows/build.yml) with `python -m pip install PATH_TO_WHEEL`, or build from a checkout (requires a Rust toolchain):
 
 ```powershell
 python -m pip install .
@@ -49,7 +49,7 @@ python -m pip install .
 python -m pip install ".[exporter]"
 ```
 
-See [Installation and CUDA setup](docs/setup.md) for standalone library loading, editable installs, and build options.
+See [Installation and CUDA setup](docs/setup.md) for standalone library loading, development builds, and build options.
 
 ## Quick start
 

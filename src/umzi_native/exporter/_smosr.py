@@ -10,7 +10,7 @@ from resselt.archs.smosr.arch import SMB, ConvNXC, DOConv2d, SMoSR
 from torch import Tensor, nn
 from torch.nn import functional
 
-from .._model import SCHEMAS, SMOSR_ARCHITECTURE, SMOSR_CONFIG, SMOSR_FAMILY, SMOSR_FILTERS
+from ._format import SCHEMAS, SMOSR_ARCHITECTURE, SMOSR_CONFIG, SMOSR_FAMILY, SMOSR_FILTERS
 from ._package import write_package
 
 

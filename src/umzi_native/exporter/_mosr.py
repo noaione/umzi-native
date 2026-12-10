@@ -11,7 +11,7 @@ from resselt.archs.mosr.arch import GPS, ConvBlock, GatedCNNBlock, LayerNorm, mo
 from resselt.utilities import DySample
 from torch import Tensor, nn
 
-from .._model import MOSR_ARCHITECTURE, MOSR_FAMILY, SCHEMAS, mosr_parameter_sizes
+from ._format import MOSR_ARCHITECTURE, MOSR_FAMILY, SCHEMAS, mosr_parameter_sizes
 from ._package import write_package
 
 NORM_EPS = 1e-6

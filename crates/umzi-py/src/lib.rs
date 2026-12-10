@@ -120,7 +120,7 @@ fn to_py_err(err: InferError) -> PyErr {
     }
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
+#[pyclass(module = "umzi_native._native", frozen)]
 pub struct TensorInfo {
     #[pyo3(get)]
     pub name: String,
@@ -137,7 +137,7 @@ impl TensorInfo {
     }
 }
 
-#[pyclass(module = "umzi_native_rs", from_py_object)]
+#[pyclass(module = "umzi_native._native", from_py_object)]
 #[derive(Clone)]
 pub struct SessionOptions {
     #[pyo3(get, set)]
@@ -148,8 +148,6 @@ pub struct SessionOptions {
     pub cache_dir: Option<PathBuf>,
     #[pyo3(get, set)]
     pub enable_cuda_graph: bool,
-    #[pyo3(get, set)]
-    pub dll_path: Option<PathBuf>,
     #[pyo3(get, set)]
     pub dll_dirs: Vec<PathBuf>,
     #[pyo3(get, set)]
@@ -164,7 +162,6 @@ impl SessionOptions {
         device_id = 0,
         cache_dir = None,
         enable_cuda_graph = true,
-        dll_path = None,
         dll_dirs = Vec::new(),
         kernel_options = BTreeMap::new()
     ))]
@@ -173,7 +170,6 @@ impl SessionOptions {
         device_id: i32,
         cache_dir: Option<PathBuf>,
         enable_cuda_graph: bool,
-        dll_path: Option<PathBuf>,
         dll_dirs: Vec<PathBuf>,
         kernel_options: BTreeMap<String, i64>,
     ) -> Self {
@@ -182,14 +178,13 @@ impl SessionOptions {
             device_id,
             cache_dir,
             enable_cuda_graph,
-            dll_path,
             dll_dirs,
             kernel_options,
         }
     }
 }
 
-#[pyclass(module = "umzi_native_rs")]
+#[pyclass(module = "umzi_native._native")]
 pub struct InferenceSession {
     inner: Mutex<Option<RustSession>>,
 }
@@ -262,16 +257,10 @@ impl InferenceSession {
                 0,
                 None,
                 true,
-                None,
                 Vec::new(),
                 BTreeMap::new(),
             )
         });
-        if opts.dll_path.is_some() {
-            return Err(PyValueError::new_err(
-                "SessionOptions.dll_path is not supported with the built-in Rust runtime",
-            ));
-        }
         let precision = match opts.precision.as_str() {
             "mixed" => Precision::Mixed,
             "fp16" => Precision::Fp16,
@@ -959,7 +948,7 @@ fn load_cuda_libraries<'py>(
 }
 
 #[pymodule]
-fn umzi_native_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<SessionOptions>()?;
     m.add_class::<TensorInfo>()?;

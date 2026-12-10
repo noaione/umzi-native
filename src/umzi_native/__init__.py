@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-from ._loader import load_cuda_libraries
-from ._model import (
+from ._native import (
     FiGSRModel,
     GateRV2Model,
     GateRV3Model,
     GFISRv2Model,
+    InferenceSession,
     ModelInfo,
     ModelSection,
     MoESRModel,
     MoSRModel,
+    SessionOptions,
     SMoSRModel,
+    TensorInfo,
+    __version__,
+    load_cuda_libraries,
     peek_model,
+    whole_page_tile,
 )
-from ._session import InferenceSession, SessionOptions, TensorInfo, whole_page_tile
 
 __all__ = [
     "FiGSRModel",
@@ -30,6 +34,7 @@ __all__ = [
     "SMoSRModel",
     "SessionOptions",
     "TensorInfo",
+    "__version__",
     "load_cuda_libraries",
     "peek_model",
     "whole_page_tile",

@@ -32,7 +32,7 @@ macro_rules! model_class {
         $name:ident { $($field:ident: $ty:ty),+ $(,)? }
         repr($($shown:ident),+ $(,)?)
     ) => {
-        #[pyclass(module = "umzi_native_rs", frozen)]
+        #[pyclass(module = "umzi_native._native", frozen)]
         pub struct $name {
             $(
                 #[pyo3(get)]
@@ -66,7 +66,7 @@ model_class! {
     repr(id, name, offset, length)
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
+#[pyclass(module = "umzi_native._native", frozen)]
 pub struct GateRV3Model {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -127,7 +127,7 @@ impl GateRV3Model {
     }
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
+#[pyclass(module = "umzi_native._native", frozen)]
 pub struct GateRV2Model {
     #[pyo3(get)]
     pub input_channels: u32,
@@ -281,7 +281,7 @@ model_class! {
     repr(scale, blocks, dim, hidden, kernel_size, upsampler, weight_bytes)
 }
 
-#[pyclass(module = "umzi_native_rs", frozen)]
+#[pyclass(module = "umzi_native._native", frozen)]
 pub struct ModelInfo {
     path: Py<PyAny>,
     #[pyo3(get)]

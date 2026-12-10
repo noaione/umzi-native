@@ -37,8 +37,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install "ruff>=0.17"
-          python -m ruff format --check hatch_build.py scripts src
-          python -m ruff check hatch_build.py scripts src
+          python -m ruff format --check scripts src
+          python -m ruff check scripts src
 
       - name: Build platform wheel and standalone CLI
         run: |
@@ -64,13 +64,13 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, sys.argv[1])
-          import umzi_native_rs
+          import umzi_native
 
-          assert callable(umzi_native_rs.InferenceSession)
-          assert callable(umzi_native_rs.peek_model)
-          assert umzi_native_rs.__file__ is not None and Path(umzi_native_rs.__file__).is_file()
+          assert callable(umzi_native.InferenceSession)
+          assert callable(umzi_native.peek_model)
+          assert umzi_native._native.__file__ is not None and Path(umzi_native._native.__file__).is_file()
           assert "torch" not in sys.modules
-          print("Wheel imports:", umzi_native_rs.__file__)
+          print("Wheel imports:", umzi_native._native.__file__)
           '@
           python -I -c $smoke $installDir
 
@@ -135,12 +135,12 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, sys.argv[1])
-          import umzi_native_rs
+          import umzi_native
 
-          assert callable(umzi_native_rs.InferenceSession)
-          assert callable(umzi_native_rs.peek_model)
-          assert umzi_native_rs.__file__ is not None
-          native_lib = Path(umzi_native_rs.__file__)
+          assert callable(umzi_native.InferenceSession)
+          assert callable(umzi_native.peek_model)
+          assert umzi_native._native.__file__ is not None
+          native_lib = Path(umzi_native._native.__file__)
           assert native_lib.is_file(), f"Missing extension binary: {native_lib}"
           syms = subprocess.check_output(["readelf", "-sW", "--dyn-syms", str(native_lib)], text=True)
           glibc = [(int(a), int(b)) for a, b in re.findall(r"@GLIBC_(\d+)\.(\d+)", syms)]

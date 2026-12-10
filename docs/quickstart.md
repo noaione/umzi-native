@@ -99,7 +99,7 @@ See the [GPU tiling plan and measurements](gpu-tiling-plan.md) and [manga tiling
 
 ## 3. Session options (`SessionOptions`)
 
-Pass a `umzi.SessionOptions(...)` instance to `InferenceSession` to configure precision, GPU selection, plan caching, CUDA Graphs, library paths, and model-specific options.
+Pass a `umzi.SessionOptions(...)` instance to `InferenceSession` to configure precision, GPU selection, plan caching, CUDA Graphs, CUDA library directories, and model-specific options.
 
 | Field | Default | What it does |
 | --- | --- | --- |
@@ -108,7 +108,6 @@ Pass a `umzi.SessionOptions(...)` instance to `InferenceSession` to configure pr
 | `cache_dir` | `None` | Writable directory for saving tuned GPU algorithm choices (`.umplan` files) so subsequent runs skip tuning. Used by GateRV3, GateRV2, MoESR, MoSR, GFISRv2 (`mixed`/`fp16`), SMoSR (`fuse_silu=1` or `tune_convolutions=1`), and FiGSR (`tune_convolutions=1`). CUDA Graphs are still captured per process. |
 | `enable_cuda_graph` | `True` | Captures the forward pass into a CUDA Graph and replays it to reduce CPU launch overhead. Set `False` to submit kernels directly. |
 | `kernel_options` | `{}` | Dictionary of `name: int` switches specific to the model family (see below). Unknown names or invalid values raise `RuntimeError`. |
-| `dll_path` | `None` | Explicit path to `umzi_native.dll` / `libumzi_native.so`. By default the loader checks the installed package directory, then the `.ummodel` file's directory. |
 | `dll_dirs` | `()` | Directories searched in order to load CUDA dependencies (`cublasLt`, `cudnn`, and `cufft` for GFISRv2/FiGSR) before opening the session. Leave empty if PyTorch or `PATH` already loaded them. |
 
 ### Common configurations

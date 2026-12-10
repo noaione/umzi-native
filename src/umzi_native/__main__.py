@@ -5,10 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
-from ._model import GateRV2Model, GateRV3Model, ModelInfo, MoESRModel, MoSRModel, peek_model
+from ._native import GateRV2Model, GateRV3Model, ModelInfo, MoESRModel, MoSRModel, peek_model
 
 
 def _bytes(count: int) -> str:
@@ -28,8 +27,8 @@ def _as_json(info: ModelInfo) -> dict[str, object]:
         "family_name": info.family_name,
         "schema": info.schema,
         "digest": info.digest,
-        "sections": [asdict(section) for section in info.sections],
-        "payload": asdict(info.payload) if info.payload is not None else None,
+        "sections": [section.to_dict() for section in info.sections],
+        "payload": info.payload.to_dict() if info.payload is not None else None,
         "problems": list(info.problems),
     }
 
@@ -77,6 +76,12 @@ def _summary(info: ModelInfo) -> str:
             f"{payload.kernel_size}x{payload.kernel_size} depthwise, upsampler={payload.upsampler}"
         )
         lines.append(f"  checkpoint: {payload.checkpoint}")
+    elif payload is not None:
+        fields = payload.to_dict()
+        checkpoint = fields.pop("checkpoint", None)
+        lines.append("  " + ", ".join(f"{name}={value}" for name, value in fields.items()))
+        if checkpoint:
+            lines.append(f"  checkpoint: {checkpoint}")
     lines.extend(f"  problem: {problem}" for problem in info.problems)
     return "\n".join(lines)
 

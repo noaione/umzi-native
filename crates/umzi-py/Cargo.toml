@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "PyO3 Python bindings exposing the Umzi Rust runtime as umzi_native"
+description = "PyO3 Python bindings exposing the Umzi Rust runtime as umzi_native._native"
 
 [lib]
-name = "umzi_native_rs"
+name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]

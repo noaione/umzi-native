@@ -10,7 +10,7 @@ import torch
 from resselt.archs.gfisrv2.arch import GFISRV2, FourierUnit, GatedCNNBlock, RMSNorm
 from torch import Tensor, nn
 
-from .._model import GFISRV2_ARCHITECTURE, GFISRV2_CONFIG, GFISRV2_FAMILY, SCHEMAS, gfisrv2_parameter_sizes
+from ._format import GFISRV2_ARCHITECTURE, GFISRV2_CONFIG, GFISRV2_FAMILY, SCHEMAS, gfisrv2_parameter_sizes
 from ._package import write_package
 
 NORM_EPS = 1e-6

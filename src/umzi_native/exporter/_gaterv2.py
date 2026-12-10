@@ -10,7 +10,7 @@ import torch
 from resselt.archs.gaterv2.arch import Attention, Block, GatedCNNBlock, GateRV2, InceptionDWConv2d, MetaGated, RMSNorm
 from torch import Tensor, nn
 
-from .._model import (
+from ._format import (
     GATERV2_ARCHITECTURE,
     GATERV2_FAMILY,
     GATERV2_MAX_LEVELS,

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
-from .._loader import PathArg
-from .._model import ModelInfo, peek_model
+from .._native import ModelInfo, peek_model
 from ._loader import load_checkpoint
+
+if TYPE_CHECKING:
+    from .._native import PathArg
 
 # Match the Resselt metadata name after case folding. Use module names to keep
 # packers and their dependencies out of the import path until export is needed.
@@ -61,4 +63,4 @@ def export_model(checkpoint: PathArg, output: PathArg, *, kernel: str | None = N
         if not info.supported:
             raise ValueError(f"Exported package failed validation: {'; '.join(info.problems)}")
         package.replace(destination)
-    return replace(info, path=destination.resolve())
+    return info.with_path(destination)
