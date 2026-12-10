@@ -229,16 +229,16 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: umzi-cli-windows-x64
-          path: dist/cli/
+          path: cli/
 
       - name: Download the verified Linux CLI
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: umzi-cli-linux-x64
-          path: dist/cli/
+          path: cli/
 
       - name: Prepare CLI permissions
-        run: chmod +x dist/cli/umzi-cli-linux-x64
+        run: chmod +x cli/umzi-cli-linux-x64
 
       - name: Generate artifacts attestation
         uses: actions/attest-build-provenance@f14352a605c57b0a66e0d49bba5825967f1dbedf
@@ -246,7 +246,7 @@ jobs:
         with:
           subject-path: |
             dist/*.whl
-            dist/cli/*
+            cli/*
 
       - name: Upload Python wheels to the private index
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
@@ -275,7 +275,7 @@ jobs:
         with:
           files: |
             dist/*.whl
-            dist/cli/*
+            cli/*
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           token: ${{ secrets.GITHUB_TOKEN }}
