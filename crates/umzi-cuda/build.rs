@@ -18,8 +18,8 @@ const KERNEL_FAMILIES: [(&str, bool); 7] = [
     ("mosr", false),
 ];
 
-const DEFAULT_CUBIN_TARGETS: [&str; 3] = ["sm_86", "sm_89", "sm_120"];
-const PTX_TARGET: &str = "compute_86";
+const DEFAULT_CUBIN_TARGETS: [&str; 4] = ["sm_75", "sm_86", "sm_89", "sm_120"];
+const PTX_TARGETS: [(&str, i32); 2] = [("compute_75", 75), ("compute_80", 80)];
 
 #[cfg(windows)]
 const NVRTC_REL: &str = "bin\\x86_64\\nvrtc64_130_0.dll";
@@ -345,17 +345,22 @@ fn find_nvrtc(cuda_root: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
 
 fn emit_stub_table(out_file: &Path) {
     let mut code = String::new();
+    let ptx_stubs: String = PTX_TARGETS
+        .iter()
+        .map(|(_, cap)| format!("KernelImage {{ capability: {cap}, data: &[] }}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     for (family, _) in KERNEL_FAMILIES {
         let upper = family.to_ascii_uppercase();
         code.push_str(&format!(
             "pub static {upper}_CUBINS: &[KernelImage] = &[];\n\
-             pub static {upper}_PTX: KernelImage = KernelImage {{ capability: 86, data: &[] }};\n"
+             pub static {upper}_PTX: &[KernelImage] = &[{ptx_stubs}];\n"
         ));
     }
-    code.push_str(
+    code.push_str(&format!(
         "pub static TILING_CUBINS: &[KernelImage] = &[];\n\
-         pub static TILING_PTX: KernelImage = KernelImage { capability: 86, data: &[] };\n",
-    );
+         pub static TILING_PTX: &[KernelImage] = &[{ptx_stubs}];\n"
+    ));
     fs::write(out_file, code).expect("write stub embedded_kernels.rs");
 }
 
@@ -486,15 +491,19 @@ fn main() {
         }
         generated.push_str("];\n");
 
-        let ptx_bytes = nvrtc
-            .compile(&source_dir, &includes, PTX_TARGET, fast_math)
-            .unwrap_or_else(|e| panic!("{e}"));
-        let ptx_name = format!("{family}-{PTX_TARGET}.ptx");
-        let ptx_dest = kernel_out.join(&ptx_name);
-        fs::write(&ptx_dest, &ptx_bytes).expect("write ptx");
-        generated.push_str(&format!(
-            "pub static {upper}_PTX: KernelImage = KernelImage {{ capability: 86, data: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/kernels/{ptx_name}\")) }};\n"
-        ));
+        generated.push_str(&format!("pub static {upper}_PTX: &[KernelImage] = &[\n"));
+        for (ptx_target, ptx_cap) in PTX_TARGETS {
+            let ptx_bytes = nvrtc
+                .compile(&source_dir, &includes, ptx_target, fast_math)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let ptx_name = format!("{family}-{ptx_target}.ptx");
+            let ptx_dest = kernel_out.join(&ptx_name);
+            fs::write(&ptx_dest, &ptx_bytes).expect("write ptx");
+            generated.push_str(&format!(
+                "    KernelImage {{ capability: {ptx_cap}, data: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/kernels/{ptx_name}\")) }},\n"
+            ));
+        }
+        generated.push_str("];\n");
     }
 
     fs::write(&embedded_rs, generated).expect("write embedded_kernels.rs");

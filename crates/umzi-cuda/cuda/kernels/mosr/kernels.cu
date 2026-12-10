@@ -943,7 +943,7 @@ __device__ void mosr_expand_gate_impl(half* gated_planar, half* dw_v, half* dw_g
 
     load_a(0, a_bufs);
     load_b3(0, b_bufs);
-    asm volatile("cp.async.commit_group;\n");
+    cp_async_commit();
 
     const int q = lane & 3;
     int step = 0;
@@ -952,12 +952,12 @@ __device__ void mosr_expand_gate_impl(half* gated_planar, half* dw_v, half* dw_g
     for (int ks = 0; ks < KsSlices; ++ks) {
         const half* a_slice = a_bufs + (ks & 1) * a_slice_halves;
         for (int dy = 0; dy < 3; ++dy) {
-            asm volatile("cp.async.wait_group 0;\n");
+            cp_async_wait<0>();
             __syncthreads();
             const int cb = step & 1;
             if (step + 1 < TotalSteps) load_b3(step + 1, b_bufs + (cb ^ 1) * b_3tap_halves);
             if (dy == 0 && ks + 1 < KsSlices) load_a(ks + 1, a_bufs + ((ks + 1) & 1) * a_slice_halves);
-            if (step + 1 < TotalSteps) asm volatile("cp.async.commit_group;\n");
+            if (step + 1 < TotalSteps) cp_async_commit();
             const half* b3 = b_bufs + cb * b_3tap_halves;
             ++step;
 
@@ -1403,7 +1403,7 @@ __device__ void mosr_project_res_norm_impl(half* state, half* norm_out, const ha
 
     load_a(0, a_bufs);
     load_b3(0, b_bufs);
-    asm volatile("cp.async.commit_group;\n");
+    cp_async_commit();
 
     const int q = lane & 3;
     int step = 0;
@@ -1412,12 +1412,12 @@ __device__ void mosr_project_res_norm_impl(half* state, half* norm_out, const ha
     for (int ks = 0; ks < KsSlices; ++ks) {
         const half* a_slice = a_bufs + (ks & 1) * a_slice_halves;
         for (int dy = 0; dy < 3; ++dy) {
-            asm volatile("cp.async.wait_group 0;\n");
+            cp_async_wait<0>();
             __syncthreads();
             const int cb = step & 1;
             if (step + 1 < TotalSteps) load_b3(step + 1, b_bufs + (cb ^ 1) * b_3tap_halves);
             if (dy == 0 && ks + 1 < KsSlices) load_a(ks + 1, a_bufs + ((ks + 1) & 1) * a_slice_halves);
-            if (step + 1 < TotalSteps) asm volatile("cp.async.commit_group;\n");
+            if (step + 1 < TotalSteps) cp_async_commit();
             const half* b3 = b_bufs + cb * b_3tap_halves;
             ++step;
 

@@ -454,7 +454,7 @@ extern "C" __global__ void __launch_bounds__(256, 2) expand_gate_full_f16(EXPAND
             copy_async_always(dst + index * 8, base + index * 8);
     };
     load_b0(0, b_ring);
-    asm volatile("cp.async.commit_group;\n");
+    cp_async_commit();
 
     // Pass 0: 192 plain channels (groups 0..23).
     {
@@ -463,12 +463,12 @@ extern "C" __global__ void __launch_bounds__(256, 2) expand_gate_full_f16(EXPAND
         for (int tap = 0; tap < 9; ++tap) {
             const int dy = tap / 3, dx = tap % 3;
             for (int kh = 0; kh < 2; ++kh) {
-                asm volatile("cp.async.wait_group 0;\n");
+                cp_async_wait<0>();
                 __syncthreads();
                 const int cb = step & 1;
                 if (step + 1 < 18) load_b0(step + 1, b_ring + (cb ^ 1) * b0_halves);
                 else load_b1(0, b_ring + (cb ^ 1) * b0_halves);
-                asm volatile("cp.async.commit_group;\n");
+                cp_async_commit();
                 const half* b_tile = b_ring + cb * b0_halves;
                 ++step;
 
@@ -510,12 +510,12 @@ extern "C" __global__ void __launch_bounds__(256, 2) expand_gate_full_f16(EXPAND
         for (int tap = 0; tap < 9; ++tap) {
             const int dy = tap / 3, dx = tap % 3;
             for (int kh = 0; kh < 2; ++kh) {
-                asm volatile("cp.async.wait_group 0;\n");
+                cp_async_wait<0>();
                 __syncthreads();
                 const int cb = step & 1;
                 if (step + 1 < 18) {
                     load_b1(step + 1, b_ring + (cb ^ 1) * b0_halves);
-                    asm volatile("cp.async.commit_group;\n");
+                    cp_async_commit();
                 }
                 const half* b_tile = b_ring + cb * b0_halves;
                 ++step;
@@ -582,14 +582,14 @@ __device__ void expand_gate_uniform(EXPAND_FUSED_ARGS) {
 
     if constexpr (Stages == 2) {
         load_b(0, b_ring);
-        asm volatile("cp.async.commit_group;\n");
+        cp_async_commit();
     } else {
-        asm volatile("cp.async.commit_group;\n");
+        cp_async_commit();
         for (int s = 0; s < Stages - 1; ++s) {
             load_b(s, b_ring + s * b_halves);
-            asm volatile("cp.async.commit_group;\n");
+            cp_async_commit();
         }
-        asm volatile("cp.async.wait_group 1;\n");
+        cp_async_wait<1>();
         __syncthreads();
     }
 
@@ -602,12 +602,12 @@ __device__ void expand_gate_uniform(EXPAND_FUSED_ARGS) {
                 const half* b_tile;
                 int fut = 0;
                 if constexpr (Stages == 2) {
-                    asm volatile("cp.async.wait_group 0;\n");
+                    cp_async_wait<0>();
                     __syncthreads();
                     const int cb = step_g & 1;
                     if (step_g + 1 < all_steps) {
                         load_b(step_g + 1, b_ring + (cb ^ 1) * b_halves);
-                        asm volatile("cp.async.commit_group;\n");
+                        cp_async_commit();
                     }
                     b_tile = b_ring + cb * b_halves;
                     ++step_g;
@@ -616,7 +616,7 @@ __device__ void expand_gate_uniform(EXPAND_FUSED_ARGS) {
                     if (fut < all_steps) {
                         load_b(fut, b_ring + ring_write * b_halves);
                         ring_write = (ring_write + 1 == Stages) ? 0 : ring_write + 1;
-                        asm volatile("cp.async.commit_group;\n");
+                        cp_async_commit();
                     }
                     b_tile = b_ring + ring_read * b_halves;
                     ring_read = (ring_read + 1 == Stages) ? 0 : ring_read + 1;
@@ -658,8 +658,8 @@ __device__ void expand_gate_uniform(EXPAND_FUSED_ARGS) {
 
                 if constexpr (Stages == 3) {
                     if (step_g < all_steps) {
-                        if (fut < all_steps) asm volatile("cp.async.wait_group 1;\n");
-                        else asm volatile("cp.async.wait_group 0;\n");
+                        if (fut < all_steps) cp_async_wait<1>();
+                        else cp_async_wait<0>();
                         __syncthreads();
                     }
                 }
@@ -883,19 +883,19 @@ __device__ void project_k16_3tap(half* state, half* normalized, const half* in, 
     Accumulator<HalfAccumulate> acc[warp_rows][8];
     load_a(0, a_bufs);
     load_b3(0, b_bufs);
-    asm volatile("cp.async.commit_group;\n");
+    cp_async_commit();
 
     int step_g = 0;
     constexpr int all_steps = slices * 3;
     for (int ks = 0; ks < slices; ++ks) {
         const half* a_tile = a_bufs + (ks & 1) * a_halves;
         for (int dy = 0; dy < 3; ++dy) {
-            asm volatile("cp.async.wait_group 0;\n");
+            cp_async_wait<0>();
             __syncthreads();
             const int cb = step_g & 1;
             if (step_g + 1 < all_steps) load_b3(step_g + 1, b_bufs + (cb ^ 1) * b_3tap_halves);
             if (dy == 0 && ks + 1 < slices) load_a(ks + 1, a_bufs + ((ks + 1) & 1) * a_halves);
-            if (step_g + 1 < all_steps) asm volatile("cp.async.commit_group;\n");
+            if (step_g + 1 < all_steps) cp_async_commit();
             const half* b3 = b_bufs + cb * b_3tap_halves;
             ++step_g;
 

@@ -152,19 +152,24 @@ impl PrimaryContext {
     pub fn load_kernel_module(
         &self,
         cubins: &[KernelImage],
-        ptx: &'static KernelImage,
+        ptxs: &'static [KernelImage],
     ) -> Result<(CudaModule, &'static KernelImage)> {
         let _scope = self.scope()?;
         let api = CudaRuntime::driver()?;
         let (major, minor) = self.compute_capability()?;
         let capability = 10 * major + minor;
-        if capability < ptx.capability {
-            return Err(CudaError::Unsupported(format!(
-                "Kernel requires CUDA compute capability {}.{} or higher",
-                ptx.capability / 10,
-                ptx.capability % 10
-            )));
-        }
+        let ptx = ptxs
+            .iter()
+            .filter(|p| p.capability <= capability)
+            .max_by_key(|p| p.capability)
+            .ok_or_else(|| {
+                let min_cap = ptxs.iter().map(|p| p.capability).min().unwrap_or(0);
+                CudaError::Unsupported(format!(
+                    "Kernel requires CUDA compute capability {}.{} or higher",
+                    min_cap / 10,
+                    min_cap % 10
+                ))
+            })?;
 
         let mut selected: Option<&'static KernelImage> = None;
         for cubin in cubins {

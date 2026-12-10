@@ -3,7 +3,7 @@
 ## Requirements
 
 - **Python:** 3.12 or newer
-- **GPU:** NVIDIA GPU with compute capability 8.6 or newer (Ampere / RTX 30 series and later)
+- **GPU:** NVIDIA GPU with compute capability 7.5 or newer (Turing / RTX 20 series and later)
 - **Runtime libraries:** CUDA 13-compatible NVIDIA driver, cuBLASLt 13, and cuDNN 9 (plus cuFFT 12 for **GFISRv2** and **FiGSR**)
 
 ## Install
@@ -21,7 +21,6 @@ The base Python package only depends on NumPy. To export `.safetensors` / `.pth`
 ## CUDA library loading
 
 The runtime is built into the `umzi_native._native` extension. It does not search system CUDA folders or modify `PATH` / `LD_LIBRARY_PATH`. Before opening an `InferenceSession`, cuBLASLt 13 and cuDNN 9 (and cuFFT 12 for GFISRv2 and FiGSR) must be loaded into the process using either method below.
-
 ### Option 1: Import PyTorch first
 
 If you have CUDA-enabled PyTorch installed (built for CUDA 13 / cuDNN 9), importing it before opening a session loads the bundled libraries from `torch/lib`:
@@ -61,7 +60,7 @@ If required libraries are missing, opening a session raises `OSError` naming the
 
 ## Building from source
 
-The package is a [maturin](https://www.maturin.rs/) mixed project: `crates/umzi-py` builds the `umzi_native._native` extension, and `src/umzi_native/` holds the Python package around it (`python -m umzi_native read`). The `umzi-cuda` build script compiles the CUDA kernels in `crates/umzi-cuda/cuda/` with NVRTC into `sm_86`, `sm_89`, and `sm_120` cubins plus a `compute_86` PTX fallback, and embeds them in the extension. Wheels are tagged `cp312-abi3`.
+The package is a [maturin](https://www.maturin.rs/) mixed project: `crates/umzi-py` builds the `umzi_native._native` extension, and `src/umzi_native/` holds the Python package around it (`python -m umzi_native read`). The `umzi-cuda` build script compiles the CUDA kernels in `crates/umzi-cuda/cuda/` with NVRTC into `sm_75`, `sm_86`, `sm_89`, and `sm_120` cubins plus a `compute_75` PTX fallback, and embeds them in the extension. Wheels are tagged `cp312-abi3`.
 
 ### Build prerequisites
 
@@ -91,7 +90,7 @@ The standalone CLI builds with `cargo build --release -p umzi-cli`.
 
 | Variable | Effect |
 | --- | --- |
-| `UMZI_CUDA_ARCHES` | Space- or comma-separated cubin targets (for example `sm_86,sm_120`). Defaults to `sm_86 sm_89 sm_120`. |
+| `UMZI_CUDA_ARCHES` | Space- or comma-separated cubin targets (for example `sm_86,sm_120`). Defaults to `sm_75 sm_86 sm_89 sm_120`. |
 | `UMZI_CUDA_ROOT` | CUDA tree to build with, checked before `CUDA_PATH`, `CUDA_HOME`, and `CUDA_ROOT`. |
 | `UMZI_NVRTC_ROOT` | Use NVRTC from a separate `nvidia/cu13` tree. |
 | `UMZI_CRT_INCLUDE`, `UMZI_CCCL_INCLUDE` | Override CRT and CCCL include directories. |

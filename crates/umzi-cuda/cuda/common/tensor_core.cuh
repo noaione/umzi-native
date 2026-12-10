@@ -2,13 +2,15 @@
 
 #include <cuda_fp16.h>
 
-// Shared Ampere+ (sm_86+) PTX helpers for cp.async, ldmatrix, shared-memory
-// XOR swizzling, m16n8k16 tensor-core MMA accumulators, and deterministic noise.
+// Shared Tensor-Core / async-copy PTX helpers for sm_80+ (cp.async,
+// m16n8k16) with Turing sm_75 fallbacks (synchronous uint4 copies, m16n8k8),
+// plus ldmatrix, shared-memory XOR swizzling, and deterministic noise.
 
 __device__ __forceinline__ unsigned shared_address(const void* pointer) {
     return static_cast<unsigned>(__cvta_generic_to_shared(pointer));
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 // 16-byte async copy; src_bytes 0 fills the destination with zeros.
 __device__ __forceinline__ void copy_async(half* target, const half* source, bool valid) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(shared_address(target)), "l"(source),
@@ -18,6 +20,35 @@ __device__ __forceinline__ void copy_async(half* target, const half* source, boo
 __device__ __forceinline__ void copy_async_always(half* target, const half* source) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(target)), "l"(source));
 }
+
+__device__ __forceinline__ void cp_async_commit() {
+    asm volatile("cp.async.commit_group;\n");
+}
+
+template<int N>
+__device__ __forceinline__ void cp_async_wait() {
+    if constexpr (N == 0) {
+        asm volatile("cp.async.wait_group 0;\n");
+    } else if constexpr (N == 1) {
+        asm volatile("cp.async.wait_group 1;\n");
+    } else {
+        asm volatile("cp.async.wait_group %0;\n" :: "n"(N));
+    }
+}
+#else
+__device__ __forceinline__ void copy_async(half* target, const half* source, bool valid) {
+    *reinterpret_cast<uint4*>(target) = valid ? *reinterpret_cast<const uint4*>(source) : make_uint4(0u, 0u, 0u, 0u);
+}
+
+__device__ __forceinline__ void copy_async_always(half* target, const half* source) {
+    *reinterpret_cast<uint4*>(target) = *reinterpret_cast<const uint4*>(source);
+}
+
+__device__ __forceinline__ void cp_async_commit() {}
+
+template<int N>
+__device__ __forceinline__ void cp_async_wait() {}
+#endif
 
 __device__ __forceinline__ int swizzle64(int row, int chunk) { return (row * 8 + (chunk ^ (row & 7))) * 8; }
 __device__ __forceinline__ int swizzle32(int row, int chunk) { return (row * 4 + (chunk ^ ((row >> 1) & 3))) * 8; }
@@ -40,10 +71,21 @@ template<bool HalfAccumulate> struct Accumulator;
 template<> struct Accumulator<false> {
     float c[4] = {0.f, 0.f, 0.f, 0.f};
     __device__ __forceinline__ void mma(const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
         asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, "
             "{%8, %9}, {%0, %1, %2, %3};\n"
             : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
             : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#else
+        asm("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5}, {%6}, "
+            "{%0, %1, %2, %3};\n"
+            : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+            : "r"(a[0]), "r"(a[1]), "r"(b0));
+        asm("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5}, {%6}, "
+            "{%0, %1, %2, %3};\n"
+            : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+            : "r"(a[2]), "r"(a[3]), "r"(b1));
+#endif
     }
     __device__ __forceinline__ float2 pair(int half_row) const {
         return make_float2(c[2 * half_row], c[2 * half_row + 1]);
@@ -57,10 +99,21 @@ template<> struct Accumulator<false> {
 template<> struct Accumulator<true> {
     unsigned c[2] = {0u, 0u};
     __device__ __forceinline__ void mma(const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
         asm("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0, %1}, {%2, %3, %4, %5}, {%6, %7}, "
             "{%0, %1};\n"
             : "+r"(c[0]), "+r"(c[1])
             : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#else
+        asm("mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16 {%0, %1}, {%2, %3}, {%4}, "
+            "{%0, %1};\n"
+            : "+r"(c[0]), "+r"(c[1])
+            : "r"(a[0]), "r"(a[1]), "r"(b0));
+        asm("mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16 {%0, %1}, {%2, %3}, {%4}, "
+            "{%0, %1};\n"
+            : "+r"(c[0]), "+r"(c[1])
+            : "r"(a[2]), "r"(a[3]), "r"(b1));
+#endif
     }
     __device__ __forceinline__ float2 pair(int half_row) const {
         const unsigned value = c[half_row];

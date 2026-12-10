@@ -830,8 +830,8 @@ __device__ void concat_conv1x1_32_impl(half* y, const half* x0, const half* x1, 
         const int chunk32 = i / 128, rem = i % 128, row = rem / 4, c8 = rem % 4;
         copy_async_always(&sW[chunk32][swizzle32(row, c8)], weight + (row * 128 + chunk32 * 32 + c8 * 8));
     }
-    asm volatile("cp.async.commit_group;");
-    asm volatile("cp.async.wait_group 0;");
+    cp_async_commit();
+    cp_async_wait<0>();
     __syncthreads();
 
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -899,8 +899,8 @@ __device__ void strided_conv1x1_48_32_impl(half* y, const half* x, const half* w
         const int k16 = i / 64, rem = i % 64, row = rem / 2, c8 = rem % 2;
         copy_async_always(&sW[k16][swizzle16(row, c8)], weight + (row * 48 + k16 * 16 + c8 * 8));
     }
-    asm volatile("cp.async.commit_group;");
-    asm volatile("cp.async.wait_group 0;");
+    cp_async_commit();
+    cp_async_wait<0>();
     __syncthreads();
 
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -994,8 +994,8 @@ __device__ void conv3x3_32_fused_impl(half* y, const half* x, const half* skip, 
         const int t = i / 128, rem = i % 128, k = rem / 4, c8 = rem % 4;
         copy_async_always(&smem.sW[t][swizzle32(k, c8)], weight + (k * 9 + t) * 32 + c8 * 8);
     }
-    asm volatile("cp.async.commit_group;\n");
-    asm volatile("cp.async.wait_group 0;\n");
+    cp_async_commit();
+    cp_async_wait<0>();
     __syncthreads();
 
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;

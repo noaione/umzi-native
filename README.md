@@ -18,7 +18,7 @@ See [Exporting checkpoints](docs/export.md) for the exact checkpoint topologies 
 ## Requirements
 
 - **Python:** 3.12 or newer
-- **GPU:** NVIDIA GPU with compute capability 8.6 or newer (Ampere / RTX 30 series and later)
+- **GPU:** NVIDIA GPU with compute capability 7.5 or newer (Turing / RTX 20 series and later)
 - **GPU runtime:** CUDA 13-compatible NVIDIA driver, cuBLASLt 13, and cuDNN 9 (plus cuFFT 12 for GFISRv2 and FiGSR)
 
 The simplest way to load the CUDA runtime libraries is to `import torch` from a CUDA-enabled PyTorch install before opening a session. You can also point `SessionOptions(dll_dirs=...)` at standalone NVIDIA library directories without PyTorch — see [CUDA library loading](docs/setup.md#cuda-library-loading).

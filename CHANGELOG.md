@@ -4,11 +4,12 @@
 
 ### Changed
 
-- Replaced the C++ runtime with Rust.
+- RIIR, replace the host code, exporter, and some other code with Rust code.
+  - The python bridge is now implemented in Rust using PyO3.
 
 ### Removed
 
-- `SessionOptions(dll_path=...)`.
+- `SessionOptions(dll_path=...)` - use `SessionOptions(dll_dirs=...)` instead.
 
 ## [0.0.9] - 2026-11-28
 

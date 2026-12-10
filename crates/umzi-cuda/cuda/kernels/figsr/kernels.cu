@@ -90,7 +90,7 @@ __device__ void expand_gate(half* expanded, half* values, float* fft, const half
             copy_async_always(filters[tap % 2] + swizzle32(channel, chunk),
                               weight + (channel * expand_taps + tap) * expand_input + chunk * 8);
         }
-        asm volatile("cp.async.commit_group;");
+        cp_async_commit();
     };
     load_filter(0);
 
@@ -99,7 +99,7 @@ __device__ void expand_gate(half* expanded, half* values, float* fft, const half
     // Each warp takes one output row and owns both halves of its gate/value pairs.
     const int row = warp % expand_tile_h, half_channels = warp / expand_tile_h * (hidden / 2);
     for (int tap = 0; tap < expand_taps; ++tap) {
-        asm volatile("cp.async.wait_group 0;");
+        cp_async_wait<0>();
         __syncthreads();
         if (tap + 1 < expand_taps) load_filter(tap + 1);
         const int pixel = (row + tap / 3) * expand_halo_w + tap % 3 + lane % 16;

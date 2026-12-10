@@ -736,8 +736,8 @@ __device__ void spectral_dw_res_nhwc_impl(T* out, const T* in, const float* weig
             const half* src = valid ? in_h + ((size_t(image) * h + py) * w + px) * 64 + chunk * 8 : in_h;
             copy_async(tile_in + idx * 8, src, valid);
         }
-        asm volatile("cp.async.commit_group;\n");
-        asm volatile("cp.async.wait_group 0;\n");
+        cp_async_commit();
+        cp_async_wait<0>();
         __syncthreads();
 
         const int pix_slot = tid >> 2, q = tid & 3;
@@ -1170,7 +1170,7 @@ __device__ void expand_gate_impl(half* gated, float* fft_buf, half* fourier_gate
     const int base_step = p64 * 9;
     load_a(0, a_bufs);
     load_b3(base_step, b_bufs);
-    asm volatile("cp.async.commit_group;\n");
+    cp_async_commit();
 
     const int q = lane & 3;
     int step = 0;
@@ -1179,12 +1179,12 @@ __device__ void expand_gate_impl(half* gated, float* fft_buf, half* fourier_gate
     for (int ks = 0; ks < 3; ++ks) {
         const half* a_slice = a_bufs + (ks & 1) * a_slice_halves;
         for (int dy = 0; dy < 3; ++dy) {
-            asm volatile("cp.async.wait_group 0;\n");
+            cp_async_wait<0>();
             __syncthreads();
             const int cb = step & 1;
             if (step + 1 < 9) load_b3(base_step + step + 1, b_bufs + (cb ^ 1) * b_3tap_halves);
             if (dy == 0 && ks + 1 < 3) load_a(ks + 1, a_bufs + ((ks + 1) & 1) * a_slice_halves);
-            if (step + 1 < 9) asm volatile("cp.async.commit_group;\n");
+            if (step + 1 < 9) cp_async_commit();
             const half* b3 = b_bufs + cb * b_3tap_halves;
             ++step;
 
@@ -1528,19 +1528,19 @@ __device__ void project_res_norm_impl(StateT* state, half* norm, const half* in,
     Accumulator<HalfAccumulate> acc[warp_rows][6];
     load_a(0, a_bufs);
     load_b3(0, b_bufs);
-    asm volatile("cp.async.commit_group;\n");
+    cp_async_commit();
 
     int step_g = 0;
     constexpr int all_steps = slices * 3;
     for (int ks = 0; ks < slices; ++ks) {
         const half* a_tile = a_bufs + (ks & 1) * a_halves;
         for (int dy = 0; dy < 3; ++dy) {
-            asm volatile("cp.async.wait_group 0;\n");
+            cp_async_wait<0>();
             __syncthreads();
             const int cb = step_g & 1;
             if (step_g + 1 < all_steps) load_b3(step_g + 1, b_bufs + (cb ^ 1) * b_3tap_halves);
             if (dy == 0 && ks + 1 < slices) load_a(ks + 1, a_bufs + ((ks + 1) & 1) * a_halves);
-            if (step_g + 1 < all_steps) asm volatile("cp.async.commit_group;\n");
+            if (step_g + 1 < all_steps) cp_async_commit();
             const half* b3 = b_bufs + cb * b_3tap_halves;
             ++step_g;
 
@@ -1690,8 +1690,8 @@ __device__ void spectral_proj_gelu_unpack_f16_impl(float2* spectrum, const half*
         const half* src = valid ? in + (size_t(image) * bins + bin) * 64 + ch_chunk * 8 : in;
         copy_async(smem.gemm.a + ks * (64 * 16) + swizzle16(p, chunk), src, valid);
     }
-    asm volatile("cp.async.commit_group;\n");
-    asm volatile("cp.async.wait_group 0;\n");
+    cp_async_commit();
+    cp_async_wait<0>();
     __syncthreads();
 
     Accumulator<false> acc[8];
