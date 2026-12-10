@@ -90,7 +90,8 @@ The standalone CLI builds with `cargo build --release -p umzi-cli`.
 
 | Variable | Effect |
 | --- | --- |
-| `UMZI_CUDA_ARCHES` | Space- or comma-separated cubin targets (for example `sm_86,sm_120`). Defaults to `sm_75 sm_86 sm_89 sm_120`. |
+| `UMZI_CUDA_ARCHES` | Space- or comma-separated cubin targets (for example `sm_86,sm_120`, or `none` to skip cubins). Defaults to `sm_75 sm_86 sm_89 sm_120`. |
+| `UMZI_CUDA_PTXES` | Space- or comma-separated PTX fallback targets (for example `compute_75` or `compute_75,compute_80`). Defaults to `compute_75 compute_80`. |
 | `UMZI_CUDA_ROOT` | CUDA tree to build with, checked before `CUDA_PATH`, `CUDA_HOME`, and `CUDA_ROOT`. |
 | `UMZI_NVRTC_ROOT` | Use NVRTC from a separate `nvidia/cu13` tree. |
 | `UMZI_CRT_INCLUDE`, `UMZI_CCCL_INCLUDE` | Override CRT and CCCL include directories. |

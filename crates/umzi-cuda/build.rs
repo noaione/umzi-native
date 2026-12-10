@@ -19,7 +19,7 @@ const KERNEL_FAMILIES: [(&str, bool); 7] = [
 ];
 
 const DEFAULT_CUBIN_TARGETS: [&str; 4] = ["sm_75", "sm_86", "sm_89", "sm_120"];
-const PTX_TARGETS: [(&str, i32); 2] = [("compute_75", 75), ("compute_80", 80)];
+const DEFAULT_PTX_TARGETS: [&str; 2] = ["compute_75", "compute_80"];
 
 #[cfg(windows)]
 const NVRTC_REL: &str = "bin\\x86_64\\nvrtc64_130_0.dll";
@@ -343,9 +343,32 @@ fn find_nvrtc(cuda_root: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
     ))
 }
 
-fn emit_stub_table(out_file: &Path) {
+fn parse_ptx_targets() -> Vec<(String, i32)> {
+    let raw: Vec<String> = match env::var("UMZI_CUDA_PTXES") {
+        Ok(val) if !val.trim().is_empty() => val
+            .replace(',', " ")
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect(),
+        _ => DEFAULT_PTX_TARGETS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    };
+    raw.into_iter()
+        .map(|target| {
+            let cap = target
+                .strip_prefix("compute_")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or_else(|| panic!("Unsupported PTX arch target: {target}"));
+            (target, cap)
+        })
+        .collect()
+}
+
+fn emit_stub_table(out_file: &Path, ptx_targets: &[(String, i32)]) {
     let mut code = String::new();
-    let ptx_stubs: String = PTX_TARGETS
+    let ptx_stubs: String = ptx_targets
         .iter()
         .map(|(_, cap)| format!("KernelImage {{ capability: {cap}, data: &[] }}"))
         .collect::<Vec<_>>()
@@ -371,6 +394,7 @@ fn main() {
         "UMZI_CRT_INCLUDE",
         "UMZI_CCCL_INCLUDE",
         "UMZI_CUDA_ARCHES",
+        "UMZI_CUDA_PTXES",
         "UMZI_SKIP_NVRTC",
         "CUDA_PATH",
         "CUDA_HOME",
@@ -411,8 +435,10 @@ fn main() {
         native_dir.join("common/resize_rgb.cuh").display()
     );
 
+    let ptx_targets = parse_ptx_targets();
+
     if env::var("UMZI_SKIP_NVRTC").as_deref() == Ok("1") {
-        emit_stub_table(&embedded_rs);
+        emit_stub_table(&embedded_rs, &ptx_targets);
         return;
     }
 
@@ -449,6 +475,7 @@ fn main() {
     }
 
     let arches: Vec<String> = match env::var("UMZI_CUDA_ARCHES") {
+        Ok(val) if val.trim().eq_ignore_ascii_case("none") => Vec::new(),
         Ok(val) if !val.trim().is_empty() => val
             .replace(',', " ")
             .split_whitespace()
@@ -492,7 +519,7 @@ fn main() {
         generated.push_str("];\n");
 
         generated.push_str(&format!("pub static {upper}_PTX: &[KernelImage] = &[\n"));
-        for (ptx_target, ptx_cap) in PTX_TARGETS {
+        for (ptx_target, ptx_cap) in &ptx_targets {
             let ptx_bytes = nvrtc
                 .compile(&source_dir, &includes, ptx_target, fast_math)
                 .unwrap_or_else(|e| panic!("{e}"));
