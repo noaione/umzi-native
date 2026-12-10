@@ -7,16 +7,15 @@ use sha2::{Digest, Sha256};
 use umzi_common::inspect::{PackageModelInfo, inspect_model};
 
 pub mod checkpoint;
-mod figsr;
-mod gaterv2;
-mod gaterv3;
-mod generated;
-mod gfisrv2;
-mod moesr;
-mod mosr;
-pub mod nn;
+// shortcut: shared helpers the other families will use; drop once they are ported.
+#[allow(dead_code)]
+mod pack;
 pub mod package;
-mod smosr;
+mod packers;
+#[allow(dead_code)]
+mod resselt;
+#[allow(dead_code)]
+mod torch;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
@@ -39,19 +38,21 @@ pub(crate) struct Model {
     pub sections: Vec<(u32, Vec<u8>)>,
 }
 
+type Detect = fn(&checkpoint::State) -> bool;
 type Exporter = fn(&checkpoint::State) -> Result<Model>;
 
-/// Native families: the Resselt architecture name, the top-level checkpoint
-/// module that identifies the family, and its exporter.
-const FAMILIES: [(&str, &str, Exporter); 7] = [
-    ("gaterv3", "gater_encode", gaterv3::export),
-    ("gaterv2", "encode", gaterv2::export),
-    ("gfisrv2", "gfisr_body", gfisrv2::export),
-    ("figsr", "gfisr_body_half", figsr::export),
-    ("moesr", "blocks", moesr::export),
-    ("mosr", "gblocks", mosr::export),
-    ("smosr", "blocks_1", smosr::export),
-];
+/// The Resselt architectures with a native kernel, in Resselt's registry
+/// order: the name, its `detect` condition, and the exporter.
+const FAMILIES: [(&str, Detect, Exporter); 1] = [("mosr", resselt::mosr::detect, mosr)];
+
+/// Load the model as Resselt does (`load`, then a strict `load_state_dict`)
+/// and pack it as the Python packer does.
+fn mosr(state: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
+    let model = resselt::mosr::load(&sd)?;
+    sd.finish()?;
+    packers::mosr::export(&model)
+}
 
 pub(crate) fn unsupported(message: impl Into<String>) -> ExportError {
     ExportError::Unsupported(message.into())
@@ -81,12 +82,7 @@ pub fn export_model(
     }
     let digest = Sha256::digest(std::fs::read(checkpoint)?);
     let state = checkpoint::load(checkpoint)?;
-    let roots: std::collections::BTreeSet<&str> = state
-        .keys()
-        .map(|name| name.split('.').next().unwrap_or(name))
-        .collect();
-    let Some(&(family, _, export)) = FAMILIES.iter().find(|(_, root, _)| roots.contains(root))
-    else {
+    let Some(&(family, _, export)) = FAMILIES.iter().find(|(_, detect, _)| detect(&state)) else {
         return Err(ExportError::Unsupported(format!(
             "No native packer supports the checkpoint in {}. Available: {}",
             checkpoint.display(),

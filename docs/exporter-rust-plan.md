@@ -29,20 +29,17 @@ exporters fail. Run it after each family is ported (build the CLI with
 
 ## Status
 
+The Rust exporter mirrors the Python one: Resselt's detection and loading,
+then the Python packer, each ported by hand (see Design, item 4).
+
 | Family | State |
 |---|---|
-| GateRV3 | Ported. Both checkpoints are byte-identical. |
-| GateRV2 | Ported. Both checkpoints are byte-identical. Only 4-level models are snapshotted, so Rust rejects 1–3 level models and levels with no gated blocks, which Python accepts. |
-| SMoSR | Ported. Byte-identical. `smosr-doconv.json` comes from a synthetic non-rep checkpoint, so non-rep models are covered too. |
-| MoESR | Ported. Byte-identical. |
-| FiGSR | Ported. Byte-identical. |
-| GFISRv2 | Ported. Byte-identical. `InceptionDWConv2d` cannot be traced (it assigns into a slice) and is lowered by hand. |
-| MoSR | Ported. All three checkpoints are byte-identical. `mosr-ps.json` comes from a synthetic checkpoint with the pixel-shuffle upsampler. |
-| DAT2/FDAT | No native family matches; both exporters reject all six. |
+| MoSR | Ported. All three checkpoints are byte-identical. |
+| GateRV3, GateRV2, SMoSR, MoESR, FiGSR, GFISRv2 | Being ported in the same design. |
 
-Rust only exports a checkpoint whose top-level modules identify a native
-family (`FAMILIES` in `lib.rs`); everything else is rejected before export.
-Build `cargo build --release -p umzi-export --example export` and pass
+Only the families with a native kernel are ported. Any other checkpoint,
+including the DAT2/FDAT ones, matches no `detect` and is rejected. Build
+`cargo build --release -p umzi-export --example export` and pass
 `--rust target/release/examples/export.exe` to the parity script to skip the
 CUDA build.
 
@@ -90,36 +87,21 @@ a missed permute, or FP16 vs FP32 at the same size would still pass.
 3. **Bindings:** `umzi_native_rs` exposes `export_model` with the same signature,
    and `python -m umzi_native export` calls it. Exporting no longer needs torch or
    Resselt.
-4. **Model code generated from `torch.fx` (`scripts/export_codegen.py`, dev only):**
-   - `snapshot` loads a reference checkpoint through Resselt. It finds the
-     architecture's `nn.Module` subclasses with `inspect` and traces every
-     instance with `torch.fx`, keeping child modules as leaves. Each instance's
-     class, settings, parameters, children and graph go into
-     `crates/umzi-export/snapshots/<family>-<name>.json`.
-   - `generate` merges a family's snapshots into
-     `crates/umzi-export/src/generated/<family>.rs`:
-     - **Structs and enums:** one struct per class. A class becomes an enum
-       when its instances differ in children, parameters or traced dataflow
-       (for example GateRV3's encoder and decoder `Block`s).
-     - **Containers:** each `nn.Sequential` becomes `Seq<T>`, or a typed tuple
-       struct when its children differ. Each `nn.ModuleList` becomes `Vec<T>`.
-     - **Settings:** a setting that is constant for a field is kept. One that
-       varies, such as `groups`, is left out, and the lowering derives it from
-       tensor shapes.
-     - **Loaders:** they rebuild the model from a state dictionary and require
-       the checkpoint's tensors to match exactly.
-     - **Forwards:** every class the family doesn't lower by hand gets its
-       traced forward as generated Rust.
-   - Hand-written per family (`src/<family>.rs`): lowering for the classes the
-     CUDA kernels fuse (`LOWERED` in the script), for torch.nn leaves and for
-     the Python functions the graphs call. It works on the typed structs, with
-     no string paths. It also holds the topology checks for what the kernel
-     supports.
-   - Generated files aren't edited. Regenerating from unchanged snapshots
-     gives identical output, so a Resselt change shows up as a snapshot and
-     code diff.
-   - Top-level loops over `ModuleList`s are unrolled in the trace. Each traced
-     depth is its own variant, so a depth not traced is rejected.
+4. **Ported by hand, file for file (`crates/umzi-export/src/`):**
+   - `torch.rs`: a strict `load_state_dict` (every declared parameter present
+     with its shape, nothing left over) and `nn.Conv2d` with its settings.
+   - `resselt/<family>.rs`: the family's `archs/<family>/__init__.py`
+     (`detect` keys, and `load` reading the constructor arguments from tensor
+     shapes) and its `arch.py` constructors as plain structs, so every
+     configuration Resselt accepts is accepted.
+   - `packers/<family>.rs`: `exporter/_<family>.py` line by line over those
+     structs, with the same checks, order and dtypes.
+   - `pack.rs`: the 256-byte aligned weights section.
+   - `lib.rs` lists the families in Resselt's registry order and uses the
+     first whose `detect` matches.
+   - An earlier design generated the model code from `torch.fx` traces; it
+     only accepted the depths and variants that had been traced, so it was
+     replaced.
 5. **Optional, later:** candle forward passes as an FP32 CPU reference for testing
    the CUDA kernels without PyTorch.
 
@@ -142,9 +124,8 @@ it is removed together with the `exporter` extra's torch and Resselt dependencie
 
 - **FP16 rounding:** torch's `.half()` and the `half` crate should both round to
   nearest-even. The byte-identical check is the proof.
-- **Pickle coverage:** the MoSR `.pth` files wrap their weights in
-  `{'params': OrderedDict}`. candle's pickle reader only accepts a plain `dict`
-  under a key, so it finds no tensors. This needs fixing before the MoSR port.
+- **Pickle coverage:** the MoSR `.pth` files store some weights channels-last,
+  which candle's reader refuses; `checkpoint.rs` reads any dense stride order.
 - **Detection parity:** the Rust code must accept and reject exactly the
   configurations Resselt plus the Python packers do. The rejected checkpoints
   and the configurable families cover this.
