@@ -16,13 +16,7 @@ Wheels are built for Windows x64 and Linux `manylinux_2_34_x86_64` (glibc 2.34+,
 python -m pip install --extra-index-url https://pypi.serik.at/simple/ umzi-native
 ```
 
-To export `.safetensors` / `.pth` / `.pt` / `.ckpt` checkpoints into `.ummodel` files, install the `exporter` extra. This adds Resselt and PyTorch for CPU-side conversion; the base package only depends on NumPy.
-
-```powershell
-python -m pip install --extra-index-url https://pypi.serik.at/simple/ "umzi-native[exporter]"
-```
-
-You can also download development wheels or standalone native SDK archives directly from [GitHub Actions](../.github/workflows/build.yml) and install them with `python -m pip install PATH_TO_WHEEL`.
+The base Python package only depends on NumPy. To export `.safetensors` / `.pth` / `.pt` / `.ckpt` checkpoints or run quick CLI tests, download the standalone `umzi-cli` binary from [GitHub Releases](https://github.com/noaione/umzi-native/releases) or [GitHub Actions](../.github/workflows/build.yml). You can also download development wheels directly from GitHub Actions and install them with `python -m pip install PATH_TO_WHEEL`.
 
 ## CUDA library loading
 
@@ -67,7 +61,7 @@ If required libraries are missing, opening a session raises `OSError` naming the
 
 ## Building from source
 
-The package is a [maturin](https://www.maturin.rs/) mixed project: `crates/umzi-py` builds the `umzi_native._native` extension, and `src/umzi_native/` holds the Python package around it, including the exporter and `python -m umzi_native`. The `umzi-cuda` build script compiles the CUDA kernels in `crates/umzi-cuda/cuda/` with NVRTC into `sm_86`, `sm_89`, and `sm_120` cubins plus a `compute_86` PTX fallback, and embeds them in the extension. Wheels are tagged `cp312-abi3`.
+The package is a [maturin](https://www.maturin.rs/) mixed project: `crates/umzi-py` builds the `umzi_native._native` extension, and `src/umzi_native/` holds the Python package around it (`python -m umzi_native read`). The `umzi-cuda` build script compiles the CUDA kernels in `crates/umzi-cuda/cuda/` with NVRTC into `sm_86`, `sm_89`, and `sm_120` cubins plus a `compute_86` PTX fallback, and embeds them in the extension. Wheels are tagged `cp312-abi3`.
 
 ### Build prerequisites
 
@@ -83,9 +77,6 @@ $env:UMZI_CUDA_ROOT = "$PWD/output/cuda/nvidia/cu13"
 ```powershell
 # Build and install from checkout
 python -m pip install .
-
-# Include the checkpoint exporter
-python -m pip install ".[exporter]"
 
 # Build a wheel without installing
 python -m maturin build --release -o dist

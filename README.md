@@ -33,11 +33,7 @@ Install a release from the private package index (Windows x64 and Linux `manylin
 python -m pip install --extra-index-url https://pypi.serik.at/simple/ umzi-native
 ```
 
-To export `.safetensors` / `.pth` checkpoints into `.ummodel` files, include the `exporter` extra (adds Resselt and PyTorch for CPU-side conversion; not needed if you only run existing `.ummodel` files):
-
-```powershell
-python -m pip install --extra-index-url https://pypi.serik.at/simple/ "umzi-native[exporter]"
-```
+To export `.safetensors` / `.pth` checkpoints into `.ummodel` files or run quick CLI tests, download the standalone `umzi-cli` binary from [GitHub Releases](https://github.com/noaione/umzi-native/releases) or build it from source (`cargo build --release -p umzi-cli`).
 
 ### Building from source
 
@@ -45,8 +41,8 @@ Install a CI wheel from [GitHub Actions](.github/workflows/build.yml) with `pyth
 
 ```powershell
 python -m pip install .
-# Or with the checkpoint exporter included:
-python -m pip install ".[exporter]"
+# Standalone CLI (read, export, run):
+cargo build --release -p umzi-cli
 ```
 
 See [Installation and CUDA setup](docs/setup.md) for standalone library loading, development builds, and build options.
@@ -58,10 +54,11 @@ See [Installation and CUDA setup](docs/setup.md) for standalone library loading,
 Skip the export step if you already have a `.ummodel` file.
 
 ```powershell
-# Convert a supported checkpoint to .ummodel (runs on CPU)
-python -m umzi_native export checkpoint.safetensors -o model.ummodel
+# Convert a supported checkpoint to .ummodel with umzi-cli (runs on CPU)
+umzi-cli export checkpoint.safetensors -o model.ummodel
 
 # Inspect model metadata and validate the package without initializing CUDA
+umzi-cli read model.ummodel
 python -m umzi_native read model.ummodel
 ```
 

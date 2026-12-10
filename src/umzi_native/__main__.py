@@ -1,4 +1,4 @@
-"""Read and export Umzi model packages from the command line."""
+"""Inspect Umzi model packages from the command line."""
 
 from __future__ import annotations
 
@@ -109,21 +109,9 @@ def _read(args: argparse.Namespace) -> int:
     return status
 
 
-def _export(args: argparse.Namespace) -> int:
-    from .exporter import export_model
-
-    try:
-        info = export_model(args.checkpoint, args.output, kernel=args.kernel)
-    except (OSError, ValueError, ImportError, RuntimeError) as error:
-        print(f"{args.checkpoint}: {error}", file=sys.stderr)
-        return 1
-    print(_summary(info))
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     """Run the requested model command and return its exit status."""
-    parser = argparse.ArgumentParser(prog="python -m umzi_native", description="Read and export .ummodel packages.")
+    parser = argparse.ArgumentParser(prog="python -m umzi_native", description="Inspect .ummodel packages.")
     commands = parser.add_subparsers(dest="command", required=True)
 
     read = commands.add_parser("read", help="inspect one or more .ummodel packages")
@@ -131,16 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     read.add_argument("--json", action="store_true", help="print a JSON array instead of a summary")
     read.set_defaults(handler=_read)
 
-    export = commands.add_parser(
-        "export", help="pack a SafeTensors or PyTorch checkpoint (requires the exporter extra)"
-    )
-    export.add_argument("checkpoint", type=Path, help=".safetensors, .pth, .pt, or .ckpt state dictionary")
-    export.add_argument("-o", "--output", type=Path, required=True, help="destination .ummodel file")
-    export.add_argument("--kernel", help="assert the detected native kernel family, such as gaterv3, gaterv2, or moesr")
-    export.set_defaults(handler=_export)
-
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments and arguments[0] not in ("read", "export", "-h", "--help"):
+    if arguments and arguments[0] not in ("read", "-h", "--help"):
         arguments.insert(0, "read")  # Preserve the original positional package reader.
     args = parser.parse_args(arguments)
     return args.handler(args)

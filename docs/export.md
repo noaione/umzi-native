@@ -1,35 +1,23 @@
 # Export and inspect `.ummodel` packages
 
-Every supported model family uses the same exporter CLI, Python function, and `.ummodel` container format. Once exported, open the file with `InferenceSession` as shown in the [quickstart](quickstart.md).
+Checkpoints are exported through the standalone `umzi-cli` binary (`read`, `export`, and `run`). Both `umzi-cli read` and `python -m umzi_native read` inspect `.ummodel` metadata without initializing CUDA, and inference runs through `InferenceSession` as shown in the [quickstart](quickstart.md).
 
-## Install the exporter
+## Get `umzi-cli`
 
-The `exporter` extra installs Resselt and PyTorch for CPU-side conversion from `.safetensors`, `.pth`, `.pt`, and `.ckpt` state dictionaries. You do not need this extra if you only run inference on existing `.ummodel` files.
+Download `umzi-cli-windows-x64.exe` or `umzi-cli-linux-x64` from [GitHub Releases](https://github.com/noaione/umzi-native/releases) (or [GitHub Actions](.github/workflows/build.yml)), or build it from source:
 
 ```powershell
-# From a local checkout
-python -m pip install ".[exporter]"
-
-# From a published wheel
-python -m pip install "umzi-native[exporter]"
+cargo build --release -p umzi-cli
 ```
 
 ## Export a checkpoint
 
 ```powershell
-python -m umzi_native export --help
-python -m umzi_native export CHECKPOINT -o MODEL.ummodel [--kernel FAMILY]
+umzi-cli export --help
+umzi-cli export CHECKPOINT -o MODEL.ummodel [--kernel FAMILY]
 ```
 
-The exporter detects the architecture automatically; passing `--kernel` makes export fail if the detected family does not match. The output path must end in `.ummodel`. Packages are validated before replacing the destination file, embed the source checkpoint's SHA-256 digest, and produce byte-identical output on repeated runs.
-
-From Python, `export_model()` runs the same flow and returns a `ModelInfo`:
-
-```python
-from umzi_native.exporter import export_model
-
-info = export_model("models/4x_dwtp_ds_moesr_v2.pth", "output/moesr.ummodel", kernel="moesr")
-```
+The exporter detects the architecture automatically on CPU (no PyTorch or CUDA runtime required); passing `--kernel` makes export fail if the detected family does not match. The output path must end in `.ummodel`. Packages are validated before replacing the destination file, embed the source checkpoint's SHA-256 digest, and produce byte-identical output on repeated runs.
 
 ## Supported checkpoints and topologies
 
@@ -49,13 +37,13 @@ info = export_model("models/4x_dwtp_ds_moesr_v2.pth", "output/moesr.ummodel", ke
 Examples:
 
 ```powershell
-python -m umzi_native export models/1x_umzi_digital_decompress_gaterv3_1.pth -o output/native/gaterv3.ummodel
-python -m umzi_native export models/1x_umzi_dehalftone_gater2_v1_smooth.safetensors -o output/native/gaterv2.ummodel --kernel gaterv2
-python -m umzi_native export models/4x_dwtp_ds_moesr_v2.pth -o output/native/moesr.ummodel --kernel moesr
-python -m umzi_native export models/4x_umzi_digital_art_mosr_v2.pth -o output/native/mosr.ummodel --kernel mosr
-python -m umzi_native export models/4x_wtp_MangaScale_GfisrV2.pth -o output/native/gfisrv2.ummodel --kernel gfisrv2
-python -m umzi_native export models/2x_enhancr_da_smosr_v1.safetensors -o output/native/smosr.ummodel --kernel smosr
-python -m umzi_native export models/2x_enhancr_da_figsr.safetensors -o output/native/figsr.ummodel --kernel figsr
+umzi-cli export models/1x_umzi_digital_decompress_gaterv3_1.pth -o output/native/gaterv3.ummodel
+umzi-cli export models/1x_umzi_dehalftone_gater2_v1_smooth.safetensors -o output/native/gaterv2.ummodel --kernel gaterv2
+umzi-cli export models/4x_dwtp_ds_moesr_v2.pth -o output/native/moesr.ummodel --kernel moesr
+umzi-cli export models/4x_umzi_digital_art_mosr_v2.pth -o output/native/mosr.ummodel --kernel mosr
+umzi-cli export models/4x_wtp_MangaScale_GfisrV2.pth -o output/native/gfisrv2.ummodel --kernel gfisrv2
+umzi-cli export models/2x_enhancr_da_smosr_v1.safetensors -o output/native/smosr.ummodel --kernel smosr
+umzi-cli export models/2x_enhancr_da_figsr.safetensors -o output/native/figsr.ummodel --kernel figsr
 ```
 
 > [!NOTE]
@@ -63,11 +51,20 @@ python -m umzi_native export models/2x_enhancr_da_figsr.safetensors -o output/na
 
 ## Inspect a package
 
-You can validate a `.ummodel` file and inspect its metadata without initializing CUDA or loading the native library:
+You can validate a `.ummodel` file and inspect its metadata without initializing CUDA or loading the CUDA runtime:
 
 ```powershell
+umzi-cli read output/native/moesr.ummodel
 python -m umzi_native read output/native/moesr.ummodel
 python -m umzi_native read --json output/native/moesr.ummodel
+```
+
+## Run a quick CLI inference test
+
+`umzi-cli run` executes synchronous inference against raw NCHW binary input (`float32` for `mixed`/`fp32`, `float16` for `fp16`) for quick runtime verification:
+
+```powershell
+umzi-cli run --model output/native/moesr.ummodel --batch 1 --height 128 --width 128 --input input.bin --output output.bin --precision mixed
 ```
 
 In Python, call `umzi_native.peek_model()`:

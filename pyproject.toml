@@ -49,7 +49,6 @@ Issues = "https://github.com/noaione/umzi-native/issues"
 Changelog = "https://github.com/noaione/umzi-native/blob/master/CHANGELOG.md"
 
 [project.optional-dependencies]
-exporter = ["resselt>=1.4.1"]
 dev = [
     "nvidia-cuda-runtime>=13.4,<13.5",
     "nvidia-cuda-nvrtc>=13.0.88,<13.1",

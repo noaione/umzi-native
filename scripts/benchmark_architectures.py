@@ -25,6 +25,7 @@ import numpy as np
 import torch
 from benchmark import IMAGE_EXTS, ROOT, image_tensor, tensor_image
 from PIL import Image
+from reference.checkpoint import load_checkpoint
 from reference.gaterv2 import use_fp32_attention
 from reference.nvml import Nvml, NvmlSampler
 from rtx_session import create_rtx_session
@@ -32,7 +33,6 @@ from torch import Tensor
 from torch.nn import functional
 
 from umzi_native import InferenceSession, SessionOptions, __version__, peek_model
-from umzi_native.exporter._loader import load_checkpoint
 
 METRIC = Path(r"C:\Tools\imaging\ssimulacra2.exe")
 NATIVE_BACKENDS = ("native-mixed", "native-fp16", "native-fp32")

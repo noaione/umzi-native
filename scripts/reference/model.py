@@ -13,7 +13,7 @@ from resselt.archs.gaterv3.arch import Attention, GateRV3, SampleMods
 from torch import Tensor, nn
 from torch.nn.functional import scaled_dot_product_attention
 
-from umzi_native.exporter._loader import load_checkpoint
+from reference.checkpoint import load_checkpoint
 
 
 def _child_count(state_dict: Mapping[str, Tensor], prefix: str) -> int:

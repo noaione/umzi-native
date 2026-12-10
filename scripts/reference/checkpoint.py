@@ -1,4 +1,4 @@
-"""Read CPU state dictionaries and construct models through Resselt."""
+"""Read CPU state dictionaries and construct Torch reference models through Resselt."""
 
 from __future__ import annotations
 
@@ -52,10 +52,12 @@ def _read_checkpoint(path: Path) -> dict[str, Tensor]:
 
 
 def attention_flags(state: Mapping[str, Tensor]) -> dict[str, Tensor]:
+    """Extract GateRV3 attention-flag buffers absent from Resselt's registered buffers."""
     return {key: value for key, value in state.items() if _ATTENTION_FLAG.fullmatch(key)}
 
 
 def load_checkpoint(path: Path) -> tuple[nn.Module, dict[str, Tensor]]:
+    """Load a checkpoint state dict into a Resselt Torch model."""
     if path.suffix.lower() not in _FORMATS:
         raise ValueError(f"Unsupported checkpoint extension {path.suffix!r}. Expected {', '.join(_FORMATS)}")
     try:
@@ -63,9 +65,7 @@ def load_checkpoint(path: Path) -> tuple[nn.Module, dict[str, Tensor]]:
     except ModuleNotFoundError as error:
         if error.name != "resselt":
             raise
-        raise ImportError(
-            'Model export requires Resselt. Install it with pip install "umzi-native[exporter]".'
-        ) from error
+        raise ImportError("Benchmark reference loading requires resselt (`pip install resselt`).") from error
     from resselt.registry import ArchitectureNotFound
 
     state = _read_checkpoint(path)
