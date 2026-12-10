@@ -38,7 +38,8 @@ pub(crate) struct Model {
 }
 
 type Detect = fn(&checkpoint::State) -> bool;
-type Exporter = fn(&checkpoint::State) -> Result<Model>;
+/// The exporter gets the weights Resselt loads and the attention flags taken out.
+type Exporter = fn(&checkpoint::State, &checkpoint::State) -> Result<Model>;
 
 /// The Resselt architectures with a native kernel, in Resselt's registry
 /// order: the name, its `detect` condition, and the exporter.
@@ -55,57 +56,49 @@ const FAMILIES: [(&str, Detect, Exporter); 7] = [
 // Each exporter loads the model as Resselt does (`load`, then a strict
 // `load_state_dict`) and packs it as the Python packer does.
 
-fn figsr(state: &checkpoint::State) -> Result<Model> {
+fn figsr(state: &checkpoint::State, _flags: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
     let model = archs::figsr::load(&sd)?;
     sd.finish()?;
     packers::figsr::export(&model)
 }
 
-fn gaterv2(state: &checkpoint::State) -> Result<Model> {
+fn gaterv2(state: &checkpoint::State, _flags: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
     let model = archs::gaterv2::load(&sd)?;
     sd.finish()?;
     packers::gaterv2::export(&model)
 }
 
-/// Resselt does not register the old GateRV3 attention flags: it gets the
-/// tensors it can load, and the packer gets the flags to validate.
-fn gaterv3(state: &checkpoint::State) -> Result<Model> {
-    let flags = packers::gaterv3::attention_flags(state);
-    let weights: checkpoint::State = state
-        .iter()
-        .filter(|(name, _)| !flags.contains_key(*name))
-        .map(|(name, tensor)| (name.clone(), tensor.clone()))
-        .collect();
-    let sd = torch::StateDict::new(&weights);
+fn gaterv3(state: &checkpoint::State, flags: &checkpoint::State) -> Result<Model> {
+    let sd = torch::StateDict::new(state);
     let mut model = archs::gaterv3::load(&sd)?;
     sd.finish()?;
-    packers::gaterv3::export(&mut model, &flags)
+    packers::gaterv3::export(&mut model, flags)
 }
 
-fn gfisrv2(state: &checkpoint::State) -> Result<Model> {
+fn gfisrv2(state: &checkpoint::State, _flags: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
     let model = archs::gfisrv2::load(&sd)?;
     sd.finish()?;
     packers::gfisrv2::export(&model)
 }
 
-fn moesr(state: &checkpoint::State) -> Result<Model> {
+fn moesr(state: &checkpoint::State, _flags: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
     let model = archs::moesr::load(&sd)?;
     sd.finish()?;
     packers::moesr::export(&model)
 }
 
-fn mosr(state: &checkpoint::State) -> Result<Model> {
+fn mosr(state: &checkpoint::State, _flags: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
     let model = archs::mosr::load(&sd)?;
     sd.finish()?;
     packers::mosr::export(&model)
 }
 
-fn smosr(state: &checkpoint::State) -> Result<Model> {
+fn smosr(state: &checkpoint::State, _flags: &checkpoint::State) -> Result<Model> {
     let sd = torch::StateDict::new(state);
     let mut model = archs::smosr::load(&sd)?;
     sd.finish()?;
@@ -140,6 +133,12 @@ pub fn export_model(
     }
     let digest = Sha256::digest(std::fs::read(checkpoint)?);
     let state = checkpoint::load(checkpoint)?;
+    // `_loader.load_checkpoint`: Resselt does not register the old GateRV3
+    // attention flags, so it gets the checkpoint without them, whatever the
+    // family; the GateRV3 packer validates them.
+    let (flags, state): (checkpoint::State, checkpoint::State) = state
+        .into_iter()
+        .partition(|(name, _)| packers::gaterv3::is_attention_flag(name));
     let Some(&(family, _, export)) = FAMILIES.iter().find(|(_, detect, _)| detect(&state)) else {
         return Err(ExportError::Unsupported(format!(
             "No native packer supports the checkpoint in {}. Available: {}",
@@ -154,7 +153,7 @@ pub fn export_model(
             "Requested native kernel {kernel:?}, but detected {family:?}"
         )));
     }
-    let mut model = export(&state).map_err(|e| {
+    let mut model = export(&state, &flags).map_err(|e| {
         ExportError::Unsupported(format!(
             "The {family} packer cannot export the checkpoint in {}: {e}",
             checkpoint.display()

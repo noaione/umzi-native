@@ -47,15 +47,6 @@ pub fn is_attention_flag(name: &str) -> bool {
         .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// `_loader.attention_flags`.
-pub fn attention_flags(state: &State) -> State {
-    state
-        .iter()
-        .filter(|(name, _)| is_attention_flag(name))
-        .map(|(name, flag)| (name.clone(), flag.clone()))
-        .collect()
-}
-
 struct Schedule {
     weights: Weights,
     shapes: Vec<Shape>,
