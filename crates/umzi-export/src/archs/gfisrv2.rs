@@ -5,7 +5,8 @@
 use candle_core::{Device, Tensor};
 use candle_nn::{Conv2dConfig, ConvTranspose2dConfig, VarBuilder};
 
-use crate::archs::has_all;
+use crate::archs::figsr::non_negative;
+use crate::archs::{has_all, meta_items};
 use crate::checkpoint::State;
 use crate::torch::{Conv2d, StateDict, conv2d, conv2d_no_bias, floordiv, padding, truediv};
 use crate::{ExportError, Result, unsupported};
@@ -53,19 +54,11 @@ fn extent(shape: &[usize], axis: usize) -> Result<usize> {
 pub fn load(sd: &StateDict) -> Result<GFISRV2> {
     // `GFISRV2.load_state_dict` replaces this entry with the model's own
     // buffer, so the checkpoint's copy only configures the model.
-    let meta = sd.vb().get_unchecked("upscale.MetaUpsample")?;
-    // The unpacking of `[i.item() for i in meta]` into seven names.
-    if meta.dims() != [7] {
-        return Err(unsupported("MetaUpsample must hold 7 values"));
-    }
-    let meta = meta.to_vec1::<f32>()?;
-    let [_, upsampler, scale, dim, out_ch, mid_dim, _] = meta[..] else {
-        return Err(unsupported("MetaUpsample must hold 7 values"));
-    };
-    // The values are `uint8`.
-    let [upsampler, scale, dim, out_ch, mid_dim] =
-        [upsampler, scale, dim, out_ch, mid_dim].map(|v| v as usize);
+    let [_, upsampler, scale, dim, out_ch, mid_dim, _] =
+        meta_items(&sd.take("upscale.MetaUpsample")?)?;
     let upsampler = SampleMods::from_index(upsampler)?;
+    let [scale, dim, out_ch, mid_dim] = [scale, dim, out_ch, mid_dim].map(non_negative);
+    let (scale, dim, out_ch, mid_dim) = (scale?, dim?, out_ch?, mid_dim?);
     // `range(n_blocks)` of a negative count is empty.
     let n_blocks = (sd.seq_len("gfisr_body") as isize - 3).max(0) as usize;
     let fc1 = sd.shape("gfisr_body.0.fc1.weight")?;
@@ -122,11 +115,12 @@ impl SampleMods {
         Self::PaUp,
     ];
 
-    /// `samplemods[index]`, failing like `IndexError`.
-    fn from_index(index: usize) -> Result<Self> {
-        Self::ALL
-            .get(index)
-            .copied()
+    /// `samplemods[index]`, with Python's negative indices.
+    fn from_index(index: i64) -> Result<Self> {
+        let index = if index < 0 { index + 8 } else { index };
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
             .ok_or_else(|| unsupported("MetaUpsample names an unknown upsampler"))
     }
 

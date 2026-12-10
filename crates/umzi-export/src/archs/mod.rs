@@ -1,7 +1,7 @@
 //! Ports of the Resselt architectures (`resselt/archs/<family>`) that the
 //! native kernels run: each family's detection, its config read from tensor shapes, and its module tree.
 
-use candle_core::Tensor;
+use candle_core::{DType, Tensor};
 use candle_nn::{Conv2dConfig, VarBuilder};
 
 use crate::checkpoint::State;
@@ -19,6 +19,39 @@ pub mod smosr;
 /// `KeyCondition.has_all`.
 pub fn has_all(state: &State, keys: &[&str]) -> bool {
     keys.iter().all(|key| state.contains_key(*key))
+}
+
+/// `[i.item() for i in state['upscale.MetaUpsample']]`, unpacked into seven
+/// names, for the loaders that then index a list with them.
+pub fn meta_items(meta: &Tensor) -> Result<[i64; 7]> {
+    if meta.rank() == 0 || meta.dims()[0] != 7 || meta.elem_count() != 7 {
+        return Err(unsupported(
+            "upscale.MetaUpsample does not hold seven values",
+        ));
+    }
+    // Resselt indexes a list with these values, so floating-point metadata fails there.
+    if matches!(
+        meta.dtype(),
+        DType::F16 | DType::BF16 | DType::F32 | DType::F64
+    ) {
+        return Err(unsupported("list indices must be integers, not float"));
+    }
+    meta.flatten_all()?
+        .to_dtype(DType::I64)?
+        .to_vec1::<i64>()?
+        .try_into()
+        .map_err(|_| unsupported("upscale.MetaUpsample does not hold seven values"))
+}
+
+/// The `UniUpsample` variants store their arguments with
+/// `torch.tensor([...], dtype=torch.uint8)`, which fails above 255.
+pub fn uint8_buffer(values: &[usize]) -> Result<()> {
+    if values.iter().any(|&value| value > 255) {
+        return Err(unsupported(
+            "MetaUpsample value cannot be converted to type uint8 without overflow",
+        ));
+    }
+    Ok(())
 }
 
 /// `resselt.utilities.DySample`.

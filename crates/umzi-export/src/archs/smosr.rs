@@ -6,7 +6,7 @@
 use candle_core::{DType, Tensor};
 use candle_nn::{Conv2dConfig, VarBuilder};
 
-use crate::archs::has_all;
+use crate::archs::{has_all, uint8_buffer};
 use crate::checkpoint::State;
 use crate::torch::{Conv2d, StateDict, conv2d, conv2d_no_bias, padding};
 use crate::{Result, unsupported};
@@ -671,6 +671,20 @@ impl Upsampler {
                 m.conv(mid_dim, out_dim, 3)?;
             }
         }
+        let index = SAMPLE_MODS
+            .iter()
+            .position(|u| *u == upsample)
+            .unwrap_or_default();
+        uint8_buffer(&[
+            254,
+            index,
+            scale,
+            in_dim,
+            out_dim,
+            mid_dim,
+            group,
+            usize::from(rep),
+        ])?;
         Ok(Self {
             layers: m.layers,
             meta_upsample: vb.get(8, "MetaUpsample")?,

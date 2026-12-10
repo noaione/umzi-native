@@ -2,11 +2,11 @@
 //! from tensor shapes and `MetaUpsample`) and `archs/figsr/arch.py` (the
 //! module tree).
 
-use candle_core::{DType, Tensor};
+use candle_core::Tensor;
 use candle_nn::{ConvTranspose2dConfig, VarBuilder};
 
 use crate::Result;
-use crate::archs::has_all;
+use crate::archs::{has_all, meta_items, uint8_buffer};
 use crate::checkpoint::State;
 use crate::torch::{Conv2d, StateDict, conv2d, conv2d_no_bias, padding, truediv};
 use crate::unsupported;
@@ -93,27 +93,6 @@ impl Upsampling {
     }
 }
 
-/// `[i.item() for i in state['upscale.MetaUpsample']]`, unpacked into seven.
-fn meta_upsample(meta: &Tensor) -> Result<[i64; 7]> {
-    if meta.rank() == 0 || meta.dims()[0] != 7 || meta.elem_count() != 7 {
-        return Err(unsupported(
-            "upscale.MetaUpsample does not hold seven values",
-        ));
-    }
-    // Resselt indexes a list with these values, so floating-point metadata fails there.
-    if matches!(
-        meta.dtype(),
-        DType::F16 | DType::BF16 | DType::F32 | DType::F64
-    ) {
-        return Err(unsupported("list indices must be integers, not float"));
-    }
-    meta.flatten_all()?
-        .to_dtype(DType::I64)?
-        .to_vec1::<i64>()?
-        .try_into()
-        .map_err(|_| unsupported("upscale.MetaUpsample does not hold seven values"))
-}
-
 /// `state[key].shape[axis]`.
 fn shape_at(sd: &StateDict, key: &str, axis: usize) -> Result<usize> {
     sd.shape(key)?
@@ -122,7 +101,7 @@ fn shape_at(sd: &StateDict, key: &str, axis: usize) -> Result<usize> {
         .ok_or_else(|| unsupported(format!("{key} has no axis {axis}")))
 }
 
-fn non_negative(value: i64) -> Result<usize> {
+pub(crate) fn non_negative(value: i64) -> Result<usize> {
     usize::try_from(value)
         .map_err(|_| unsupported(format!("Unsupported negative upscale metadata {value}")))
 }
@@ -131,7 +110,7 @@ fn non_negative(value: i64) -> Result<usize> {
 /// build the model from it. `FIGSR.load_state_dict` replaces
 /// `upscale.MetaUpsample` with the model's own buffer, so it only has to exist.
 pub fn load(sd: &StateDict) -> Result<Figsr> {
-    let meta = meta_upsample(&sd.take("upscale.MetaUpsample")?)?;
+    let meta = meta_items(&sd.take("upscale.MetaUpsample")?)?;
     let [_, upsampler, scale, _, out_nc, mid_dim, _] = meta;
     let upsampler = Upsampling::from_index(upsampler)?;
     let dim = shape_at(sd, "in_to_dim.weight", 0)?;
@@ -540,8 +519,18 @@ fn uni_upsample_v3(
         vb,
         layers: Vec::new(),
     };
+    let index = Upsampling::ALL
+        .iter()
+        .position(|u| *u == upsample)
+        .unwrap_or_default();
+    let meta_in_dim = if scale != 1 && upsample == Upsampling::PaUp && is_power_of_two {
+        mid_dim
+    } else {
+        in_dim
+    };
     if scale == 1 || upsample == Upsampling::Conv {
         m.conv(in_dim, out_dim)?;
+        uint8_buffer(&[3, index, scale, meta_in_dim, out_dim, mid_dim, GROUP])?;
         return Ok(m.layers);
     }
     match upsample {
@@ -652,6 +641,7 @@ fn uni_upsample_v3(
             m.conv(mid_dim, out_dim)?;
         }
     }
+    uint8_buffer(&[3, index, scale, meta_in_dim, out_dim, mid_dim, GROUP])?;
     Ok(m.layers)
 }
 
@@ -717,7 +707,7 @@ impl Figsr {
 
 #[cfg(test)]
 mod tests {
-    use candle_core::Device;
+    use candle_core::{DType, Device};
 
     use super::*;
 
