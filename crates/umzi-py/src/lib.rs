@@ -732,7 +732,7 @@ impl InferenceSession {
                 overlap: eff_overlap,
                 context: context_i,
                 scale: scale_i,
-                variable,
+                variable: variable || even,
                 even,
                 align_even: layout == TileLayout::Even,
             },
