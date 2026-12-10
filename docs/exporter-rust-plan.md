@@ -31,8 +31,20 @@ exporters fail. Run it after each family is ported (build the CLI with
 
 | Family | State |
 |---|---|
-| GateRV3 | Ported. Both checkpoints are byte-identical; the six DAT2/FDAT checkpoints are rejected by both. |
-| Others | Not ported. Rust reports them as unsupported. |
+| GateRV3 | Ported. Both checkpoints are byte-identical. |
+| GateRV2 | Ported. Both checkpoints are byte-identical. Only 4-level models are snapshotted, so Rust rejects 1–3 level models and levels with no gated blocks, which Python accepts. |
+| SMoSR | Ported. Byte-identical. `smosr-doconv.json` comes from a synthetic non-rep checkpoint, so non-rep models are covered too. |
+| MoESR | Ported. Byte-identical. |
+| FiGSR | Ported. Byte-identical. |
+| GFISRv2 | Ported. Byte-identical. `InceptionDWConv2d` cannot be traced (it assigns into a slice) and is lowered by hand. |
+| MoSR | Ported. All three checkpoints are byte-identical. `mosr-ps.json` comes from a synthetic checkpoint with the pixel-shuffle upsampler. |
+| DAT2/FDAT | No native family matches; both exporters reject all six. |
+
+Rust only exports a checkpoint whose top-level modules identify a native
+family (`FAMILIES` in `lib.rs`); everything else is rejected before export.
+Build `cargo build --release -p umzi-export --example export` and pass
+`--rust target/release/examples/export.exe` to the parity script to skip the
+CUDA build.
 
 **Derived weights in float64:** the Python exporter computes some weights:
 - the fused Conv3XC `eval_conv`;
@@ -42,7 +54,8 @@ In FP32 these depended on torch/MKL summation order, which Rust can't
 reproduce: 10,700 FP16 values in the decompress model and 103 in IDC differed
 by 1 ulp. Both exporters now compute derived weights in float64 and round
 through float32 to FP16, which makes the output independent of the CPU.
-Packages exported before this change differ in those values by 1 ulp.
+Packages exported before this change differ in those values by 1 ulp. SMoSR's
+fused `ConvNXC` and `DOConv2d` weights get the same treatment, but stay FP32.
 
 ## Why
 
