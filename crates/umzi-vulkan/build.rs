@@ -106,6 +106,12 @@ const VARIANTS: &[(&str, &str, &str, &[&str])] = &[
         &["HALF_STORAGE"],
     ),
     (
+        "GATERV3_CONV_GEMM",
+        "gaterv3/conv_gemm",
+        V12,
+        &["HALF_STORAGE", "HALF_MATH"],
+    ),
+    (
         "GATERV3_CONV_WINOGRAD_REUSE",
         "gaterv3/conv_winograd_reuse",
         V12,

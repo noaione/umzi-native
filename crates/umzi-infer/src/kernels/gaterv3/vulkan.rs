@@ -45,7 +45,7 @@ impl Push {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pipe {
     Convolution,
     ConvolutionSpatial,
@@ -63,11 +63,30 @@ enum Pipe {
     MatrixSpatial,
     MatrixSilu,
     MatrixProjection,
+    /// `conv_gemm.comp` with BN = 8 << (index - Gemm8), then the SiLU variants.
+    Gemm8,
+    Gemm16,
+    Gemm32,
+    Gemm64,
+    Gemm8Silu,
+    Gemm16Silu,
+    Gemm32Silu,
+    Gemm64Silu,
 }
-const PIPELINE_COUNT: usize = Pipe::MatrixProjection as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::Gemm64Silu as usize + 1;
+const GEMM_PIPES: [Pipe; 8] = [
+    Pipe::Gemm8,
+    Pipe::Gemm16,
+    Pipe::Gemm32,
+    Pipe::Gemm64,
+    Pipe::Gemm8Silu,
+    Pipe::Gemm16Silu,
+    Pipe::Gemm32Silu,
+    Pipe::Gemm64Silu,
+];
 
 /// Kernel options in declaration order; `reference` disables all but `profile`.
-const OPTION_NAMES: [&str; 15] = [
+const OPTION_NAMES: [&str; 16] = [
     "reference",
     "profile",
     "fast_convolution",
@@ -83,6 +102,7 @@ const OPTION_NAMES: [&str; 15] = [
     "matrix_projection",
     "winograd_convolution",
     "winograd_input_reuse",
+    "gemm_convolution",
 ];
 
 #[derive(Clone, Copy)]
@@ -114,6 +134,7 @@ option_accessors!(
     matrix_projection = 12,
     winograd_convolution = 13,
     winograd_input_reuse = 14,
+    gemm_convolution = 15,
 );
 
 impl Options {
@@ -183,6 +204,19 @@ const PROFILE_NAMES: [&str; 21] = [
     "gpu_conv3_ns",
     "gpu_fused_residual_norm_ns",
 ];
+
+/// Smallest 1×1 input depth routed to `conv_gemm.comp` (measured on RTX 3050, IDC/Original).
+const GEMM_MIN_PROJECTION_DEPTH: i32 = 64;
+
+/// The `conv_gemm.comp` variant with the widest channel tile (64, 32, 16 or 8) that
+/// divides `channels`, so no tile computes padding; that tile is returned too.
+fn gemm_pipe(channels: i32, silu: bool) -> (Pipe, i32) {
+    let index = (0..4)
+        .rev()
+        .find(|&i| channels % (8 << i) == 0)
+        .unwrap_or(0);
+    (GEMM_PIPES[index + if silu { 4 } else { 0 }], 8 << index)
+}
 
 fn ceil_div(value: i32, divisor: i32) -> i32 {
     (value - 1) / divisor + 1
@@ -357,6 +391,10 @@ impl Gaterv3VulkanSession {
         options.set(
             10,
             options.tiled_projection() && options.half2_convolution(),
+        );
+        options.set(
+            15,
+            options.gemm_convolution() && options.half2_convolution(),
         );
         let matrix = options.cooperative_matrix()
             && fp16_math
@@ -637,6 +675,19 @@ impl Gaterv3VulkanSession {
                         shaders::GATERV3_CONV_MATRIX,
                         Some(&epilogue),
                     )?;
+                }
+            }
+            if o.gemm_convolution() {
+                for (i, &pipe) in GEMM_PIPES.iter().enumerate() {
+                    let bn = 8u32 << (i % 4);
+                    let data: Vec<u8> = [bn, u32::from(i >= 4)]
+                        .iter()
+                        .flat_map(|v| v.to_ne_bytes())
+                        .collect();
+                    let info = vk::SpecializationInfo::default()
+                        .map_entries(&entries)
+                        .data(&data);
+                    build(pipe, shaders::GATERV3_CONV_GEMM, Some(&info))?;
                 }
             }
             if o.winograd_convolution() {
@@ -983,6 +1034,33 @@ impl Gaterv3VulkanSession {
             let pixels = n * out.pixels();
             let elements = n * out.elements();
             match op.kind {
+                OpKind::Conv
+                    if o.gemm_convolution()
+                        && self.winograd_weights[index] < 0
+                        && (input.c - op.y) % 16 == 0
+                        // Shallow 1×1 reductions stay on the tiled projection, which is faster there.
+                        && (op.x == 3 || input.c - op.y >= GEMM_MIN_PROJECTION_DEPTH)
+                        && input.c % 4 == 0
+                        && out.c % 4 == 0
+                        && (push.offsets[0] + op.y) % 4 == 0
+                        && push.output_offset % 4 == 0 =>
+                {
+                    let mut silu = false;
+                    if op.x == 3
+                        && o.fuse_silu()
+                        && let Some(next) = next
+                        && next.kind == OpKind::Silu
+                        && uses[op.out as usize] == 1
+                        && offset(next.out) % 4 == 0
+                    {
+                        silu = true;
+                        push.output_offset = offset(next.out);
+                        index += 1;
+                    }
+                    let (pipe, bn) = gemm_pipe(out.c, silu);
+                    let groups = ceil_div(pixels, 1024 / bn) * ceil_div(out.c, bn);
+                    record(&mut plan, pipe, &push, groups)?;
+                }
                 OpKind::Conv => {
                     let cin = input.c - op.y;
                     if o.tiled_projection()
@@ -1391,6 +1469,14 @@ impl KernelSession for Gaterv3VulkanSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemm_tile_divides_channels() {
+        assert_eq!(gemm_pipe(96, false).1, 32);
+        assert_eq!(gemm_pipe(768, true), (Pipe::Gemm64Silu, 64));
+        assert_eq!(gemm_pipe(8, false).1, 8);
+        assert_eq!(gemm_pipe(12, false).1, 8);
+    }
 
     #[test]
     fn padding_reflects_then_replicates() {
