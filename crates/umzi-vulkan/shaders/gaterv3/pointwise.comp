@@ -43,6 +43,25 @@ void main() {
         if (op.offsets.y >= 0) value = fma(value, weight4(op.weights.x, c), load4(b));
         break;
     }
+    case 8: { // Space to depth
+        int src = (p / op.w * 2 * op.inputW + (p % op.w) * 2) * op.channels.x;
+        int index = op.offsets.x + src + c / 4;
+        int stride = op.inputW * op.channels.x;
+        value = vec4(data[index], data[index + op.channels.x], data[index + stride],
+                     data[index + stride + op.channels.x]);
+        break;
+    }
+    case 17: { // Depth to space followed by a skip
+        int skip = op.channels.y;
+        if (c >= skip) value = load4(b - skip);
+        else {
+            int row = p / op.w;
+            int src = (row / 2 * op.inputW + (p % op.w) / 2) * op.channels.x;
+            int index = op.offsets.x + src + 4 * c + 2 * (row % 2) + p % 2;
+            value = vec4(data[index], data[index + 4], data[index + 8], data[index + 12]);
+        }
+        break;
+    }
     case 9: { // Concat
         int channel = c;
         for (int j = 0; j < 4 && op.offsets[j] >= 0; ++j) {

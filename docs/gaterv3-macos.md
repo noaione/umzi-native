@@ -197,7 +197,7 @@ These options have since been consolidated: `full_fp16_accumulation=1` is now
 `fp16_accumulation=1`, Span fusion is always on, and `winograd_convolution` can no
 longer be switched (see [the Vulkan notes](gaterv3-vulkan.md)).
 
-Two Vulkan kernel options are **off by default** on every platform:
+The original experiment used two options that were off by default:
 
 - `full_fp16_accumulation=1` keeps the full reduction in FP16 in the portable
   implicit-GEMM convolution, and merges both 16-channel blocks in FP16 in the
@@ -213,7 +213,7 @@ Two Vulkan kernel options are **off by default** on every platform:
 
 Both SDK drivers on this M4 report no cooperative-matrix support. The FP16
 experiment therefore uses portable shader arithmetic, not tensor cores. The
-existing shaders and dispatch choices remain the default, including on Windows.
+original experiment left the default shader and dispatch choices unchanged.
 Windows and non-Apple Vulkan GPUs were not available for testing.
 
 Results below use both options together and the same workload, reference,
@@ -273,3 +273,136 @@ raw-float quality, individual batch-1 tile samples and per-image memory data.
 Each memory measurement includes its pre-setup process Metal baseline and the
 sampled peak; it is not device-wide unified memory. Device index assignments
 should be checked with `--devices` on each machine.
+
+## M4 rerun at 305dcf2 (2026-12-12)
+
+Enabling `fp16_accumulation=1` increased batch-16 throughput by 11.9% (host)
+and 12.9% (GPU tiler) on MoltenVK. KosmicKrisp gained 2.7% and 2.5%.
+Batch-1 mean latency changed by −2.3% to +2.8% across configurations.
+Raw PSNR against MPS FP32 dropped by 5.29 dB and mean SSIMULACRA2 fell
+by 0.20 on MoltenVK and 0.23 on KosmicKrisp. Sampled peak Metal allocations
+were unchanged within each pair.
+
+Compared with the earlier combined experiment, enabled batch-16 times were
+within 1.4% on both drivers. All 24 PNGs matched their respective historical
+outputs byte for byte (default baseline with accumulation off, combined
+experiment with it on). The model package, input and raw reference hashes
+matched. Both drivers used portable FP16. Host diagnostics confirmed 355
+dispatches at both batch sizes and the requested accumulation setting.
+GPU tiler reports record the requested options without dispatch diagnostics.
+
+Use the release build above with `PYTHONPATH=src` and repeat the preceding
+Vulkan command twice. First omit `--vulkan-option` and use
+`--output output/gaterv3-mac/305dcf2/default`, then include
+`--vulkan-option fp16_accumulation=1` and use
+`--output output/gaterv3-mac/305dcf2/accum`. Each directory contains
+`report.json` with 528 synchronized batch-1 samples per configuration and
+per-page memory baselines. This was one sequential pass per configuration,
+so small differences may reflect run variability.
+
+Medians are over three pages. Peak MiB shows process Metal allocation
+above baseline for batch 1 and batch 16, respectively.
+
+| Driver / tiler | FP16 accumulation | Batch-16 total s | Median page ms | MPx/s | Mean batch-1 ms | Median page mean ms | PSNR dB | SSIMULACRA2 | Peak MiB (1 / 16) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MoltenVK / host | Off | 5.546 | 1850.7 | 1.519 | 18.20 | 18.20 | 80.81 | 92.19 | 79.9 / 211.3 |
+| MoltenVK / GPU | Off | 5.567 | 1857.6 | 1.513 | 18.67 | 18.50 | 80.81 | 92.19 | 80.4 / 285.6 |
+| KosmicKrisp / host | Off | 5.822 | 1937.4 | 1.447 | 15.48 | 15.47 | 80.81 | 92.26 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | Off | 5.701 | 1901.7 | 1.478 | 15.53 | 15.54 | 80.81 | 92.26 | 143.4 / 296.2 |
+| MoltenVK / host | On | 4.958 | 1653.5 | 1.699 | 18.71 | 18.26 | 75.52 | 91.99 | 79.9 / 211.3 |
+| MoltenVK / GPU | On | 4.931 | 1644.2 | 1.708 | 18.55 | 18.40 | 75.52 | 91.99 | 80.4 / 285.6 |
+| KosmicKrisp / host | On | 5.671 | 1900.2 | 1.485 | 15.32 | 15.28 | 75.52 | 92.03 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | On | 5.561 | 1852.7 | 1.515 | 15.17 | 15.17 | 75.52 | 92.03 | 143.4 / 296.2 |
+
+| Driver / tiler | FP16 accumulation | Page | Batch-16 ms | MPx/s | Mean batch-1 ms | PSNR dB | SSIMULACRA2 | Peak MiB (1 / 16) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| MoltenVK / host | Off | 001 | 1843.1 | 1.524 | 18.28 | 80.39 | 94.39 | 79.9 / 211.3 |
+| MoltenVK / host | Off | 005 | 1852.7 | 1.516 | 18.20 | 84.39 | 90.75 | 79.9 / 211.3 |
+| MoltenVK / host | Off | 009 | 1850.7 | 1.517 | 18.13 | 79.16 | 91.43 | 79.9 / 211.3 |
+| MoltenVK / GPU | Off | 001 | 1850.9 | 1.517 | 19.03 | 80.39 | 94.39 | 80.4 / 285.6 |
+| MoltenVK / GPU | Off | 005 | 1857.6 | 1.512 | 18.48 | 84.39 | 90.75 | 80.4 / 285.6 |
+| MoltenVK / GPU | Off | 009 | 1858.5 | 1.511 | 18.50 | 79.16 | 91.43 | 80.4 / 285.6 |
+| KosmicKrisp / host | Off | 001 | 1936.7 | 1.450 | 15.46 | 80.39 | 94.43 | 153.0 / 284.4 |
+| KosmicKrisp / host | Off | 005 | 1948.3 | 1.441 | 15.50 | 84.40 | 90.98 | 153.0 / 284.4 |
+| KosmicKrisp / host | Off | 009 | 1937.4 | 1.449 | 15.47 | 79.16 | 91.37 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | Off | 001 | 1897.4 | 1.480 | 15.44 | 80.39 | 94.43 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | Off | 005 | 1902.4 | 1.476 | 15.62 | 84.40 | 90.98 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | Off | 009 | 1901.7 | 1.477 | 15.54 | 79.16 | 91.37 | 143.4 / 296.2 |
+| MoltenVK / host | On | 001 | 1653.9 | 1.698 | 19.86 | 76.14 | 94.16 | 79.9 / 211.3 |
+| MoltenVK / host | On | 005 | 1653.5 | 1.698 | 18.26 | 78.94 | 90.66 | 79.9 / 211.3 |
+| MoltenVK / host | On | 009 | 1650.3 | 1.702 | 18.00 | 73.28 | 91.15 | 79.9 / 211.3 |
+| MoltenVK / GPU | On | 001 | 1646.2 | 1.706 | 19.08 | 76.14 | 94.16 | 80.4 / 285.6 |
+| MoltenVK / GPU | On | 005 | 1644.2 | 1.708 | 18.40 | 78.94 | 90.66 | 80.4 / 285.6 |
+| MoltenVK / GPU | On | 009 | 1640.5 | 1.712 | 18.18 | 73.28 | 91.15 | 80.4 / 285.6 |
+| KosmicKrisp / host | On | 001 | 1900.2 | 1.478 | 15.55 | 76.14 | 94.16 | 153.0 / 284.4 |
+| KosmicKrisp / host | On | 005 | 1901.2 | 1.477 | 15.28 | 78.94 | 90.84 | 153.0 / 284.4 |
+| KosmicKrisp / host | On | 009 | 1870.0 | 1.502 | 15.12 | 73.28 | 91.08 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | On | 001 | 1852.3 | 1.516 | 15.17 | 76.14 | 94.16 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | On | 005 | 1855.5 | 1.513 | 15.19 | 78.94 | 90.84 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | On | 009 | 1852.7 | 1.516 | 15.15 | 73.28 | 91.08 | 143.4 / 296.2 |
+
+## Portable convolution and shuffle changes after 305dcf2
+
+The command buffer still has 355 dispatches. The old portable GEMM schedule
+requested a workgroup for every 1,024 scalar outputs even though each group
+computed 4,096. On full tiles, three of every four groups exited immediately.
+The corrected launch covers 4,096 values per group with 128 invocations, each
+reusing a four-channel weight vector across eight pixels. Aligned FP16
+shuffle and shuffle-concat now write four channels per invocation.
+
+A separate seven-call MoltenVK profile with FP16 accumulation showed why
+dispatch count alone was misleading. Combining the local gate and spatial
+sum reduced the count to 331 but took 17.1 ms in that stage versus 8.1 ms
+for the original pair. That experiment was discarded. The shuffle stages
+together fell from 3.36 to 1.55 ms in a separate four-channel probe.
+
+For the full run, repeat the two commands above with `305dcf2` replaced by
+`lean` in the output paths. The checkpoint, cached MPS reference, three
+pages, timing and memory procedures are unchanged. Compare each row with
+the same accumulation setting in the preceding table.
+
+Batch-16 throughput rose 5.6–9.0% on MoltenVK and 1.1–1.9% on KosmicKrisp
+at default precision settings. With FP16 accumulation enabled, the gains
+were 2.4–2.7% and 6.1–6.4%, respectively. Mean batch-1 latency fell
+0.9–3.6% on MoltenVK and rose 2.5–6.6% on KosmicKrisp. Each configuration
+ran once. All 24 rendered PNGs were byte-identical to their corresponding
+305dcf2 results. Raw PSNR, maximum absolute error and SSIMULACRA2 matched
+per page. Peak Metal deltas were unchanged to 0.1 MiB.
+
+| Driver / tiler | FP16 accumulation | Batch-16 total s | Median page ms | MPx/s | Mean batch-1 ms | Median page mean ms | PSNR dB | SSIMULACRA2 | Peak MiB (1 / 16) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MoltenVK / host | Off | 5.253 | 1733.9 | 1.604 | 17.55 | 17.45 | 80.81 | 92.19 | 79.9 / 211.3 |
+| MoltenVK / GPU | Off | 5.108 | 1692.5 | 1.649 | 18.47 | 18.55 | 80.81 | 92.19 | 80.4 / 285.6 |
+| KosmicKrisp / host | Off | 5.716 | 1909.5 | 1.474 | 16.25 | 16.14 | 80.81 | 92.26 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | Off | 5.641 | 1879.5 | 1.493 | 16.56 | 16.57 | 80.81 | 92.26 | 143.4 / 296.2 |
+| MoltenVK / host | On | 4.840 | 1610.0 | 1.741 | 18.04 | 17.90 | 75.52 | 91.99 | 79.9 / 211.3 |
+| MoltenVK / GPU | On | 4.801 | 1601.6 | 1.754 | 18.39 | 17.96 | 75.52 | 91.99 | 80.4 / 285.6 |
+| KosmicKrisp / host | On | 5.329 | 1776.2 | 1.581 | 15.71 | 15.68 | 75.52 | 92.03 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | On | 5.240 | 1750.6 | 1.608 | 15.76 | 15.72 | 75.52 | 92.03 | 143.4 / 296.2 |
+
+| Driver / tiler | FP16 accumulation | Page | Batch-16 ms | MPx/s | Mean batch-1 ms | PSNR dB | SSIMULACRA2 | Peak MiB (1 / 16) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| MoltenVK / host | Off | 001 | 1695.6 | 1.656 | 17.21 | 80.39 | 94.39 | 79.9 / 211.3 |
+| MoltenVK / host | Off | 005 | 1733.9 | 1.619 | 17.45 | 84.39 | 90.75 | 79.9 / 211.3 |
+| MoltenVK / host | Off | 009 | 1823.2 | 1.540 | 18.00 | 79.16 | 91.43 | 79.9 / 211.3 |
+| MoltenVK / GPU | Off | 001 | 1692.5 | 1.659 | 18.85 | 80.39 | 94.39 | 80.4 / 285.6 |
+| MoltenVK / GPU | Off | 005 | 1691.5 | 1.660 | 18.01 | 84.39 | 90.75 | 80.4 / 285.6 |
+| MoltenVK / GPU | Off | 009 | 1724.2 | 1.629 | 18.55 | 79.16 | 91.43 | 80.4 / 285.6 |
+| KosmicKrisp / host | Off | 001 | 1896.6 | 1.481 | 16.49 | 80.39 | 94.43 | 153.0 / 284.4 |
+| KosmicKrisp / host | Off | 005 | 1909.5 | 1.471 | 16.11 | 84.40 | 90.98 | 153.0 / 284.4 |
+| KosmicKrisp / host | Off | 009 | 1910.0 | 1.470 | 16.14 | 79.16 | 91.37 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | Off | 001 | 1879.5 | 1.494 | 16.84 | 80.39 | 94.43 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | Off | 005 | 1876.6 | 1.496 | 16.57 | 84.40 | 90.98 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | Off | 009 | 1884.5 | 1.490 | 16.27 | 79.16 | 91.37 | 143.4 / 296.2 |
+| MoltenVK / host | On | 001 | 1601.9 | 1.753 | 18.66 | 76.14 | 94.16 | 79.9 / 211.3 |
+| MoltenVK / host | On | 005 | 1627.7 | 1.725 | 17.90 | 78.94 | 90.66 | 79.9 / 211.3 |
+| MoltenVK / host | On | 009 | 1610.0 | 1.744 | 17.58 | 73.28 | 91.15 | 79.9 / 211.3 |
+| MoltenVK / GPU | On | 001 | 1601.6 | 1.753 | 19.25 | 76.14 | 94.16 | 80.4 / 285.6 |
+| MoltenVK / GPU | On | 005 | 1603.6 | 1.751 | 17.95 | 78.94 | 90.66 | 80.4 / 285.6 |
+| MoltenVK / GPU | On | 009 | 1596.1 | 1.759 | 17.96 | 73.28 | 91.15 | 80.4 / 285.6 |
+| KosmicKrisp / host | On | 001 | 1777.7 | 1.580 | 15.76 | 76.14 | 94.16 | 153.0 / 284.4 |
+| KosmicKrisp / host | On | 005 | 1775.2 | 1.582 | 15.68 | 78.94 | 90.84 | 153.0 / 284.4 |
+| KosmicKrisp / host | On | 009 | 1776.2 | 1.581 | 15.68 | 73.28 | 91.08 | 153.0 / 284.4 |
+| KosmicKrisp / GPU | On | 001 | 1738.5 | 1.615 | 15.72 | 76.14 | 94.16 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | On | 005 | 1750.6 | 1.604 | 15.83 | 78.94 | 90.84 | 143.4 / 296.2 |
+| KosmicKrisp / GPU | On | 009 | 1751.1 | 1.604 | 15.72 | 73.28 | 91.08 | 143.4 / 296.2 |

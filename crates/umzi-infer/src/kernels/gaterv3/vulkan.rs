@@ -279,14 +279,16 @@ fn norm_threads(channels: i32) -> i32 {
 /// Smallest 1×1 input depth routed to `conv_gemm.comp` (measured on RTX 3050, IDC/Original).
 const GEMM_MIN_PROJECTION_DEPTH: i32 = 64;
 
-/// The `conv_gemm.comp` variant with the widest channel tile (64, 32, 16 or 8) that
-/// divides `channels`, so no tile computes padding; that tile is returned too.
-fn gemm_pipe(channels: i32, silu: bool) -> (Pipe, i32) {
+/// Choose the widest exact channel tile, falling back to a padded tile of eight.
+fn gemm_dispatch(pixels: i32, channels: i32, silu: bool) -> (Pipe, i32) {
     let index = (0..4)
         .rev()
         .find(|&i| channels % (8 << i) == 0)
         .unwrap_or(0);
-    (GEMM_PIPES[index + if silu { 4 } else { 0 }], 8 << index)
+    let bn = 8 << index;
+    // conv_gemm.comp covers 4096 scalar outputs per workgroup.
+    let groups = ceil_div(pixels, 4096 / bn) * ceil_div(channels, bn);
+    (GEMM_PIPES[index + if silu { 4 } else { 0 }], groups)
 }
 
 fn ceil_div(value: i32, divisor: i32) -> i32 {
@@ -1338,8 +1340,7 @@ impl Gaterv3VulkanSession {
                         push.output_offset = offset(next.out);
                         index += 1;
                     }
-                    let (pipe, bn) = gemm_pipe(out.c, silu);
-                    let groups = ceil_div(pixels, 1024 / bn) * ceil_div(out.c, bn);
+                    let (pipe, groups) = gemm_dispatch(pixels, out.c, silu);
                     record(&mut plan, pipe, &push, groups)?;
                 }
                 OpKind::Conv => {
@@ -1574,6 +1575,8 @@ impl Gaterv3VulkanSession {
                 OpKind::LocalSkip
                 | OpKind::GlobalSkip
                 | OpKind::Concat
+                | OpKind::Shuffle
+                | OpKind::ShuffleConcat
                 | OpKind::Silu
                 | OpKind::Span
                 | OpKind::Add
@@ -1922,11 +1925,13 @@ mod tests {
     }
 
     #[test]
-    fn gemm_tile_divides_channels() {
-        assert_eq!(gemm_pipe(96, false).1, 32);
-        assert_eq!(gemm_pipe(768, true), (Pipe::Gemm64Silu, 64));
-        assert_eq!(gemm_pipe(8, false).1, 8);
-        assert_eq!(gemm_pipe(12, false).1, 8);
+    fn gemm_dispatch_covers_full_and_partial_tiles() {
+        assert_eq!(gemm_dispatch(128, 96, false), (Pipe::Gemm32, 3));
+        assert_eq!(gemm_dispatch(64, 768, true), (Pipe::Gemm64Silu, 12));
+        assert_eq!(gemm_dispatch(65, 64, false), (Pipe::Gemm64, 2));
+        assert_eq!(gemm_dispatch(256, 16, false), (Pipe::Gemm16, 1));
+        assert_eq!(gemm_dispatch(512, 8, false), (Pipe::Gemm8, 1));
+        assert_eq!(gemm_dispatch(513, 12, false), (Pipe::Gemm8, 4));
     }
 
     #[test]

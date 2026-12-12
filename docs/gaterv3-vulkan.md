@@ -30,14 +30,14 @@ shape and replayed with a single submit. The portable FP16 path uses:
 |---|---|---|
 | 3×3 conv, 32→32 | `conv_winograd_reuse.comp` | Winograd F(2,3), on by default on every vendor |
 | Conv with depth ≥ 64 and ≥ 64 outputs, with `VK_KHR_cooperative_matrix` | `conv_coopmat.comp` | 64×64 tiles, four 32-wide subgroups with 2×2 16×16 accumulators, FP32 accumulation |
-| Other 3×3 conv, 1×1 conv with depth ≥ 64 | `conv_gemm.comp` | Implicit GEMM, 4×4 outputs per invocation, channel tile 8–64; depth any multiple of 4 |
+| Other 3×3 conv, 1×1 conv with depth ≥ 64 | `conv_gemm.comp` | Implicit GEMM, 8×4 outputs per invocation, channel tile 8–64; depth any multiple of 4 |
 | Shallow 1×1 conv | `projection.comp` | 32×32 tiles |
 | 1×1 conv with `VK_KHR_cooperative_matrix` on NVIDIA | `projection_matrix.comp` | `matrix_projection`, vendor-gated |
 | RMSNorm and fused residual + RMSNorm | `norm_quartet.comp` | Shared-memory reduction, no subgroup size assumed |
 | Local gate | `local_quartet.comp` | Four channels per invocation |
 | Inception gate | `inception_quartet.comp` (bands ≥ 8 channels), else `inception.comp` | Identity and band-convolution work in separate workgroups |
 | 3×3 depthwise conv | `pointwise.comp` | Four channels per invocation |
-| Span, Add, Silu, Concat, LocalSkip, GlobalSkip | `pointwise.comp` | Four channels per invocation |
+| Span, Add, Silu, Concat, Shuffle, ShuffleConcat, LocalSkip, GlobalSkip | `pointwise.comp` | Four channels per invocation |
 | Attention | `attention.comp` | One query per lane, K/V staged in shared memory, online softmax |
 
 Cooperative-matrix pipelines need 32-wide subgroups. Where the default differs (AMD reports
