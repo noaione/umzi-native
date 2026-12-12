@@ -7,8 +7,9 @@ extensions. On NVIDIA the CUDA backend stays the faster choice; NVIDIA-only exte
 `VK_NV_cooperative_matrix2` are deliberately not used.
 
 Select it with `SessionOptions(backend="vulkan")` in Python (`vulkan_devices()` lists adapters)
-or `Backend::Vulkan` in Rust. Only GateRV3 and `run` are implemented on Vulkan; `run_tiled`
-and other families return `Unimplemented`.
+or `Backend::Vulkan` in Rust. Only GateRV3 is implemented on Vulkan, through `run` and the
+fixed-layout `run_tiled` (see [Page tiling](#page-tiling)); other families return
+`Unimplemented`.
 
 ## Building
 
@@ -144,6 +145,50 @@ The previous round measured Vulkan FP16 at 2.366 MPx/s and 8.79 ms.
 | CUDA FP16 | page-001.jpg | 4.880 | 4.67 | 71.83 | 94.11 |
 | CUDA FP16 | page-005.jpg | 4.514 | 4.76 | 71.76 | 90.76 |
 | CUDA FP16 | page-009.jpg | 4.917 | 5.06 | 71.20 | 90.93 |
+
+## Page tiling
+
+`run_tiled` on Vulkan shares tile planning and walking with the CUDA tiler
+(`crates/umzi-infer/src/tiling.rs`). `crates/umzi-infer/src/vulkan_tiler.rs` records one
+command buffer per page:
+
+1. Upload the 8-bit page once.
+2. For each batch, extract the tiles into the model input, then run the model's dispatches.
+   They are recorded once per tile shape as a secondary command buffer. Then copy or blend
+   the model output.
+3. Normalize the page (or ring strip) and download the result once.
+
+The kernels in `crates/umzi-vulkan/shaders/tiling.comp` port
+`crates/umzi-cuda/cuda/tiling/kernels.cu`. The 8-bit page and result buffers need
+`storageBuffer8BitAccess`; the device enables it when the adapter supports it.
+
+Limits:
+
+- Only the fixed layout runs on Vulkan. Even, fewest-even and variable layouts need several
+  tile shapes (edge sessions) and return `Unimplemented`.
+- The tile size must be a size the model takes unpadded.
+- The profile option is not supported with `run_tiled`.
+
+Checks (IDC checkpoint, FP16):
+
+- With overlap 0, `run_tiled` output equals `run` on host-extracted tiles bit for bit.
+- Against CUDA `run_tiled` at mixed precision, overlap 0 and 16 agree to within one 8-bit
+  level (about 63 dB). Overlap 16 is no worse than overlap 0, so blending adds no error
+  beyond the two backends' model differences.
+
+Whole-page time, `page-001.jpg` (1404×2000), Original checkpoint, FP16, 128-pixel tiles,
+batch 16, RTX 3050 Laptop, best of 5:
+
+| Runner | Overlap | Page time (ms) | MPx/s |
+|---|---:|---:|---:|
+| Vulkan host tiling + `run` per batch | 0 | 1082.9 | 2.593 |
+| Vulkan `run_tiled` | 0 | 964.8 | 2.910 |
+| Vulkan `run_tiled` | 16 | 1319.8 | 2.128 |
+| CUDA `run_tiled` | 0 | 534.2 | 5.256 |
+| CUDA `run_tiled` | 16 | 734.2 | 3.825 |
+
+At overlap 0 the page takes about as long as its 11 batch-16 model passes. Overlap 16 needs
+234 tiles instead of 176, which accounts for its extra time.
 
 ### Intel UHD (iGPU, IDC, first port)
 
