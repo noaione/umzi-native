@@ -146,6 +146,16 @@ The previous round measured Vulkan FP16 at 2.366 MPx/s and 8.79 ms.
 | CUDA FP16 | page-005.jpg | 4.514 | 4.76 | 71.76 | 90.76 |
 | CUDA FP16 | page-009.jpg | 4.917 | 5.06 | 71.20 | 90.93 |
 
+### Intel UHD (iGPU, IDC, first port)
+
+| Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---:|---:|---:|---:|
+| Vulkan FP16 | 0.115 | 140.23 | 68.83 | 92.13 |
+| Vulkan mixed | 0.077 | 207.75 | 71.79 | 91.99 |
+
+ORT WebGPU produced no Intel result: FP32 and FP16 both fail pipeline creation on Dawn's
+D3D12 backend, and Dawn blocklists the Intel adapter on its Vulkan backend.
+
 ## Page tiling
 
 `run_tiled` on Vulkan shares tile planning and walking with the CUDA tiler
@@ -189,16 +199,6 @@ batch 16, RTX 3050 Laptop, best of 5:
 
 At overlap 0 the page takes about as long as its 11 batch-16 model passes. Overlap 16 needs
 234 tiles instead of 176, which accounts for its extra time.
-
-### Intel UHD (iGPU, IDC, first port)
-
-| Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
-|---|---:|---:|---:|---:|
-| Vulkan FP16 | 0.115 | 140.23 | 68.83 | 92.13 |
-| Vulkan mixed | 0.077 | 207.75 | 71.79 | 91.99 |
-
-ORT WebGPU produced no Intel result: FP32 and FP16 both fail pipeline creation on Dawn's
-D3D12 backend, and Dawn blocklists the Intel adapter on its Vulkan backend.
 
 ## ORT WebGPU notes
 
