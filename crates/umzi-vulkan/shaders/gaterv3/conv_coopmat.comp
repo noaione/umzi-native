@@ -1,0 +1,129 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+#pragma use_vulkan_memory_model
+#include "schedule.glsl"
+
+// Implicit-GEMM convolution (1×1 or 3×3, stride 1, NHWC FP16) on KHR cooperative
+// matrices. A workgroup of four 32-wide subgroups (the host requires subgroup size 32)
+// computes 64 pixels × 64 output channels; each subgroup owns a 32 × 32 quadrant as
+// 2 × 2 accumulators of 16 × 16. The reduction runs per tap in 32-channel steps staged
+// in shared memory, zero-filling image borders, partial depth and missing channels.
+// Accumulation is FP32 over the whole reduction.
+layout(local_size_x = 128) in;
+layout(constant_id = 1) const bool applySilu = false;
+layout(set = 0, binding = 0, std430) buffer ActivationQuartets { f16vec4 activations[]; };
+layout(set = 0, binding = 1, std430) readonly buffer WeightQuartets { f16vec4 filters[]; };
+
+const int BM = 64;
+const int BN = 64;
+const int BK = 32;
+const int M = 16;
+const int STRIDE = BK / 4 + 2; // quartets per staged row: 80 bytes keeps 16-byte alignment
+const int RESULT_STRIDE = BN + 4;
+
+shared f16vec4 imageTile[BM * STRIDE];  // row-major pixels × k
+shared f16vec4 weightTile[BN * STRIDE]; // column-major k × channels
+shared float resultTile[BM * RESULT_STRIDE];
+
+void main() {
+    int pixels = op.batch * op.h * op.w;
+    int channelGroups = (op.outputChannels + BN - 1) / BN;
+    int group = groupIndex();
+    int pixelBase = group / channelGroups * BM;
+    if (pixelBase >= pixels) return;
+    int channelBase = group % channelGroups * BN;
+
+    int lane = int(gl_LocalInvocationIndex);
+    int quartet = lane % 8;
+    int cin = op.channels.x - op.channelOffset;
+    int taps = op.kernelSize * op.kernelSize;
+    int pad = op.kernelSize / 2;
+
+    // Each invocation stages quartet `quartet` of rows lane / 8 + 16 r, r < 4.
+    int rowPixel[4];
+    int rowX[4];
+    int rowY[4];
+    int weightRow[4];
+    [[unroll]] for (int r = 0; r < 4; ++r) {
+        int row = lane / 8 + 16 * r;
+        int p = pixelBase + row;
+        rowPixel[r] = p < pixels ? p : -1;
+        rowX[r] = p % op.w;
+        rowY[r] = p / op.w % op.h;
+        int channel = channelBase + row;
+        weightRow[r] = channel < op.outputChannels ? op.weights.x / 8 + channel * taps * (cin / 4) : -1;
+    }
+
+    int subgroup = int(gl_SubgroupID);
+    int rowOffset = subgroup / 2 * 32;
+    int columnOffset = subgroup % 2 * 32;
+    coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> sum[2][2];
+    [[unroll]] for (int i = 0; i < 2; ++i)
+        [[unroll]] for (int j = 0; j < 2; ++j)
+            sum[i][j] = coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0.0);
+
+    for (int tap = 0; tap < taps; ++tap) {
+        int dy = tap / op.kernelSize - pad;
+        int dx = tap % op.kernelSize - pad;
+        int shift = (dy * op.w + dx) * op.channels.x;
+        for (int k = 0; k < cin; k += BK) {
+            int depth = k + 4 * quartet;
+            bool depthInside = depth < cin;
+            int channel = op.offsets.x + op.channelOffset + depth;
+            [[unroll]] for (int r = 0; r < 4; ++r) {
+                int row = lane / 8 + 16 * r;
+                int x = rowX[r] + dx;
+                int y = rowY[r] + dy;
+                bool inside = depthInside && rowPixel[r] >= 0 && x >= 0 && x < op.w && y >= 0 && y < op.h;
+                imageTile[row * STRIDE + quartet] = inside
+                    ? activations[(rowPixel[r] * op.channels.x + shift + channel) / 4]
+                    : f16vec4(0);
+                weightTile[row * STRIDE + quartet] = depthInside && weightRow[r] >= 0
+                    ? filters[weightRow[r] + (tap * cin + depth) / 4]
+                    : f16vec4(0);
+            }
+            barrier();
+            [[unroll]] for (int kk = 0; kk < BK / 4; kk += M / 4) {
+                coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> a[2];
+                coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> b[2];
+                [[unroll]] for (int i = 0; i < 2; ++i)
+                    coopMatLoad(a[i], imageTile, uint((rowOffset + M * i) * STRIDE + kk), uint(STRIDE),
+                                gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for (int j = 0; j < 2; ++j)
+                    coopMatLoad(b[j], weightTile, uint((columnOffset + M * j) * STRIDE + kk), uint(STRIDE),
+                                gl_CooperativeMatrixLayoutColumnMajor);
+                [[unroll]] for (int i = 0; i < 2; ++i)
+                    [[unroll]] for (int j = 0; j < 2; ++j)
+                        sum[i][j] = coopMatMulAdd(a[i], b[j], sum[i][j]);
+            }
+            barrier();
+        }
+    }
+
+    [[unroll]] for (int i = 0; i < 2; ++i)
+        [[unroll]] for (int j = 0; j < 2; ++j)
+            coopMatStore(sum[i][j], resultTile,
+                         uint((rowOffset + M * i) * RESULT_STRIDE + columnOffset + M * j),
+                         uint(RESULT_STRIDE), gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+
+    for (int i = lane; i < BM * BN / 4; i += 128) {
+        int row = i / (BN / 4);
+        int column = 4 * (i % (BN / 4));
+        int p = pixelBase + row;
+        int outputChannel = channelBase + column;
+        if (p >= pixels || outputChannel >= op.outputChannels) continue;
+        int r = row * RESULT_STRIDE + column;
+        vec4 value = vec4(resultTile[r], resultTile[r + 1], resultTile[r + 2], resultTile[r + 3]);
+        if (op.weights.y >= 0) value += vec4(filters[op.weights.y / 8 + outputChannel / 4]);
+        if (applySilu) {
+            value = vec4(f16vec4(value));
+            value *= vec4(sigmoid(value.x), sigmoid(value.y), sigmoid(value.z), sigmoid(value.w));
+        }
+        activations[(op.outputOffset + p * op.outputChannels + outputChannel) / 4] = f16vec4(value);
+    }
+}

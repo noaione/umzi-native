@@ -80,8 +80,11 @@ enum Pipe {
     LocalQuartet,
     /// `inception_quartet.comp`: the Inception gate four channels per invocation.
     InceptionQuartet,
+    /// `conv_coopmat.comp`, then its SiLU variant.
+    Coopmat,
+    CoopmatSilu,
 }
-const PIPELINE_COUNT: usize = Pipe::InceptionQuartet as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::CoopmatSilu as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -94,7 +97,7 @@ const GEMM_PIPES: [Pipe; 8] = [
 ];
 
 /// Kernel options in declaration order; `reference` disables all but `profile`.
-const OPTION_NAMES: [&str; 16] = [
+const OPTION_NAMES: [&str; 17] = [
     "reference",
     "profile",
     "fast_convolution",
@@ -111,6 +114,7 @@ const OPTION_NAMES: [&str; 16] = [
     "winograd_convolution",
     "winograd_input_reuse",
     "gemm_convolution",
+    "coopmat_convolution",
 ];
 
 #[derive(Clone, Copy)]
@@ -143,6 +147,7 @@ option_accessors!(
     winograd_convolution = 13,
     winograd_input_reuse = 14,
     gemm_convolution = 15,
+    coopmat_convolution = 16,
 );
 
 impl Options {
@@ -434,6 +439,7 @@ impl Gaterv3VulkanSession {
                 .supports_fp16_matrix(selected, MATRIX_TILE as u32)
                 .map_err(vk_err)?;
         options.set(11, matrix);
+        options.set(16, options.coopmat_convolution() && matrix);
         options.set(5, options.subgroup_norm() && selected.subgroup32_arithmetic);
         // norm_quartet.comp fuses without subgroups on FP16 storage.
         options.set(
@@ -661,8 +667,22 @@ impl Gaterv3VulkanSession {
             .data(&silu_bytes);
 
         let mut build = |pipe: Pipe, code: &[u8], spec: Option<&vk::SpecializationInfo>| {
-            self.pipelines[pipe as usize] =
-                context.create_pipeline(self.pipeline_layout, self.pipeline_cache, code, spec)?;
+            // Cooperative-matrix shaders index four 32-wide subgroups.
+            let subgroup32 = matches!(
+                pipe,
+                Pipe::MatrixSpatial
+                    | Pipe::MatrixSilu
+                    | Pipe::MatrixProjection
+                    | Pipe::Coopmat
+                    | Pipe::CoopmatSilu
+            );
+            self.pipelines[pipe as usize] = context.create_pipeline(
+                self.pipeline_layout,
+                self.pipeline_cache,
+                code,
+                spec,
+                subgroup32,
+            )?;
             umzi_vulkan::Result::Ok(())
         };
         if !o.fast_convolution() {
@@ -706,6 +726,14 @@ impl Gaterv3VulkanSession {
                         Some(&epilogue),
                     )?;
                 }
+            }
+            if o.coopmat_convolution() {
+                build(Pipe::Coopmat, shaders::GATERV3_CONV_COOPMAT, None)?;
+                build(
+                    Pipe::CoopmatSilu,
+                    shaders::GATERV3_CONV_COOPMAT,
+                    Some(&epilogue),
+                )?;
             }
             if o.gemm_convolution() {
                 for (i, &pipe) in GEMM_PIPES.iter().enumerate() {
@@ -1079,6 +1107,39 @@ impl Gaterv3VulkanSession {
             let pixels = n * out.pixels();
             let elements = n * out.elements();
             match op.kind {
+                OpKind::Conv
+                    if o.coopmat_convolution()
+                        && self.winograd_weights[index] < 0
+                        // Shallow or narrow layers leave the 32-deep, 64-wide tiles half empty;
+                        // GEMM and the projections are faster there (RTX 3050, both models).
+                        && input.c - op.y >= 64
+                        && out.c >= 64
+                        && (input.c - op.y) % 4 == 0
+                        && input.c % 4 == 0
+                        && out.c % 4 == 0
+                        && (push.offsets[0] + op.y) % 4 == 0
+                        && push.output_offset % 4 == 0 =>
+                {
+                    let mut silu = false;
+                    if op.x == 3
+                        && o.fuse_silu()
+                        && let Some(next) = next
+                        && next.kind == OpKind::Silu
+                        && uses[op.out as usize] == 1
+                        && offset(next.out) % 4 == 0
+                    {
+                        silu = true;
+                        push.output_offset = offset(next.out);
+                        index += 1;
+                    }
+                    let pipe = if silu {
+                        Pipe::CoopmatSilu
+                    } else {
+                        Pipe::Coopmat
+                    };
+                    let groups = ceil_div(pixels, 64) * ceil_div(out.c, 64);
+                    record(&mut plan, pipe, &push, groups)?;
+                }
                 OpKind::Conv
                     if o.gemm_convolution()
                         && self.winograd_weights[index] < 0

@@ -100,6 +100,8 @@ pub struct Context {
     pub fence: vk::Fence,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub limits: vk::PhysicalDeviceLimits,
+    /// Pipelines that assume 32-wide subgroups must request that size on this device.
+    require_subgroup32: bool,
 }
 
 impl Context {
@@ -144,6 +146,7 @@ impl Context {
             fence: vk::Fence::null(),
             memory: vk::PhysicalDeviceMemoryProperties::default(),
             limits: vk::PhysicalDeviceLimits::default(),
+            require_subgroup32: false,
         })
     }
 
@@ -234,7 +237,7 @@ impl Context {
         if self.instance_version < vk::API_VERSION_1_3
             || info.api_version < vk::API_VERSION_1_3
             || !info.cooperative_matrix
-            || info.subgroup_size != 32
+            || !self.subgroup32_available(adapter)
         {
             return Ok(false);
         }
@@ -281,6 +284,28 @@ impl Context {
         }))
     }
 
+    /// Whether compute pipelines can run with 32-wide subgroups: the default size, or one
+    /// requested through Vulkan 1.3 subgroup size control (AMD defaults to 64).
+    fn subgroup32_available(&self, adapter: &Adapter) -> bool {
+        if adapter.info.subgroup_size == 32 {
+            return true;
+        }
+        let instance = &self.instance;
+        let mut features13 = vk::PhysicalDeviceVulkan13Features::default();
+        let mut features = vk::PhysicalDeviceFeatures2::default().push(&mut features13);
+        unsafe { instance.get_physical_device_features2(adapter.handle, &mut features) };
+        let mut control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push(&mut control);
+        unsafe { instance.get_physical_device_properties2(adapter.handle, &mut properties) };
+        features13.subgroup_size_control != 0
+            && features13.compute_full_subgroups != 0
+            && control.min_subgroup_size <= 32
+            && control.max_subgroup_size >= 32
+            && control
+                .required_subgroup_size_stages
+                .contains(vk::ShaderStageFlags::COMPUTE)
+    }
+
     pub fn open_device(
         &mut self,
         adapter: &Adapter,
@@ -318,6 +343,15 @@ impl Context {
             .push(&mut features11);
         if cooperative_matrix {
             info = info.push(&mut matrix);
+        }
+        // Cooperative-matrix shaders assume 32-wide subgroups; supports_fp16_matrix has
+        // checked that the size can be requested when it is not the default.
+        self.require_subgroup32 = cooperative_matrix && adapter.info.subgroup_size != 32;
+        let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
+            .subgroup_size_control(true)
+            .compute_full_subgroups(true);
+        if self.require_subgroup32 {
+            info = info.push(&mut features13);
         }
         let device = unsafe { instance.create_device(adapter.handle, &info, None) }
             .check("Create Vulkan device")?;
@@ -422,6 +456,7 @@ impl Context {
         cache: vk::PipelineCache,
         spirv: &[u8],
         specialization: Option<&vk::SpecializationInfo>,
+        subgroup32: bool,
     ) -> Result<vk::Pipeline> {
         let device = self.device();
         let code = ash::util::read_spv(&mut std::io::Cursor::new(spirv))
@@ -435,6 +470,13 @@ impl Context {
             .name(c"main");
         if let Some(specialization) = specialization {
             stage = stage.specialization_info(specialization);
+        }
+        let mut required = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
+            .required_subgroup_size(32);
+        if subgroup32 && self.require_subgroup32 {
+            stage = stage
+                .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
+                .push(&mut required);
         }
         let info = [vk::ComputePipelineCreateInfo::default()
             .stage(stage)
