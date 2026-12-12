@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, contextmanager
 from multiprocessing.connection import Connection
 from pathlib import Path
 from threading import Event, Thread
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 import numpy as np
 import torch
@@ -36,7 +36,8 @@ TILE = 128
 BATCH = 16
 CHECKPOINT = ROOT / "models/1x_umzi_digital_decompress_gaterv3_1.pth"
 
-Call = Callable[[torch.Tensor], torch.Tensor]
+# Host-tiled runners take a CPU NCHW tensor; GPU-tiled runners take a uint8 HWC page.
+Call = Callable[[Any], torch.Tensor]
 Runner = Callable[[int], AbstractContextManager[tuple[Call, dict]]]
 TORCH_DTYPES = {"fp32": torch.float32, "fp16": torch.float16}
 NUMPY_DTYPES = {"fp32": np.float32, "fp16": np.float16}
@@ -46,14 +47,17 @@ class Case(NamedTuple):
     backend: str
     precision: str
     device_index: int = 0
+    # "gpu": the native session tiles uint8 pages itself with run_tiled.
+    tiler: str = "host"
 
     def label(self, torch_device: str) -> str:
+        suffix = "_gpu_tiler" if self.tiler == "gpu" else ""
         if self.backend == "torch":
             return f"torch_{torch_device}_{self.precision}"
         if self.backend == "vulkan":
-            return f"vulkan_device{self.device_index}_{self.precision}"
+            return f"vulkan_device{self.device_index}_{self.precision}{suffix}"
         if self.backend == "native-cuda":
-            return f"native_cuda_{self.precision}"
+            return f"native_cuda_{self.precision}{suffix}"
         return f"onnxruntime_{self.backend}_{self.precision}"
 
 
@@ -62,6 +66,7 @@ class Page(NamedTuple):
     height: int
     width: int
     tiles: list[tuple[int, int, torch.Tensor]]
+    pixels: np.ndarray  # uint8 HWC page, for the GPU tiler
 
 
 class ImageTiming(TypedDict):
@@ -91,8 +96,15 @@ def digest(path: Path) -> str:
 
 def load_page(path: Path) -> Page:
     with Image.open(path) as image:
+        pixels = np.ascontiguousarray(np.asarray(image.convert("RGB")))
         sample = tensor_image(image)
-    return Page(path.name, sample.shape[2], sample.shape[3], patches(sample, TILE))
+    return Page(path.name, sample.shape[2], sample.shape[3], patches(sample, TILE), pixels)
+
+
+def tile_pixels(tile: torch.Tensor) -> np.ndarray:
+    """A replicate-padded host tile back as the uint8 HWC page the GPU tiler takes."""
+    values = tile[0].permute(1, 2, 0).numpy() * 255
+    return np.ascontiguousarray(np.rint(values).astype(np.uint8))
 
 
 def load_pages(directory: Path) -> list[Page]:
@@ -225,6 +237,18 @@ def open_runner(args: argparse.Namespace, case: Case, batch: int) -> Generator[t
             kernel_options=args.vulkan_options if vulkan else {},
         )
         with InferenceSession(args.model, options) as session:
+            if case.tiler == "gpu":
+                run_tiled = session.run_tiled
+
+                # Takes a uint8 HWC page; tiling, normalization and blending run on the GPU.
+                def run_page(page: np.ndarray) -> torch.Tensor:
+                    output = run_tiled(
+                        page, tile_size=TILE, batch_size=batch, overlap=0, tiling="fixed", output_dtype=np.float32
+                    )
+                    return torch.from_numpy(output).permute(2, 0, 1).unsqueeze(0)
+
+                yield run_page, {"tiler": "gpu run_tiled, fixed layout, overlap 0"}
+                return
             session.prepare((batch, 3, TILE, TILE))
             dtype = np.float32 if vulkan else np.float16
             yield native_call(session, dtype), session.get_session_info()
@@ -259,12 +283,15 @@ def open_runner(args: argparse.Namespace, case: Case, batch: int) -> Generator[t
 def memory_worker(connection: Connection, args: argparse.Namespace, case: Case, image: Path, batch: int) -> None:
     try:
         torch.set_num_threads(4)
-        tiles = load_page(image).tiles
+        page = load_page(image)
+        tiles = page.tiles
         stride = batch
         inputs = [
             batch_sample(tiles[i : i + stride]) if batch == BATCH else tiles[i][2]
             for i in range(0, min(len(tiles), 3 * stride), stride)
         ]
+        if case.tiler == "gpu":
+            inputs = [page.pixels] if batch == BATCH else [tile_pixels(tile[2]) for tile in tiles[:3]]
         if sys.platform == "darwin":
             # This wraps Metal's process-wide currentAllocatedSize. It also
             # observes allocations made by the Vulkan and WebGPU Metal drivers.
@@ -348,6 +375,7 @@ def evaluate(
     ssimulacra2: str,
     *,
     is_reference: bool = False,
+    gpu_tiler: bool = False,
 ) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     image_rows: list[ImageTiming] = []
@@ -357,11 +385,17 @@ def evaluate(
     total_squared_error = 0.0
     with open_call(BATCH) as (run_batch, batch_info):
         for _ in range(warmup):
-            run_batch(batch_sample(pages[0].tiles[:BATCH]))
+            run_batch(pages[0].pixels if gpu_tiler else batch_sample(pages[0].tiles[:BATCH]))
         for page in pages:
             result = torch.empty((1, 3, page.height, page.width), dtype=torch.float32)
             elapsed = 0.0
-            for start in range(0, len(page.tiles), BATCH):
+            if gpu_tiler:
+                started = time.perf_counter()
+                result = run_batch(page.pixels)
+                elapsed = time.perf_counter() - started
+                if not torch.isfinite(result).all():
+                    raise RuntimeError(f"Nonfinite GPU-tiled batch-{BATCH} output on {page.name}")
+            for start in range(0, 0 if gpu_tiler else len(page.tiles), BATCH):
                 group = page.tiles[start : start + BATCH]
                 inputs = batch_sample(group)
                 started = time.perf_counter()
@@ -412,10 +446,11 @@ def evaluate(
     del run_batch
     with open_call(1) as (run_single, single_info):
         for _ in range(warmup):
-            run_single(pages[0].tiles[0][2])
+            run_single(tile_pixels(pages[0].tiles[0][2]) if gpu_tiler else pages[0].tiles[0][2])
         for page, row in zip(pages, image_rows, strict=True):
             samples = []
-            for index, (top, left, patch) in enumerate(page.tiles):
+            for index, (top, left, tile) in enumerate(page.tiles):
+                patch = tile_pixels(tile) if gpu_tiler else tile
                 started = time.perf_counter()
                 restored = run_single(patch)
                 seconds = time.perf_counter() - started
@@ -454,6 +489,33 @@ def evaluate(
         "quality": quality_rows,
         "setup": {"batch16": batch_info, "batch1": single_info},
     }
+
+
+def load_reference(
+    args: argparse.Namespace, pages: list[Page], device: torch.device, reference: dict[str, torch.Tensor]
+) -> dict[str, str]:
+    """Loads cached Torch FP32 outputs, computing (untimed) and saving any that are missing."""
+    args.reference.mkdir(parents=True, exist_ok=True)
+    model: torch.nn.Module | None = None
+    hashes = {}
+    for page in pages:
+        cache = args.reference / f"{page.name}.npy"
+        if not cache.exists():
+            if model is None:
+                model, _ = load_model(args.checkpoint, device=device, dtype=torch.float32)
+            run = torch_call(model, device, torch.float32)
+            result = torch.empty((1, 3, page.height, page.width), dtype=torch.float32)
+            for start in range(0, len(page.tiles), BATCH):
+                group = page.tiles[start : start + BATCH]
+                restored = run(batch_sample(group))
+                for index, (top, left, _) in enumerate(group):
+                    h, w = min(TILE, page.height - top), min(TILE, page.width - left)
+                    result[:, :, top : top + h, left : left + w] = restored[index : index + 1, :, :h, :w]
+            np.save(cache, result.numpy())
+            image_tensor(result).save(args.reference / f"{page.name}.png")
+        reference[page.name] = torch.from_numpy(np.load(cache))
+        hashes[page.name] = hashlib.sha256(reference[page.name].numpy().tobytes()).hexdigest()
+    return {"directory": str(args.reference), **{f"{name}_raw_float_sha256": h for name, h in hashes.items()}}
 
 
 def parse_vulkan_options(entries: list[str]) -> dict[str, int]:
@@ -497,6 +559,17 @@ def parse_args() -> argparse.Namespace:
         nargs="+",
         choices=("vulkan", "torch", "webgpu", "native-cuda", "rtx"),
         default=["vulkan", "torch", "webgpu"],
+    )
+    parser.add_argument(
+        "--tiler",
+        choices=("host", "gpu", "both"),
+        default="host",
+        help="Tile native Vulkan and CUDA runs on the host, with the GPU page tiler, or both",
+    )
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        help="Directory of cached Torch FP32 reference outputs (<image>.npy and .png); filled when missing",
     )
     parser.add_argument("--ssimulacra2", default="ssimulacra2")
     parser.add_argument("--warmup", type=int, default=2)
@@ -550,7 +623,9 @@ def main() -> int:
         "tile": TILE,
         "throughput_batch": BATCH,
         "batch1_latency_batch": 1,
-        "timing_boundary": "CPU tensor to synchronized CPU float32 output; tiling and rendering are excluded",
+        "timing_boundary": "Host tiler: CPU tensor to synchronized CPU float32 output; tiling and rendering are"
+        " excluded. GPU tiler: uint8 page (or uint8 tile for batch 1) to synchronized float32 page; GPU tiling"
+        " is included",
         "warmup_calls_per_shape": args.warmup,
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -563,8 +638,10 @@ def main() -> int:
         "variants": {},
     }
     reports = report["variants"]
-    reference_dir = args.output / f"torch_{device.type}_fp32"
+    reference_dir = args.reference or args.output / f"torch_{device.type}_fp32"
     reference: dict[str, torch.Tensor] = {}
+    if args.reference:
+        report["reference"] = load_reference(args, pages, device, reference)
 
     def save() -> None:
         path = args.output / "report.json"
@@ -573,11 +650,12 @@ def main() -> int:
         staging.replace(path)
 
     reference_case = Case("torch", "fp32")
-    cases = [reference_case]
+    cases = [] if args.reference else [reference_case]
+    tilers = ["host", "gpu"] if args.tiler == "both" else [args.tiler]
     if "torch" in args.backends:
         cases.append(Case("torch", "fp16"))
     if "native-cuda" in args.backends:
-        cases.append(Case("native-cuda", "fp16"))
+        cases.extend(Case("native-cuda", "fp16", tiler=tiler) for tiler in tilers)
     if "webgpu" in args.backends:
         cases.extend(
             Case("webgpu", precision) for precision in dict.fromkeys(args.webgpu_precision or ["fp32", "fp16"])
@@ -601,7 +679,9 @@ def main() -> int:
             ):
                 precisions.append("fp16")
             cases.extend(
-                Case("vulkan", precision, index) for precision in dict.fromkeys(args.vulkan_precision or precisions)
+                Case("vulkan", precision, index, tiler)
+                for precision in dict.fromkeys(args.vulkan_precision or precisions)
+                for tiler in tilers
             )
 
     metal = sys.platform == "darwin" and device.type == "mps"
@@ -624,6 +704,7 @@ def main() -> int:
                 reference_dir,
                 tool,
                 is_reference=is_reference,
+                gpu_tiler=case.tiler == "gpu",
             )
         except (ImportError, MemoryError, OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
             if is_reference:

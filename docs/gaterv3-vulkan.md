@@ -146,6 +146,71 @@ The previous round measured Vulkan FP16 at 2.366 MPx/s and 8.79 ms.
 | CUDA FP16 | page-005.jpg | 4.514 | 4.76 | 71.76 | 90.76 |
 | CUDA FP16 | page-009.jpg | 4.917 | 5.06 | 71.20 | 90.93 |
 
+### Original checkpoint, host tiler vs GPU tiler (RTX 3050 Laptop, rerun)
+
+All five runs were done one after another in a single invocation:
+
+```powershell
+C:\Python314\python.exe scripts/benchmark_vulkan.py `
+  --model output/vulkan/original.ummodel --output output/vulkan/compare3/original `
+  --reference output/vulkan/compare3/reference --backends webgpu native-cuda vulkan `
+  --tiler both --webgpu-precision fp16 --webgpu-backend Vulkan --webgpu-vendor-id 0x10de `
+  --vulkan-precision fp16 --ssimulacra2 C:/Tools/imaging/ssimulacra2.exe
+```
+
+- **Reference.** Torch CUDA FP32 was not benchmarked again. `--reference` computed its outputs
+  once without timing and cached them as `.npy`. Their raw-float SHA-256 hashes match the
+  `compare2` reference on all three pages.
+- **Host tiler.** It times a CPU NCHW batch to synchronized FP32 output; tiling and rendering
+  are excluded.
+- **GPU tiler.** It times `run_tiled` from a uint8 page to a synchronized FP32 page, fixed
+  layout, overlap 0. Batch-1 tile latency times each tile separately as a 128×128 uint8 page
+  in a synchronized `run_tiled(batch_size=1)` call.
+
+| Runner | Tiler | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 | VRAM b16 (MiB) | VRAM b1 (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| ORT WebGPU FP16 | host | 1.081 | 29.66 | 72.43 | 91.96 | 819 | 157 |
+| CUDA FP16 | host | 4.796 | 4.86 | 71.59 | 91.93 | 242 | 150 |
+| CUDA FP16 | GPU | 4.971 | 4.65 | 65.78 | 91.56 | 242 | 150 |
+| Vulkan FP16 | host | 2.851 | 8.12 | 80.52 | 92.25 | 217 | 92 |
+| Vulkan FP16 | GPU | 2.821 | 8.22 | 66.89 | 91.68 | 257 | 92 |
+
+Per image (batch-16 page time and throughput, average batch-1 tile latency):
+
+| Runner | Tiler | Image | Batch-16 ms | Batch-16 MPx/s | Batch-1 ms/tile | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---|---|---:|---:|---:|---:|---:|
+| ORT WebGPU FP16 | host | page-001.jpg | 2570.6 | 1.092 | 30.25 | 74.01 | 94.24 |
+| ORT WebGPU FP16 | host | page-005.jpg | 2573.3 | 1.091 | 29.52 | 71.97 | 90.61 |
+| ORT WebGPU FP16 | host | page-009.jpg | 2650.6 | 1.059 | 29.21 | 71.67 | 91.04 |
+| CUDA FP16 | host | page-001.jpg | 621.5 | 4.518 | 5.34 | 71.83 | 94.11 |
+| CUDA FP16 | host | page-005.jpg | 569.8 | 4.928 | 4.63 | 71.76 | 90.76 |
+| CUDA FP16 | host | page-009.jpg | 565.2 | 4.969 | 4.63 | 71.20 | 90.93 |
+| CUDA FP16 | GPU | page-001.jpg | 553.9 | 5.069 | 4.50 | 63.06 | 93.23 |
+| CUDA FP16 | GPU | page-005.jpg | 592.1 | 4.742 | 4.48 | 68.50 | 90.63 |
+| CUDA FP16 | GPU | page-009.jpg | 548.6 | 5.118 | 4.98 | 68.05 | 90.82 |
+| Vulkan FP16 | host | page-001.jpg | 1008.1 | 2.786 | 8.12 | 80.12 | 94.31 |
+| Vulkan FP16 | host | page-005.jpg | 970.7 | 2.893 | 8.10 | 84.26 | 91.07 |
+| Vulkan FP16 | host | page-009.jpg | 976.4 | 2.876 | 8.13 | 78.82 | 91.38 |
+| Vulkan FP16 | GPU | page-001.jpg | 981.3 | 2.861 | 8.10 | 63.55 | 93.24 |
+| Vulkan FP16 | GPU | page-005.jpg | 973.7 | 2.884 | 8.33 | 71.02 | 90.69 |
+| Vulkan FP16 | GPU | page-009.jpg | 1031.3 | 2.723 | 8.23 | 70.28 | 91.10 |
+
+The GPU-tiler PSNR is lower because of edge padding, not precision:
+
+- The pages are 1404×2000, so the last tile column and row extend past the page.
+- The host tiler (and the reference) fills those pixels by replicating the border. The GPU
+  tiler's fixed layout at overlap 0 fills them with the background colour (white). CUDA and
+  Vulkan do the same.
+- Restricted to the 1280×1920 region of whole tiles, the GPU tiler matches the host-tiler
+  numbers:
+  - CUDA: 71.70, 71.74 and 71.17 dB.
+  - Vulkan: 79.86, 84.35 and 78.69 dB.
+
+At batch 16 the GPU tiler is about as fast as the host tiler on both backends. The host
+timing excludes tiling, the GPU timing includes it, and the remaining differences are within
+run-to-run noise. The Vulkan GPU tiler adds about 40 MiB of VRAM at batch 16 for its page
+buffers.
+
 ### Intel UHD (iGPU, IDC, first port)
 
 | Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
