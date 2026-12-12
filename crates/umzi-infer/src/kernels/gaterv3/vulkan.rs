@@ -74,8 +74,10 @@ enum Pipe {
     Gemm64Silu,
     /// `pointwise.comp`: element.comp's per-element kinds, four channels per invocation.
     Pointwise,
+    /// `norm_quartet.comp`: RMSNorm and fused residual norm without subgroup operations.
+    NormQuartet,
 }
-const PIPELINE_COUNT: usize = Pipe::Pointwise as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::NormQuartet as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -206,6 +208,29 @@ const PROFILE_NAMES: [&str; 21] = [
     "gpu_conv3_ns",
     "gpu_fused_residual_norm_ns",
 ];
+
+/// Whether `norm_quartet.comp` can run this Rms or fused residual norm.
+fn quartet_norm(o: Options, push: &Push) -> bool {
+    o.fp16_storage()
+        && push.output_channels % 4 == 0
+        && push.output_channels <= 2048
+        && push.output_offset % 4 == 0
+        && push.weights.iter().all(|&w| w < 0 || w % 4 == 0)
+        && push
+            .offsets
+            .iter()
+            .all(|&offset| offset < 0 || offset % 4 == 0)
+}
+
+/// Invocations per pixel in `norm_quartet.comp`; the shader computes the same value.
+fn norm_threads(channels: i32) -> i32 {
+    let quartets = channels / 4;
+    let mut threads = 64;
+    while threads > quartets || quartets % threads != 0 {
+        threads >>= 1;
+    }
+    threads
+}
 
 /// Smallest 1×1 input depth routed to `conv_gemm.comp` (measured on RTX 3050, IDC/Original).
 const GEMM_MIN_PROJECTION_DEPTH: i32 = 64;
@@ -406,7 +431,11 @@ impl Gaterv3VulkanSession {
                 .map_err(vk_err)?;
         options.set(11, matrix);
         options.set(5, options.subgroup_norm() && selected.subgroup32_arithmetic);
-        options.set(6, options.fuse_residual_norm() && options.subgroup_norm());
+        // norm_quartet.comp fuses without subgroups on FP16 storage.
+        options.set(
+            6,
+            options.fuse_residual_norm() && (options.subgroup_norm() || options.fp16_storage()),
+        );
         options.set(4, options.fuse_silu() && options.fast_convolution());
         context
             .open_device(
@@ -729,6 +758,7 @@ impl Gaterv3VulkanSession {
         )?;
         if half {
             build(Pipe::Pointwise, shaders::GATERV3_POINTWISE, None)?;
+            build(Pipe::NormQuartet, shaders::GATERV3_NORM_QUARTET, None)?;
         }
         build(
             Pipe::Reduction,
@@ -983,7 +1013,8 @@ impl Gaterv3VulkanSession {
                 if push.kind == OpKind::Conv as i32 && push.kernel_size == 3 {
                     stage = CONV3_STAGE;
                 }
-                if pipe == Pipe::Norm && push.kind != OpKind::Rms as i32 {
+                if matches!(pipe, Pipe::Norm | Pipe::NormQuartet) && push.kind != OpKind::Rms as i32
+                {
                     stage = FUSED_NORM_STAGE;
                 }
                 plan.dispatch_stages.push(stage);
@@ -1157,6 +1188,10 @@ impl Gaterv3VulkanSession {
                         }
                     }
                 }
+                OpKind::Rms if quartet_norm(o, &push) => {
+                    let groups = ceil_div(pixels, 64 / norm_threads(out.c));
+                    record(&mut plan, Pipe::NormQuartet, &push, groups)?;
+                }
                 OpKind::Rms => {
                     if o.subgroup_norm() {
                         record(&mut plan, Pipe::Norm, &push, ceil_div(pixels, 2))?;
@@ -1218,7 +1253,16 @@ impl Gaterv3VulkanSession {
                     push.output_offset = offset(next.out);
                     push.weights[1] = next.weight[0];
                     push.weights[2] = next.weight[1];
-                    record(&mut plan, Pipe::Norm, &push, ceil_div(pixels, 2))?;
+                    if quartet_norm(o, &push) {
+                        let groups = ceil_div(pixels, 64 / norm_threads(out.c));
+                        record(&mut plan, Pipe::NormQuartet, &push, groups)?;
+                    } else if o.subgroup_norm() {
+                        record(&mut plan, Pipe::Norm, &push, ceil_div(pixels, 2))?;
+                    } else {
+                        return Err(Recorded::Infer(InferError::Unimplemented(
+                            "fused residual norm needs FP16 storage alignment or subgroups",
+                        )));
+                    }
                     index += 1;
                 }
                 OpKind::LocalSkip
