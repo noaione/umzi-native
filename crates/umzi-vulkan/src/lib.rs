@@ -59,6 +59,7 @@ pub struct AdapterInfo {
     pub subgroup_size: u32,
     pub shader_float16: bool,
     pub storage_buffer16: bool,
+    pub storage_buffer8: bool,
     pub cooperative_matrix: bool,
     pub max_storage_buffer_range: u32,
     pub max_workgroup_invocations: u32,
@@ -102,6 +103,8 @@ pub struct Context {
     pub limits: vk::PhysicalDeviceLimits,
     /// Pipelines that assume 32-wide subgroups must request that size on this device.
     require_subgroup32: bool,
+    /// storageBuffer8BitAccess is enabled, for 8-bit page buffers.
+    pub storage8: bool,
 }
 
 impl Context {
@@ -147,6 +150,7 @@ impl Context {
             memory: vk::PhysicalDeviceMemoryProperties::default(),
             limits: vk::PhysicalDeviceLimits::default(),
             require_subgroup32: false,
+            storage8: false,
         })
     }
 
@@ -215,6 +219,7 @@ impl Context {
                 subgroup_size: subgroup.subgroup_size,
                 shader_float16: features12.shader_float16 != 0,
                 storage_buffer16: features11.storage_buffer16_bit_access != 0,
+                storage_buffer8: features12.storage_buffer8_bit_access != 0,
                 cooperative_matrix: has_extension(&extensions, ash::khr::cooperative_matrix::NAME),
                 max_storage_buffer_range: limits.max_storage_buffer_range,
                 max_workgroup_invocations: limits.max_compute_work_group_invocations,
@@ -324,6 +329,7 @@ impl Context {
             vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
         let mut features12 = vk::PhysicalDeviceVulkan12Features::default()
             .shader_float16(arithmetic16)
+            .storage_buffer8_bit_access(adapter.info.storage_buffer8)
             .vulkan_memory_model(cooperative_matrix);
         let mut features11 =
             vk::PhysicalDeviceVulkan11Features::default().storage_buffer16_bit_access(storage16);
@@ -347,6 +353,7 @@ impl Context {
         // Cooperative-matrix shaders assume 32-wide subgroups; supports_fp16_matrix has
         // checked that the size can be requested when it is not the default.
         self.require_subgroup32 = cooperative_matrix && adapter.info.subgroup_size != 32;
+        self.storage8 = adapter.info.storage_buffer8;
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
             .subgroup_size_control(true)
             .compute_full_subgroups(true);
@@ -367,9 +374,17 @@ impl Context {
     }
 
     pub fn allocate_command(&self) -> Result<vk::CommandBuffer> {
+        self.allocate_level(vk::CommandBufferLevel::PRIMARY)
+    }
+
+    pub fn allocate_secondary(&self) -> Result<vk::CommandBuffer> {
+        self.allocate_level(vk::CommandBufferLevel::SECONDARY)
+    }
+
+    fn allocate_level(&self, level: vk::CommandBufferLevel) -> Result<vk::CommandBuffer> {
         let info = vk::CommandBufferAllocateInfo::default()
             .command_pool(self.pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
+            .level(level)
             .command_buffer_count(1);
         let buffers = unsafe { self.device().allocate_command_buffers(&info) }
             .check("Allocate Vulkan command buffer")?;

@@ -5,16 +5,19 @@ use std::time::Instant;
 
 use half::f16;
 use umzi_common::model::{Dtype, IoDesc, TensorDesc};
-use umzi_common::{ModelInfo, ModelPackage, Precision, Shape, TilingConstraints};
+use umzi_common::{ModelInfo, ModelPackage, Precision, Shape, TilingConstraints, TilingOptions};
 use umzi_cuda::sys::cuda::CUstream;
 use umzi_vulkan::ash::vk;
 use umzi_vulkan::{Buffer, Check, Context, NVIDIA_VENDOR, VulkanError, shaders};
 
 use super::network::{GateShape, ModelFile, OpKind};
-use crate::error::{InferError, Result};
+use crate::error::{InferError, Result, vk_err};
 use crate::kernel::KernelSession;
 use crate::kernels::flag_option;
 use crate::session::{CacheStatus, MemoryInfo, SessionInfo, SessionOptions};
+use crate::tiler::PageBuffers;
+use crate::tiling::plan_page;
+use crate::vulkan_tiler::{ModelBatch, VulkanTiler};
 
 /// Push constants shared by every GateRV3 shader (`schedule.glsl`).
 #[repr(C)]
@@ -296,15 +299,6 @@ fn transform_winograd_filters(source: &[u8], destination: &mut [u8], row_major_o
     }
 }
 
-fn vk_err(err: VulkanError) -> InferError {
-    match err {
-        VulkanError::OutOfMemory(message) => {
-            InferError::OutOfMemory(format!("{message}; try a smaller tile or batch"))
-        }
-        other => InferError::InvalidArgument(other.to_string()),
-    }
-}
-
 fn ms_since(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
@@ -318,6 +312,11 @@ struct Prepared {
     staging: Buffer,
     descriptor_pool: vk::DescriptorPool,
     command: vk::CommandBuffer,
+    /// The model's dispatches as a secondary command buffer: `command` wraps it in
+    /// the staging copies, and the page tiler runs it once per batch.
+    core: vk::CommandBuffer,
+    arena_bytes: u64,
+    output_offset: u64,
     queries: vk::QueryPool,
     dispatch_stages: Vec<usize>,
     timestamps: Vec<u64>,
@@ -335,8 +334,10 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
-            if self.command != vk::CommandBuffer::null() {
-                self.device.free_command_buffers(self.pool, &[self.command]);
+            for command in [self.command, self.core] {
+                if command != vk::CommandBuffer::null() {
+                    self.device.free_command_buffers(self.pool, &[command]);
+                }
             }
             self.device.destroy_query_pool(self.queries, None);
             self.device
@@ -347,6 +348,7 @@ impl Drop for Prepared {
 
 pub struct Gaterv3VulkanSession {
     // Field order is drop order: per-shape state and buffers before the device.
+    tiler: Option<VulkanTiler>,
     prepared: Option<Prepared>,
     weights: Buffer,
     descriptor_layout: vk::DescriptorSetLayout,
@@ -364,6 +366,7 @@ pub struct Gaterv3VulkanSession {
 
 impl Drop for Gaterv3VulkanSession {
     fn drop(&mut self) {
+        self.tiler = None;
         self.prepared = None;
         let device = self.context.device();
         unsafe {
@@ -596,6 +599,7 @@ impl Gaterv3VulkanSession {
         .check("Create Vulkan descriptor layout")
         .map_err(vk_err)?;
         let mut session = Self {
+            tiler: None,
             prepared: None,
             weights,
             descriptor_layout,
@@ -912,6 +916,9 @@ impl Gaterv3VulkanSession {
             staging,
             descriptor_pool,
             command: vk::CommandBuffer::null(),
+            core: vk::CommandBuffer::null(),
+            arena_bytes: bytes as u64,
+            output_offset: (rgb_bytes + resolved.arena_bytes) as u64,
             queries: vk::QueryPool::null(),
             dispatch_stages: Vec::new(),
             timestamps: Vec::new(),
@@ -984,6 +991,20 @@ impl Gaterv3VulkanSession {
             vk::AccessFlags::TRANSFER_WRITE,
             vk::AccessFlags::SHADER_READ,
         );
+        let primary = command;
+        let command = context.allocate_secondary()?;
+        plan.core = command;
+        let inheritance = vk::CommandBufferInheritanceInfo::default();
+        // Simultaneous use: the page tiler executes it once per batch in one primary.
+        unsafe {
+            device.begin_command_buffer(
+                command,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::SIMULTANEOUS_USE)
+                    .inheritance_info(&inheritance),
+            )
+        }
+        .check("Begin GateRV3 Vulkan secondary command buffer")?;
         unsafe {
             device.cmd_bind_descriptor_sets(
                 command,
@@ -1394,6 +1415,10 @@ impl Gaterv3VulkanSession {
             }
             index += 1;
         }
+        unsafe { device.end_command_buffer(command) }
+            .check("Finish GateRV3 Vulkan secondary command buffer")?;
+        let command = primary;
+        unsafe { device.cmd_execute_commands(command, &[plan.core]) };
 
         context.barrier(
             command,
@@ -1601,6 +1626,49 @@ impl KernelSession for Gaterv3VulkanSession {
 
     fn run_host(&mut self, shape: Shape, input: &[u8], output: &mut [u8]) -> Result<()> {
         self.run(Self::checked_shape(shape)?, input, output)
+    }
+
+    fn run_tiled_native(&mut self, page: PageBuffers<'_>, options: TilingOptions) -> Result<()> {
+        if self.options.profile() {
+            return Err(InferError::Unimplemented(
+                "page tiling with the Vulkan profile option",
+            ));
+        }
+        let PageBuffers {
+            height,
+            width,
+            input,
+            output,
+        } = page;
+        let page = plan_page(
+            &*self,
+            height,
+            width,
+            input.len(),
+            output.len(),
+            options,
+            false,
+        )?;
+        let shape = Self::checked_shape(page.plan.groups[0].shape)?;
+        if page.plan.groups.len() != 1 || self.model.padded(shape) != shape {
+            return Err(InferError::Unimplemented(
+                "Vulkan page tiling needs one tile shape that the model takes unpadded",
+            ));
+        }
+        self.prepare(shape)?;
+        let prepared = self.prepared.as_ref().expect("prepare() records a plan");
+        let batch = ModelBatch {
+            command: prepared.core,
+            arena: prepared.arena.handle,
+            arena_bytes: prepared.arena_bytes,
+            input_offset: 0,
+            output_offset: prepared.output_offset,
+        };
+        let tiler = match &mut self.tiler {
+            Some(tiler) => tiler,
+            None => self.tiler.insert(VulkanTiler::new(&self.context)?),
+        };
+        tiler.run(&self.context, &page, &batch, input, output)
     }
 
     fn enqueue_device(&mut self, _: Shape, _: u64, _: u64, _: CUstream) -> Result<()> {

@@ -1,8 +1,9 @@
 use umzi_common::model::IoDesc;
-use umzi_common::{ModelInfo, Shape, TilingConstraints};
+use umzi_common::{ModelInfo, Shape, TilingConstraints, TilingOptions};
 
-use crate::error::Result;
+use crate::error::{InferError, Result};
 use crate::session::{MemoryInfo, SessionInfo};
+use crate::tiler::PageBuffers;
 
 /// Per-model-family GPU execution backend implemented by each kernel module.
 pub trait KernelSession: Send {
@@ -34,5 +35,10 @@ pub trait KernelSession: Send {
     }
     fn clone_shared(&self) -> Option<Box<dyn KernelSession>> {
         None
+    }
+    /// Tiles a whole page on the session's own device; Vulkan sessions implement it,
+    /// CUDA sessions run through [`crate::tiler::run_tiled`].
+    fn run_tiled_native(&mut self, _page: PageBuffers<'_>, _options: TilingOptions) -> Result<()> {
+        Err(InferError::Unimplemented("page tiling on this backend"))
     }
 }

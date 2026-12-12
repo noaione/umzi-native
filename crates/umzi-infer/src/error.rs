@@ -1,6 +1,7 @@
 use thiserror::Error;
 use umzi_common::CommonError;
 use umzi_cuda::CudaError;
+use umzi_vulkan::VulkanError;
 
 pub type Result<T> = std::result::Result<T, InferError>;
 
@@ -27,6 +28,15 @@ pub enum InferError {
 
 /// Converts an integer to another integer type, failing instead of truncating
 /// or wrapping. `what` names the value in the error, e.g. "GateRV3 tile width".
+pub(crate) fn vk_err(err: VulkanError) -> InferError {
+    match err {
+        VulkanError::OutOfMemory(message) => {
+            InferError::OutOfMemory(format!("{message}; try a smaller tile or batch"))
+        }
+        other => InferError::InvalidArgument(other.to_string()),
+    }
+}
+
 pub(crate) fn narrow<T, U>(value: T, what: &str) -> Result<U>
 where
     T: Copy + std::fmt::Display,

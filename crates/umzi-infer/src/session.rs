@@ -157,12 +157,21 @@ impl InferenceSession {
         output: &mut [u8],
         variable: bool,
     ) -> Result<()> {
-        if self.options.backend == Backend::Vulkan {
-            return Err(InferError::Unimplemented(
-                "page tiling on the Vulkan backend; run tiles with run()",
-            ));
-        }
         let needs_edge = variable || options.layout != TileLayout::Default;
+        if self.options.backend == Backend::Vulkan {
+            if needs_edge {
+                return Err(InferError::Unimplemented(
+                    "variable or even page layouts on the Vulkan backend",
+                ));
+            }
+            let page = PageBuffers {
+                height,
+                width,
+                input,
+                output,
+            };
+            return self.kernel.run_tiled_native(page, options);
+        }
         if needs_edge {
             let kernel = &mut *self.kernel;
             let tiler = &mut self.tiler;
