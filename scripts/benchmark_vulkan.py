@@ -27,6 +27,7 @@ import torch
 from benchmark import IMAGE_EXTS, ROOT, image_tensor, patches, tensor_image
 from PIL import Image
 from reference.model import load_model
+from reference.nvml import MIB, Nvml
 from rtx_session import create_rtx_session
 
 from umzi_native import GateRV3Model, InferenceSession, SessionOptions, peek_model, vulkan_devices
@@ -264,9 +265,21 @@ def memory_worker(connection: Connection, args: argparse.Namespace, case: Case, 
             batch_sample(tiles[i : i + stride]) if batch == BATCH else tiles[i][2]
             for i in range(0, min(len(tiles), 3 * stride), stride)
         ]
-        # This wraps Metal's process-wide currentAllocatedSize. It also
-        # observes allocations made by the Vulkan and WebGPU Metal drivers.
-        allocated = torch.mps.driver_allocated_memory
+        if sys.platform == "darwin":
+            # This wraps Metal's process-wide currentAllocatedSize. It also
+            # observes allocations made by the Vulkan and WebGPU Metal drivers.
+            method = "Metal currentAllocatedSize"
+            allocated = torch.mps.driver_allocated_memory
+        else:
+            # Device-wide NVML usage, read from this fresh process before the runner
+            # opens, so the delta includes every driver, context and allocator it uses.
+            # Other processes on the GPU can perturb it.
+            method = "NVML device memory used, delta from a fresh process"
+            nvml = Nvml()
+
+            def allocated() -> int:
+                return int(nvml.read()["used_mib"] * MIB)
+
         baseline = allocated()
         with open_runner(args, case, batch) as (run, _):
             prepared = allocated()
@@ -290,7 +303,7 @@ def memory_worker(connection: Connection, args: argparse.Namespace, case: Case, 
                 stop.set()
                 sampler.join()
             connection.send({
-                "method": "Metal currentAllocatedSize",
+                "method": method,
                 "baseline_bytes": baseline,
                 "prepared_delta_bytes": max(0, prepared - baseline),
                 "warm_resident_delta_bytes": max(0, warm - baseline),
@@ -477,7 +490,7 @@ def parse_args() -> argparse.Namespace:
         choices=("D3D12", "Vulkan", "Metal"),
         help="Dawn backend for WebGPU; FP16 graphs fail DXC compilation on D3D12 with ORT WebGPU 0.6.0",
     )
-    parser.add_argument("--skip-gpu-memory", action="store_true", help="Skip separate Metal memory runs")
+    parser.add_argument("--skip-gpu-memory", action="store_true", help="Skip separate GPU memory runs (Metal or NVML)")
     parser.add_argument("--torch-device", choices=("mps", "cuda"), default="cuda")
     parser.add_argument(
         "--backends",
@@ -622,13 +635,13 @@ def main() -> int:
         reports[name] = result
         save()
         print(f"{name} {result['summary']}", flush=True)
-        if metal and not args.skip_gpu_memory:
+        if (metal or device.type == "cuda") and not args.skip_gpu_memory:
             print(f"Sampling GPU memory for {name}", flush=True)
             result["gpu_memory"] = {
                 f"batch{batch}": measure_memory(args, case, first_image, batch) for batch in (1, BATCH)
             }
         else:
-            result["gpu_memory"] = {"unavailable": "Metal GPU memory probe was skipped or is unavailable"}
+            result["gpu_memory"] = {"unavailable": "GPU memory probe was skipped or is unavailable"}
         save()
     return int(any("error" in result for result in reports.values()))
 

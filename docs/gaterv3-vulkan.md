@@ -109,6 +109,33 @@ Per image, Vulkan FP16 current:
 Reports with per-tile latency samples: `output/vulkan/round2/{original,idc}/report.json`
 (Vulkan) and `output/vulkan/baseline-webgpu/{original,idc}/report.json` (WebGPU).
 
+### Original checkpoint, all runners (RTX 3050 Laptop)
+
+`--backends webgpu vulkan native-cuda --webgpu-backend Vulkan`, output in
+`output/vulkan/compare/original/`. PSNR and SSIMULACRA2 are against the Torch CUDA FP32
+reference. VRAM is the peak NVML device memory in use above the level measured before the
+runner opened, in a separate fresh process. It includes the driver context, weights,
+activations and allocator caches, and other GPU processes can perturb it.
+
+| Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 | Batch-16 VRAM (MiB) | Batch-1 VRAM (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| ORT WebGPU FP16 (Dawn Vulkan) | 1.075 | 29.21 | 72.43 | 91.96 | 819 | 161 |
+| Vulkan FP16 | 2.366 | 8.79 | 80.52 | 92.21 | 218 | 88 |
+| CUDA FP16 (native) | 4.750 | 4.80 | 71.59 | 91.93 | 242 | 150 |
+| Torch CUDA FP32 (reference) | 0.977 | 42.07 | — | — | 876 | 290 |
+
+| Runner | Image | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---|---:|---:|---:|---:|
+| ORT WebGPU FP16 | page-001.jpg | 1.070 | 29.25 | 74.01 | 94.24 |
+| ORT WebGPU FP16 | page-005.jpg | 1.077 | 29.19 | 71.97 | 90.61 |
+| ORT WebGPU FP16 | page-009.jpg | 1.077 | 29.20 | 71.67 | 91.04 |
+| Vulkan FP16 | page-001.jpg | 2.348 | 8.63 | 80.12 | 94.29 |
+| Vulkan FP16 | page-005.jpg | 2.384 | 8.70 | 84.25 | 91.06 |
+| Vulkan FP16 | page-009.jpg | 2.367 | 9.02 | 78.82 | 91.28 |
+| CUDA FP16 (native) | page-001.jpg | 4.748 | 4.63 | 71.83 | 94.11 |
+| CUDA FP16 (native) | page-005.jpg | 4.796 | 4.68 | 71.76 | 90.76 |
+| CUDA FP16 (native) | page-009.jpg | 4.706 | 5.08 | 71.20 | 90.93 |
+
 ### Intel UHD (iGPU, IDC, first port)
 
 | Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
