@@ -262,6 +262,26 @@ Tried and dropped:
 - Coopmat for 32-deep 1×1 layers made no difference; they are memory-bound.
 - Staging local-gate weights in shared memory gave about 0.2 ms, within noise.
 
+### Opt-in FP16 accumulation and Span fusion (RTX 3050 Laptop)
+
+This compares the defaults with `--vulkan-option full_fp16_accumulation=1 --vulkan-option
+fuse_conv_span=1`, run twice in alternating order (output in `output/vulkan/compare5/`). The
+benchmark now edge-pads pages before GPU tiling, so the GPU tiler's PSNR matches the host
+tiler's.
+
+| Config | Tiler | Batch-16 MPx/s (run 1 / run 2) | Batch-1 ms/tile | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---|---:|---:|---:|---:|
+| Default | host | 3.397 / 3.397 | 7.35 / 7.35 | 80.55 | 92.23 |
+| Default | GPU | 3.115 / 3.286 | 7.61 / 7.44 | 80.55 | 92.23 |
+| Both options | host | 3.348 / 3.341 | 7.51 / 7.36 | 77.06 | 92.12 |
+| Both options | GPU | 3.375 / 3.407 | 7.45 / 7.52 | 77.06 | 92.12 |
+
+On this device every 3×3 convolution of 32 channels or more takes a cooperative-matrix
+route, so Span fusion has no Winograd convolution to fuse. FP16 accumulation reaches only
+the three 128×128 GEMM convolutions with 8–32 output channels, about 2 ms of a 69 ms batch.
+The speed differences are within run-to-run noise, but PSNR drops 3.5 dB, so keep both
+options off on GPUs with cooperative-matrix support.
+
 ### Intel UHD (iGPU, IDC, first port)
 
 | Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
