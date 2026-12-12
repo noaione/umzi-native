@@ -341,6 +341,34 @@ mixed tiles against Torch FP32, the options lower PSNR from 83.02 to 82.66 dB on
 and from 72.56 to 70.86 dB on IDC. Almost all of that comes from FP16 accumulation; halo
 and tall tiles alone change only the summation order (max |diff| 1.5e-4).
 
+### Rerun after the option cleanup and GEMM launch change (RTX 3050 Laptop)
+
+One session, at commit `4b454a9`, with the same reference and protocol (output in
+`output/vulkan/compare8/`). ORT WebGPU, CUDA and Vulkan defaults ran together; the Vulkan
+option runs followed.
+
+| Runner | Options | Tiler | Batch-16 MPx/s | Batch-1 ms/tile | Raw PSNR (dB) | SSIMULACRA2 | VRAM b16 / b1 (MiB) |
+|---|---|---|---:|---:|---:|---:|---:|
+| ORT WebGPU FP16 | | host | 1.084 | 29.89 | 72.43 | 91.96 | 819 / 158 |
+| CUDA FP16 | | host | 4.695 | 4.80 | 71.59 | 91.93 | 242 / 150 |
+| CUDA FP16 | | GPU | 4.842 | 4.65 | 71.59 | 91.93 | 242 / 150 |
+| Vulkan FP16 | default | host | 3.600 | 6.71 | 80.55 | 92.23 | 218 / 92 |
+| Vulkan FP16 | default | GPU | 3.586 | 6.76 | 80.55 | 92.23 | 260 / 94 |
+| Vulkan FP16 | `fp16_accumulation=1` | host | 4.086 | 6.29 | 80.41 | 92.22 | 264 / 93 |
+| Vulkan FP16 | `fp16_accumulation=1` | GPU | 4.133 | 6.39 | 80.41 | 92.22 | 260 / 94 |
+| Vulkan FP16 | `cooperative_matrix=0` | host | 2.298 | 11.12 | 80.46 | 92.25 | 218 / 92 |
+| Vulkan FP16 | `cooperative_matrix=0` | GPU | 2.431 | 10.75 | 80.46 | 92.25 | 259 / 93 |
+| Vulkan FP16 | `cooperative_matrix=0`, `fp16_accumulation=1` | host | 1.773 | 11.96 | 76.90 | 92.12 | 220 / 94 |
+| Vulkan FP16 | `cooperative_matrix=0`, `fp16_accumulation=1` | GPU | 1.731 | 12.04 | 76.90 | 92.12 | 261 / 94 |
+
+The GEMM change gives each invocation 8 × 4 outputs, so it launches fewer workgroups; the
+dispatch count is unchanged (361 with cooperative matrices, 355 without). On this GPU it is
+neutral: profiling at batch 16 with `cooperative_matrix=0` gives 106.0 ms of GPU time before
+and 106.6 ms after. On NVIDIA without cooperative matrices, portable FP16 accumulation is 23%
+slower (1.77 vs 2.30 MPx/s). It was faster on Apple, so it stays opt-in. The 264 MiB batch-16
+VRAM in the `fp16_accumulation` host-tiler row is one sample; the GPU-tiler row of the same
+configuration measured 260.
+
 ### Intel UHD (iGPU, IDC, first port)
 
 | Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
