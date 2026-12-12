@@ -76,8 +76,10 @@ enum Pipe {
     Pointwise,
     /// `norm_quartet.comp`: RMSNorm and fused residual norm without subgroup operations.
     NormQuartet,
+    /// `local_quartet.comp`: the local gate four channels per invocation.
+    LocalQuartet,
 }
-const PIPELINE_COUNT: usize = Pipe::NormQuartet as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::LocalQuartet as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -759,6 +761,7 @@ impl Gaterv3VulkanSession {
         if half {
             build(Pipe::Pointwise, shaders::GATERV3_POINTWISE, None)?;
             build(Pipe::NormQuartet, shaders::GATERV3_NORM_QUARTET, None)?;
+            build(Pipe::LocalQuartet, shaders::GATERV3_LOCAL_QUARTET, None)?;
         }
         build(
             Pipe::Reduction,
@@ -1225,7 +1228,21 @@ impl Gaterv3VulkanSession {
                 }
                 OpKind::Local | OpKind::Inception => {
                     if o.paired_gates() {
-                        if op.kind == OpKind::Local {
+                        if op.kind == OpKind::Local
+                            && o.fp16_storage()
+                            && out.c % 4 == 0
+                            && push.offsets[0] % 4 == 0
+                            && push.output_offset % 4 == 0
+                            && push.weights[0] % 4 == 0
+                            && push.weights[1] % 4 == 0
+                        {
+                            record(
+                                &mut plan,
+                                Pipe::LocalQuartet,
+                                &push,
+                                ceil_div(elements / 4, 64),
+                            )?;
+                        } else if op.kind == OpKind::Local {
                             record(
                                 &mut plan,
                                 Pipe::LocalGate,
