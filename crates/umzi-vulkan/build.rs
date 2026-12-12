@@ -12,6 +12,12 @@ const V13: &str = "vulkan1.3";
 
 /// (embedded name, source under shaders/, target env, defines)
 const VARIANTS: &[(&str, &str, &str, &[&str])] = &[
+    (
+        "GATERV3_POINTWISE",
+        "gaterv3/pointwise",
+        V12,
+        &["HALF_STORAGE"],
+    ),
     ("GATERV3_INCEPTION", "gaterv3/inception", V12, &[]),
     (
         "GATERV3_INCEPTION_HALF",

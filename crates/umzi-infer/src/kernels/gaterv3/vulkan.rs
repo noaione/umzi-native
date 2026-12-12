@@ -72,8 +72,10 @@ enum Pipe {
     Gemm16Silu,
     Gemm32Silu,
     Gemm64Silu,
+    /// `pointwise.comp`: element.comp's per-element kinds, four channels per invocation.
+    Pointwise,
 }
-const PIPELINE_COUNT: usize = Pipe::Gemm64Silu as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::Pointwise as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -725,6 +727,9 @@ impl Gaterv3VulkanSession {
             pick(shaders::GATERV3_ELEMENT_HALF, shaders::GATERV3_ELEMENT),
             None,
         )?;
+        if half {
+            build(Pipe::Pointwise, shaders::GATERV3_POINTWISE, None)?;
+        }
         build(
             Pipe::Reduction,
             pick(shaders::GATERV3_REDUCE_HALF, shaders::GATERV3_REDUCE),
@@ -1215,6 +1220,29 @@ impl Gaterv3VulkanSession {
                     push.weights[2] = next.weight[1];
                     record(&mut plan, Pipe::Norm, &push, ceil_div(pixels, 2))?;
                     index += 1;
+                }
+                OpKind::LocalSkip
+                | OpKind::GlobalSkip
+                | OpKind::Concat
+                | OpKind::Silu
+                | OpKind::Span
+                | OpKind::Add
+                    if o.fp16_storage()
+                        && out.c % 4 == 0
+                        && push.output_offset % 4 == 0
+                        // Absent inputs and weights are -1.
+                        && (push.weights[0] < 0 || push.weights[0] % 4 == 0)
+                        && (0..4).all(|j| {
+                            push.offsets[j] < 0
+                                || (push.offsets[j] % 4 == 0 && push.channels[j] % 4 == 0)
+                        }) =>
+                {
+                    record(
+                        &mut plan,
+                        Pipe::Pointwise,
+                        &push,
+                        ceil_div(elements / 4, 64),
+                    )?
                 }
                 _ => record(&mut plan, Pipe::Elementwise, &push, ceil_div(elements, 64))?,
             }
