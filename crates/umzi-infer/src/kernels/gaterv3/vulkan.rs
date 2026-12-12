@@ -284,6 +284,7 @@ struct Prepared {
     command: vk::CommandBuffer,
     queries: vk::QueryPool,
     dispatch_stages: Vec<usize>,
+    trace: Vec<String>,
     timestamps: Vec<u64>,
     durations: [i64; PROFILE_NAMES.len()],
     durations_valid: bool,
@@ -624,11 +625,6 @@ impl Gaterv3VulkanSession {
         let epilogue = vk::SpecializationInfo::default()
             .map_entries(&entries[1..])
             .data(&silu_bytes);
-        let inception_entries = [entry(0)];
-        let inception_bytes = 1u32.to_ne_bytes();
-        let inception = vk::SpecializationInfo::default()
-            .map_entries(&inception_entries)
-            .data(&inception_bytes);
 
         let mut build = |pipe: Pipe, code: &[u8], spec: Option<&vk::SpecializationInfo>| {
             self.pipelines[pipe as usize] =
@@ -846,6 +842,7 @@ impl Gaterv3VulkanSession {
             command: vk::CommandBuffer::null(),
             queries: vk::QueryPool::null(),
             dispatch_stages: Vec::new(),
+            trace: Vec::new(),
             timestamps: Vec::new(),
             durations: [0; PROFILE_NAMES.len()],
             durations_valid: false,
@@ -987,6 +984,16 @@ impl Gaterv3VulkanSession {
                     stage = FUSED_NORM_STAGE;
                 }
                 plan.dispatch_stages.push(stage);
+                plan.trace.push(format!(
+                    "{:?} k{} {}x{} cin{} cout{} g{}",
+                    pipe as usize,
+                    push.kernel_size,
+                    push.h,
+                    push.w,
+                    push.channels[0] - push.channel_offset,
+                    push.output_channels,
+                    groups
+                ));
                 unsafe {
                     device.cmd_write_timestamp(
                         command,
@@ -1321,6 +1328,9 @@ impl Gaterv3VulkanSession {
                     break;
                 }
                 plan.durations[stage] += ns as i64;
+                if std::env::var_os("UMZI_VULKAN_TRACE").is_some() {
+                    eprintln!("TRACE {stage} {} {ns:.0}", plan.trace[i]);
+                }
             }
         }
         plan.staging.invalidate().map_err(vk_err)?;
