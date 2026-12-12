@@ -78,8 +78,10 @@ enum Pipe {
     NormQuartet,
     /// `local_quartet.comp`: the local gate four channels per invocation.
     LocalQuartet,
+    /// `inception_quartet.comp`: the Inception gate four channels per invocation.
+    InceptionQuartet,
 }
-const PIPELINE_COUNT: usize = Pipe::LocalQuartet as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::InceptionQuartet as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -762,6 +764,11 @@ impl Gaterv3VulkanSession {
             build(Pipe::Pointwise, shaders::GATERV3_POINTWISE, None)?;
             build(Pipe::NormQuartet, shaders::GATERV3_NORM_QUARTET, None)?;
             build(Pipe::LocalQuartet, shaders::GATERV3_LOCAL_QUARTET, None)?;
+            build(
+                Pipe::InceptionQuartet,
+                shaders::GATERV3_INCEPTION_QUARTET,
+                None,
+            )?;
         }
         build(
             Pipe::Reduction,
@@ -1250,11 +1257,27 @@ impl Gaterv3VulkanSession {
                                 ceil_div(elements / 2, 64),
                             )?;
                         } else {
-                            // Identity workgroups, then each band's 64-item workgroups (inception.comp).
                             let band = out.c / 12;
-                            let groups = ceil_div(pixels * (out.c - 3 * band), 256)
-                                + 3 * ceil_div(pixels * band, 64);
-                            record(&mut plan, Pipe::InceptionGate, &push, groups)?;
+                            if o.fp16_storage()
+                                // A one-quartet band (hidden 48) is faster on inception.comp.
+                                && band % 4 == 0
+                                && band >= 8
+                                && input.c % 4 == 0
+                                && push.offsets[0] % 4 == 0
+                                && push.output_offset % 4 == 0
+                                && push.weights[0] % 4 == 0
+                                && push.weights[1] % 4 == 0
+                            {
+                                // Identity quartets, then each band's quartets (inception_quartet.comp).
+                                let groups = ceil_div(pixels * (out.c - 3 * band) / 4, 64)
+                                    + 3 * ceil_div(pixels * band / 4, 64);
+                                record(&mut plan, Pipe::InceptionQuartet, &push, groups)?;
+                            } else {
+                                // Identity workgroups, then each band's 64-item workgroups (inception.comp).
+                                let groups = ceil_div(pixels * (out.c - 3 * band), 256)
+                                    + 3 * ceil_div(pixels * band, 64);
+                                record(&mut plan, Pipe::InceptionGate, &push, groups)?;
+                            }
                         }
                     } else {
                         record(&mut plan, Pipe::Elementwise, &push, ceil_div(elements, 64))?;
