@@ -1193,10 +1193,10 @@ impl Gaterv3VulkanSession {
                                 ceil_div(elements / 2, 64),
                             )?;
                         } else {
-                            // Identity workgroups, then one per band channel and 64 pixels (inception.comp).
+                            // Identity workgroups, then each band's 64-item workgroups (inception.comp).
                             let band = out.c / 12;
                             let groups = ceil_div(pixels * (out.c - 3 * band), 256)
-                                + ceil_div(pixels, 64) * 3 * band;
+                                + 3 * ceil_div(pixels * band, 64);
                             record(&mut plan, Pipe::InceptionGate, &push, groups)?;
                         }
                     } else {

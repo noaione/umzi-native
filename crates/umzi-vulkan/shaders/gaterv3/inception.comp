@@ -6,8 +6,8 @@
 // last three bands of `hidden / 12` channels pass through a 3×3, an 11×1 or a 1×11
 // depthwise convolution and the rest are identity. Workgroups split by kind so no
 // workgroup diverges: the first ones copy identity channels pixel-major (256 items
-// each, coalesced); the rest each own one band channel for 64 consecutive pixels, so
-// the branch and weights are uniform. Arithmetic order matches gates.comp.
+// each); the rest each own 64 (pixel, channel) items of one band, channel fastest, so
+// the branch is uniform and reads stay contiguous. Arithmetic order matches gates.comp.
 layout(local_size_x = 64) in;
 
 float bandConv(int pixel, int x, int y, int c, int band, int part, int kw, int kh, int offset) {
@@ -48,12 +48,14 @@ void main() {
         return;
     }
     g -= identityGroups;
-    int c = identity + g % (3 * band);
-    int p = g / (3 * band) * 64 + lane;
+    int partGroups = (pixels * band + 63) / 64;
+    int part = g / partGroups;
+    int item = g % partGroups * 64 + lane;
+    int p = item / band;
     if (p >= pixels) return;
+    int c = identity + part * band + item % band;
     int x = p % op.w;
     int y = p / op.w % op.h;
-    int part = (c - identity) / band;
     float value;
     if (part == 0) value = bandConv(p, x, y, c, band, 0, 3, 3, 0);
     else if (part == 1) value = bandConv(p, x, y, c, band, 1, 11, 1, 9);
