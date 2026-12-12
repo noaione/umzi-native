@@ -89,8 +89,10 @@ enum Pipe {
     /// `conv_coopmat.comp` with 128-pixel × 32-channel tiles, for 32-channel outputs.
     CoopmatNarrow,
     CoopmatNarrowSilu,
+    /// `inception_tiled.comp`: band convolutions staged per 16 × 16 tile.
+    InceptionTiled,
 }
-const PIPELINE_COUNT: usize = Pipe::CoopmatNarrowSilu as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::InceptionTiled as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -103,7 +105,7 @@ const GEMM_PIPES: [Pipe; 8] = [
 ];
 
 /// Kernel options in declaration order; `reference` disables all but `profile`.
-const OPTION_NAMES: [&str; 18] = [
+const OPTION_NAMES: [&str; 19] = [
     "reference",
     "profile",
     "fast_convolution",
@@ -122,6 +124,7 @@ const OPTION_NAMES: [&str; 18] = [
     "gemm_convolution",
     "coopmat_convolution",
     "coopmat_narrow",
+    "tiled_inception",
 ];
 
 #[derive(Clone, Copy)]
@@ -156,6 +159,7 @@ option_accessors!(
     gemm_convolution = 15,
     coopmat_convolution = 16,
     coopmat_narrow = 17,
+    tiled_inception = 18,
 );
 
 impl Options {
@@ -830,6 +834,9 @@ impl Gaterv3VulkanSession {
                 shaders::GATERV3_INCEPTION_QUARTET,
                 None,
             )?;
+            if o.tiled_inception() {
+                build(Pipe::InceptionTiled, shaders::GATERV3_INCEPTION_TILED, None)?;
+            }
         }
         build(
             Pipe::Reduction,
@@ -1397,7 +1404,21 @@ impl Gaterv3VulkanSession {
                             )?;
                         } else {
                             let band = out.c / 12;
-                            if o.fp16_storage()
+                            let aligned = input.c % 4 == 0
+                                && push.offsets[0] % 4 == 0
+                                && push.output_offset % 4 == 0
+                                && push.weights[0] % 4 == 0
+                                && push.weights[1] % 4 == 0;
+                            // A one-quartet band (hidden 48) wins tiled; wider bands are faster
+                            // on inception_quartet.comp (RTX 3050).
+                            if o.tiled_inception() && o.fp16_storage() && band == 4 && aligned {
+                                // Identity quartets (256 per workgroup), then one workgroup per
+                                // band and 16 × 16 tile.
+                                let tiles = n * ceil_div(out.h, 16) * ceil_div(out.w, 16);
+                                let groups = ceil_div(pixels * (out.c - 3 * band) / 4, 256)
+                                    + 3 * (band / 4) * tiles;
+                                record(&mut plan, Pipe::InceptionTiled, &push, groups)?;
+                            } else if o.fp16_storage()
                                 // A one-quartet band (hidden 48) is faster on inception.comp.
                                 && band % 4 == 0
                                 && band >= 8
