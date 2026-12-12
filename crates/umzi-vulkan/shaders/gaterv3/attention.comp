@@ -2,54 +2,57 @@
 #extension GL_GOOGLE_include_directive : require
 #include "schedule.glsl"
 
+// One workgroup per (image, head, 64 queries); one query per lane. Keys and values are
+// staged 64 tokens at a time in shared memory and folded with an online softmax.
 layout(local_size_x = 64) in;
-shared float queryVector[32];
-shared float scores[64];
-shared float maximums[64];
+const int chunk = 64;
+const int headDim = 32;
+shared float keys[chunk][headDim];
+shared float values[chunk][headDim];
 
 void main() {
     int tokens = op.h * op.w;
+    int queryBlocks = (tokens + chunk - 1) / chunk;
     int g = groupIndex();
-    int n = g / (tokens * 16);
+    int n = g / (queryBlocks * 16);
     if (n >= op.batch) return;
-    int query = g % tokens;
-    int head = g / tokens % 16;
+    int head = g / queryBlocks % 16;
     int lane = int(gl_LocalInvocationIndex);
+    int query = g % queryBlocks * chunk + lane;
+    bool inRange = query < tokens;
     int base = op.offsets.x + n * tokens * 1536 + head * 32;
-    if (lane < 32) queryVector[lane] = loadActivation(base + query * 1536 + lane);
-    barrier();
-    float previousMax = uintBitsToFloat(0xff800000u);
-    float numerator = 0.0;
+
+    float q[headDim];
+    float acc[headDim];
+    for (int k = 0; k < headDim; ++k) {
+        q[k] = inRange ? loadActivation(base + query * 1536 + k) * 0.1767766952966369 : 0.0;
+        acc[k] = 0.0;
+    }
+    float runningMax = uintBitsToFloat(0xff800000u);
     float denominator = 0.0;
-    for (int start = 0; start < tokens; start += 64) {
-        float score = uintBitsToFloat(0xff800000u);
-        if (start + lane < tokens) {
-            int key = base + (start + lane) * 1536 + 512;
-            float sum = 0.0;
-            for (int k = 0; k < 32; ++k) sum = fma(queryVector[k], loadActivation(key + k), sum);
-            score = sum * 0.1767766952966369;
+    for (int start = 0; start < tokens; start += chunk) {
+        int count = min(tokens - start, chunk);
+        // 64 lanes stage 64×32 keys and values: each lane copies 32 of each, coalesced by row.
+        for (int i = lane; i < count * headDim; i += chunk) {
+            int token = base + (start + i / headDim) * 1536 + i % headDim;
+            keys[i / headDim][i % headDim] = loadActivation(token + 512);
+            values[i / headDim][i % headDim] = loadActivation(token + 1024);
         }
-        maximums[lane] = score;
         barrier();
-        for (int stride = 32; stride > 0; stride /= 2) {
-            if (lane < stride) maximums[lane] = max(maximums[lane], maximums[lane + stride]);
-            barrier();
+        for (int j = 0; j < count; ++j) {
+            float score = 0.0;
+            for (int k = 0; k < headDim; ++k) score = fma(q[k], keys[j][k], score);
+            float nextMax = max(runningMax, score);
+            float factor = exp(runningMax - nextMax);
+            float p = exp(score - nextMax);
+            denominator = denominator * factor + p;
+            for (int k = 0; k < headDim; ++k) acc[k] = fma(p, values[j][k], acc[k] * factor);
+            runningMax = nextMax;
         }
-        float nextMax = max(previousMax, maximums[0]);
-        scores[lane] = exp(score - nextMax);
-        barrier();
-        if (lane < 32) {
-            float factor = exp(previousMax - nextMax);
-            numerator *= factor;
-            denominator *= factor;
-            for (int i = 0; i < min(tokens - start, 64); ++i) {
-                numerator = fma(scores[i], loadActivation(base + (start + i) * 1536 + 1024 + lane), numerator);
-                denominator += scores[i];
-            }
-        }
-        previousMax = nextMax;
         barrier();
     }
-    if (lane < 32)
-        storeActivation(op.outputOffset + (n * tokens + query) * 512 + head * 32 + lane, numerator / denominator);
+    if (!inRange) return;
+    float inverse = 1.0 / denominator;
+    for (int k = 0; k < headDim; ++k)
+        storeActivation(op.outputOffset + (n * tokens + query) * 512 + head * 32 + k, acc[k] * inverse);
 }

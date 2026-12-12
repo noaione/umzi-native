@@ -1104,7 +1104,10 @@ impl Gaterv3VulkanSession {
                     };
                     record(&mut plan, pipe, &push, groups)?;
                 }
-                OpKind::Attention => record(&mut plan, Pipe::Attention, &push, pixels * 16)?,
+                OpKind::Attention => {
+                    let query_blocks = ceil_div(out.pixels(), 64);
+                    record(&mut plan, Pipe::Attention, &push, n * 16 * query_blocks)?
+                }
                 OpKind::Local | OpKind::Inception => {
                     if o.paired_gates() {
                         let pipe = if op.kind == OpKind::Local {

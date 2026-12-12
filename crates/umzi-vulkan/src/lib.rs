@@ -513,20 +513,23 @@ impl Buffer {
         };
         let memory = &context.memory;
         let types = &memory.memory_types[..memory.memory_type_count as usize];
-        let mut index = None;
-        for (i, t) in types.iter().enumerate() {
-            if req.memory_type_bits & (1 << i) == 0 || !t.property_flags.intersects(required) {
-                continue;
+        // Host buffers prefer cached memory: CPU reads from uncached (write-combined)
+        // memory are an order of magnitude slower. Then coherent, then the first match.
+        let score = |flags: vk::MemoryPropertyFlags| {
+            if !host_visible {
+                return 0;
             }
-            index.get_or_insert(i);
-            if !host_visible
-                || t.property_flags
-                    .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
-            {
-                index = Some(i);
-                break;
-            }
-        }
+            2 * u8::from(flags.contains(vk::MemoryPropertyFlags::HOST_CACHED))
+                + u8::from(flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT))
+        };
+        let index = types
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                req.memory_type_bits & (1 << i) != 0 && t.property_flags.contains(required)
+            })
+            .max_by_key(|(i, t)| (score(t.property_flags), std::cmp::Reverse(*i)))
+            .map(|(i, _)| i);
         let index = index.ok_or_else(|| {
             VulkanError::OutOfMemory(
                 "Vulkan device has no compatible memory type for the requested buffer".into(),
