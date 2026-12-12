@@ -25,11 +25,13 @@ const int WEIGHT_ROWS = BN / 16;
 const int BK = 32;
 const int M = 16;
 const int STRIDE = BK / 4 + 2; // quartets per staged row: 80 bytes keeps 16-byte alignment
-const int RESULT_STRIDE = BN + 4;
+const int RESULT_STRIDE = BN / 4 + 2; // quartets per FP16 result row
 
-shared f16vec4 imageTile[BM * STRIDE];  // row-major pixels × k
-shared f16vec4 weightTile[BN * STRIDE]; // column-major k × channels
-shared float resultTile[BM * RESULT_STRIDE];
+// The image tile also holds the FP16 results, which keeps shared memory (and so
+// occupancy) small: no FP32 result tile.
+shared f16vec4 imageTile[BM * RESULT_STRIDE]; // row-major pixels × k; RESULT_STRIDE >= STRIDE for BN >= 32
+shared f16vec4 weightTile[BN * STRIDE];                    // column-major k × channels
+shared float biasTile[M * BN];                             // 16 identical rows
 
 void main() {
     int pixels = op.batch * op.h * op.w;
@@ -64,10 +66,18 @@ void main() {
     int subgroup = int(gl_SubgroupID);
     int rowOffset = subgroup / (BN / 32) * 32;
     int columnOffset = subgroup % (BN / 32) * 32;
+    for (int i = lane; i < M * BN; i += 128) {
+        int channel = channelBase + i % BN;
+        biasTile[i] = op.weights.y >= 0 && channel < op.outputChannels
+            ? float(filters[op.weights.y / 8 + channel / 4][channel % 4])
+            : 0.0;
+    }
+    barrier();
+    // Accumulators start at the bias.
     coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> sum[2][2];
     [[unroll]] for (int i = 0; i < 2; ++i)
         [[unroll]] for (int j = 0; j < 2; ++j)
-            sum[i][j] = coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0.0);
+            coopMatLoad(sum[i][j], biasTile, uint(columnOffset + M * j), uint(BN), gl_CooperativeMatrixLayoutRowMajor);
 
     for (int tap = 0; tap < taps; ++tap) {
         int dy = tap / op.kernelSize - pad;
@@ -109,26 +119,27 @@ void main() {
         }
     }
 
+    // The loop's last barrier freed the image tile.
     [[unroll]] for (int i = 0; i < 2; ++i)
-        [[unroll]] for (int j = 0; j < 2; ++j)
-            coopMatStore(sum[i][j], resultTile,
-                         uint((rowOffset + M * i) * RESULT_STRIDE + columnOffset + M * j),
+        [[unroll]] for (int j = 0; j < 2; ++j) {
+            coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> rounded =
+                coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(sum[i][j]);
+            coopMatStore(rounded, imageTile, uint((rowOffset + M * i) * RESULT_STRIDE + (columnOffset + M * j) / 4),
                          uint(RESULT_STRIDE), gl_CooperativeMatrixLayoutRowMajor);
+        }
     barrier();
 
     for (int i = lane; i < BM * BN / 4; i += 128) {
         int row = i / (BN / 4);
-        int column = 4 * (i % (BN / 4));
+        int column = i % (BN / 4);
         int p = pixelBase + row;
-        int outputChannel = channelBase + column;
+        int outputChannel = channelBase + 4 * column;
         if (p >= pixels || outputChannel >= op.outputChannels) continue;
-        int r = row * RESULT_STRIDE + column;
-        vec4 value = vec4(resultTile[r], resultTile[r + 1], resultTile[r + 2], resultTile[r + 3]);
-        if (op.weights.y >= 0) value += vec4(filters[op.weights.y / 8 + outputChannel / 4]);
+        f16vec4 value = imageTile[row * RESULT_STRIDE + column];
         if (applySilu) {
-            value = vec4(f16vec4(value));
-            value *= vec4(sigmoid(value.x), sigmoid(value.y), sigmoid(value.z), sigmoid(value.w));
+            vec4 v = vec4(value);
+            value = f16vec4(v * vec4(sigmoid(v.x), sigmoid(v.y), sigmoid(v.z), sigmoid(v.w)));
         }
-        activations[(op.outputOffset + p * op.outputChannels + outputChannel) / 4] = f16vec4(value);
+        activations[(op.outputOffset + p * op.outputChannels + outputChannel) / 4] = value;
     }
 }
