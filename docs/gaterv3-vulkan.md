@@ -28,17 +28,23 @@ shape and replayed with a single submit. The portable FP16 path uses:
 | Op | Kernel | Notes |
 |---|---|---|
 | 3×3 conv, 32→32 | `conv_winograd_reuse.comp` | Winograd F(2,3), on by default on every vendor |
-| Other 3×3 conv, 1×1 conv with depth ≥ 64 | `conv_gemm.comp` | Implicit GEMM, 4×4 outputs per invocation, channel tile 8–64 |
+| Conv with depth ≥ 64 and ≥ 64 outputs, with `VK_KHR_cooperative_matrix` | `conv_coopmat.comp` | 64×64 tiles, four 32-wide subgroups with 2×2 16×16 accumulators, FP32 accumulation |
+| Other 3×3 conv, 1×1 conv with depth ≥ 64 | `conv_gemm.comp` | Implicit GEMM, 4×4 outputs per invocation, channel tile 8–64; depth any multiple of 4 |
 | Shallow 1×1 conv | `projection.comp` | 32×32 tiles |
 | 1×1 conv with `VK_KHR_cooperative_matrix` on NVIDIA | `projection_matrix.comp` | `matrix_projection`, vendor-gated |
 | RMSNorm and fused residual + RMSNorm | `norm_quartet.comp` | Shared-memory reduction, no subgroup size assumed |
 | Local gate | `local_quartet.comp` | Four channels per invocation |
-| Inception gate | `inception.comp` | Identity and band-convolution work in separate workgroups |
+| Inception gate | `inception_quartet.comp` (bands ≥ 8 channels), else `inception.comp` | Identity and band-convolution work in separate workgroups |
+| 3×3 depthwise conv | `pointwise.comp` | Four channels per invocation |
 | Span, Add, Silu, Concat, LocalSkip, GlobalSkip | `pointwise.comp` | Four channels per invocation |
 | Attention | `attention.comp` | One query per lane, K/V staged in shared memory, online softmax |
 
+Cooperative-matrix pipelines need 32-wide subgroups. Where the default differs (AMD reports
+64), they request size 32 through Vulkan 1.3 subgroup size control. Without that, the device
+uses the non-cooperative path. This request path has not run on AMD hardware yet.
+
 Each variant can be switched with `kernel_options` (`gemm_convolution`, `winograd_convolution`,
-`cooperative_matrix`, `paired_gates`, `fuse_residual_norm` and others; the session diagnostics
+`cooperative_matrix`, `coopmat_convolution`, `paired_gates`, `fuse_residual_norm` and others; the session diagnostics
 list them). The quartet kernels keep the scalar kernels' arithmetic order, so their output is
 bit-identical. The exception is `norm_quartet.comp`, whose sum of squares is reduced in a
 different order (max |diff| ≤ 1.5e-3 at FP16).
@@ -112,29 +118,32 @@ Reports with per-tile latency samples: `output/vulkan/round2/{original,idc}/repo
 ### Original checkpoint, all runners (RTX 3050 Laptop)
 
 `--backends webgpu vulkan native-cuda --webgpu-backend Vulkan`, output in
-`output/vulkan/compare/original/`. PSNR and SSIMULACRA2 are against the Torch CUDA FP32
-reference. VRAM is the peak NVML device memory in use above the level measured before the
-runner opened, in a separate fresh process. It includes the driver context, weights,
-activations and allocator caches, and other GPU processes can perturb it.
+`output/vulkan/compare2/original/` (the previous round is in `output/vulkan/compare/original/`).
+PSNR and SSIMULACRA2 are against the Torch CUDA FP32 reference. VRAM is the peak NVML device
+memory in use above the level measured before the runner opened, in a separate fresh
+process. It includes the driver context, weights, activations and allocator caches, and other
+GPU processes can perturb it.
 
 | Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 | Batch-16 VRAM (MiB) | Batch-1 VRAM (MiB) |
 |---|---:|---:|---:|---:|---:|---:|
-| ORT WebGPU FP16 (Dawn Vulkan) | 1.075 | 29.21 | 72.43 | 91.96 | 819 | 161 |
-| Vulkan FP16 | 2.366 | 8.79 | 80.52 | 92.21 | 218 | 88 |
-| CUDA FP16 (native) | 4.750 | 4.80 | 71.59 | 91.93 | 242 | 150 |
-| Torch CUDA FP32 (reference) | 0.977 | 42.07 | — | — | 876 | 290 |
+| ORT WebGPU FP16 (Dawn Vulkan) | 1.076 | 29.79 | 72.43 | 91.96 | 819 | 157 |
+| Vulkan FP16 | 2.852 | 8.12 | 80.52 | 92.25 | 217 | 92 |
+| CUDA FP16 (native) | 4.763 | 4.83 | 71.59 | 91.93 | 242 | 150 |
+| Torch CUDA FP32 (reference) | 0.915 | 44.92 | — | — | 876 | 290 |
+
+The previous round measured Vulkan FP16 at 2.366 MPx/s and 8.79 ms.
 
 | Runner | Image | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
 |---|---|---:|---:|---:|---:|
-| ORT WebGPU FP16 | page-001.jpg | 1.070 | 29.25 | 74.01 | 94.24 |
-| ORT WebGPU FP16 | page-005.jpg | 1.077 | 29.19 | 71.97 | 90.61 |
-| ORT WebGPU FP16 | page-009.jpg | 1.077 | 29.20 | 71.67 | 91.04 |
-| Vulkan FP16 | page-001.jpg | 2.348 | 8.63 | 80.12 | 94.29 |
-| Vulkan FP16 | page-005.jpg | 2.384 | 8.70 | 84.25 | 91.06 |
-| Vulkan FP16 | page-009.jpg | 2.367 | 9.02 | 78.82 | 91.28 |
-| CUDA FP16 (native) | page-001.jpg | 4.748 | 4.63 | 71.83 | 94.11 |
-| CUDA FP16 (native) | page-005.jpg | 4.796 | 4.68 | 71.76 | 90.76 |
-| CUDA FP16 (native) | page-009.jpg | 4.706 | 5.08 | 71.20 | 90.93 |
+| ORT WebGPU FP16 | page-001.jpg | 1.084 | 29.30 | 74.01 | 94.24 |
+| ORT WebGPU FP16 | page-005.jpg | 1.087 | 30.58 | 71.97 | 90.61 |
+| ORT WebGPU FP16 | page-009.jpg | 1.058 | 29.47 | 71.67 | 91.04 |
+| Vulkan FP16 | page-001.jpg | 2.774 | 8.11 | 80.12 | 94.31 |
+| Vulkan FP16 | page-005.jpg | 2.894 | 8.11 | 84.26 | 91.07 |
+| Vulkan FP16 | page-009.jpg | 2.893 | 8.14 | 78.82 | 91.38 |
+| CUDA FP16 | page-001.jpg | 4.880 | 4.67 | 71.83 | 94.11 |
+| CUDA FP16 | page-005.jpg | 4.514 | 4.76 | 71.76 | 90.76 |
+| CUDA FP16 | page-009.jpg | 4.917 | 5.06 | 71.20 | 90.93 |
 
 ### Intel UHD (iGPU, IDC, first port)
 
