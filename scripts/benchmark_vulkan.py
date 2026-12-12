@@ -54,6 +54,8 @@ class Case(NamedTuple):
         suffix = "_gpu_tiler" if self.tiler == "gpu" else ""
         if self.backend == "torch":
             return f"torch_{torch_device}_{self.precision}"
+        if self.backend == "inductor":
+            return f"torch_inductor_{torch_device}_{self.precision}"
         if self.backend == "vulkan":
             return f"vulkan_device{self.device_index}_{self.precision}{suffix}"
         if self.backend == "native-cuda":
@@ -98,6 +100,8 @@ def load_page(path: Path) -> Page:
     with Image.open(path) as image:
         pixels = np.ascontiguousarray(np.asarray(image.convert("RGB")))
         sample = tensor_image(image)
+    height, width = pixels.shape[:2]
+    pixels = np.pad(pixels, ((0, -height % TILE), (0, -width % TILE), (0, 0)), mode="edge")
     return Page(path.name, sample.shape[2], sample.shape[3], patches(sample, TILE), pixels)
 
 
@@ -117,7 +121,7 @@ def load_pages(directory: Path) -> list[Page]:
     return pages
 
 
-def torch_call(model: torch.nn.Module, device: torch.device, dtype: torch.dtype) -> Call:
+def torch_call(model: Callable[[torch.Tensor], torch.Tensor], device: torch.device, dtype: torch.dtype) -> Call:
     def run(sample: torch.Tensor) -> torch.Tensor:
         return model(sample.to(device=device, dtype=dtype)).cpu().float()
 
@@ -193,6 +197,35 @@ def onnx_path(output: Path, precision: str, batch: int) -> Path:
     return output / f"gaterv3-{precision}-t{TILE}-b{batch}.onnx"
 
 
+def create_coreml(path: Path, batch: int, precision: str) -> tuple[Call, dict]:
+    import onnxruntime as ort
+
+    ort.disable_telemetry_events()
+    options = ort.SessionOptions()
+    options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
+    provider_options = {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}
+    session = ort.InferenceSession(
+        str(path),
+        sess_options=options,
+        providers=[("CoreMLExecutionProvider", provider_options), "CPUExecutionProvider"],
+    )
+    session.disable_fallback()
+    assigned: Counter[str] = Counter()
+    for subgraph in session.get_provider_graph_assignment_info():
+        assigned[subgraph.ep_name] += len(subgraph.get_nodes())
+    if not assigned["CoreMLExecutionProvider"]:
+        raise RuntimeError(f"CoreML did not receive any graph nodes: {dict(assigned)}")
+    expected = [batch, 3, TILE, TILE]
+    if session.get_inputs()[0].shape != expected or session.get_outputs()[0].shape != expected:
+        raise RuntimeError(f"Unexpected input or output shape for {path}")
+
+    def run(sample: torch.Tensor) -> torch.Tensor:
+        (output,) = session.run(["output"], {"input": sample.numpy().astype(NUMPY_DTYPES[precision], copy=False)})
+        return torch.from_numpy(output).float()
+
+    return run, {"providers": session.get_providers(), "assigned_nodes": dict(assigned), "options": provider_options}
+
+
 def export_onnx(checkpoint: Path, output: Path, precision: str, torch_device: torch.device) -> None:
     dtype = TORCH_DTYPES[precision]
     device = torch_device if torch_device.type == "cuda" else torch.device("cpu")
@@ -260,6 +293,8 @@ def open_runner(args: argparse.Namespace, case: Case, batch: int) -> Generator[t
             args.webgpu_vendor_id,
             args.webgpu_backend,
         )
+    elif case.backend == "coreml":
+        yield create_coreml(onnx_path(args.output, case.precision, batch), batch, case.precision)
     elif case.backend == "rtx":
         path = onnx_path(args.output, case.precision, batch)
         try:
@@ -276,6 +311,8 @@ def open_runner(args: argparse.Namespace, case: Case, batch: int) -> Generator[t
         device = torch.device(args.torch_device)
         dtype = TORCH_DTYPES[case.precision]
         model, config = load_model(args.checkpoint, device=device, dtype=dtype)
+        if case.backend == "inductor":
+            model = torch.compile(model, backend="inductor", fullgraph=True, dynamic=False)
         yield torch_call(model, device, dtype), {"model_config": config.describe()}
 
 
@@ -287,11 +324,10 @@ def memory_worker(connection: Connection, args: argparse.Namespace, case: Case, 
         tiles = page.tiles
         stride = batch
         inputs = [
-            batch_sample(tiles[i : i + stride]) if batch == BATCH else tiles[i][2]
-            for i in range(0, min(len(tiles), 3 * stride), stride)
+            batch_sample(tiles[i : i + stride]) if batch == BATCH else tiles[i][2] for i in range(0, len(tiles), stride)
         ]
         if case.tiler == "gpu":
-            inputs = [page.pixels] if batch == BATCH else [tile_pixels(tile[2]) for tile in tiles[:3]]
+            inputs = [page.pixels] if batch == BATCH else [tile_pixels(tile[2]) for tile in tiles]
         if sys.platform == "darwin":
             # This wraps Metal's process-wide currentAllocatedSize. It also
             # observes allocations made by the Vulkan and WebGPU Metal drivers.
@@ -313,7 +349,7 @@ def memory_worker(connection: Connection, args: argparse.Namespace, case: Case, 
             for _ in range(args.warmup):
                 run(inputs[0])
             warm = allocated()
-            samples = [warm]
+            samples = [prepared, warm]
             stop = Event()
 
             def sample_allocations() -> None:
@@ -393,6 +429,7 @@ def evaluate(
                 started = time.perf_counter()
                 result = run_batch(page.pixels)
                 elapsed = time.perf_counter() - started
+                result = result[:, :, : page.height, : page.width]
                 if not torch.isfinite(result).all():
                     raise RuntimeError(f"Nonfinite GPU-tiled batch-{BATCH} output on {page.name}")
             for start in range(0, 0 if gpu_tiler else len(page.tiles), BATCH):
@@ -421,6 +458,7 @@ def evaluate(
             image_tensor(result).save(path)
             if is_reference:
                 reference[page.name] = result
+                np.save(output / f"{page.name}.npy", result.numpy())
                 quality_rows.append({
                     "image": page.name,
                     "raw_float_sha256": hashlib.sha256(result.numpy().tobytes()).hexdigest(),
@@ -546,18 +584,19 @@ def parse_args() -> argparse.Namespace:
         help="Pass a Vulkan kernel option. Repeat to set multiple options.",
     )
     parser.add_argument("--webgpu-precision", choices=("fp32", "fp16"), action="append")
+    parser.add_argument("--coreml-precision", choices=("fp32", "fp16"), action="append")
     parser.add_argument("--webgpu-vendor-id", type=lambda value: int(value, 0), help="Required GPU vendor for WebGPU")
     parser.add_argument(
         "--webgpu-backend",
-        choices=("D3D12", "Vulkan", "Metal"),
-        help="Dawn backend for WebGPU; FP16 graphs fail DXC compilation on D3D12 with ORT WebGPU 0.6.0",
+        choices=("D3D12", "Vulkan"),
+        help="Dawn backend for WebGPU; omit on macOS to use its Metal default",
     )
     parser.add_argument("--skip-gpu-memory", action="store_true", help="Skip separate GPU memory runs (Metal or NVML)")
     parser.add_argument("--torch-device", choices=("mps", "cuda"), default="cuda")
     parser.add_argument(
         "--backends",
         nargs="+",
-        choices=("vulkan", "torch", "webgpu", "native-cuda", "rtx"),
+        choices=("vulkan", "torch", "inductor", "webgpu", "coreml", "native-cuda", "rtx"),
         default=["vulkan", "torch", "webgpu"],
     )
     parser.add_argument(
@@ -625,7 +664,7 @@ def main() -> int:
         "batch1_latency_batch": 1,
         "timing_boundary": "Host tiler: CPU tensor to synchronized CPU float32 output; tiling and rendering are"
         " excluded. GPU tiler: uint8 page (or uint8 tile for batch 1) to synchronized float32 page; GPU tiling"
-        " is included",
+        " is included; replicate-padding the input page on the host is excluded",
         "warmup_calls_per_shape": args.warmup,
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -654,12 +693,16 @@ def main() -> int:
     tilers = ["host", "gpu"] if args.tiler == "both" else [args.tiler]
     if "torch" in args.backends:
         cases.append(Case("torch", "fp16"))
+    if "inductor" in args.backends:
+        cases.append(Case("inductor", "fp16"))
     if "native-cuda" in args.backends:
         cases.extend(Case("native-cuda", "fp16", tiler=tiler) for tiler in tilers)
     if "webgpu" in args.backends:
         cases.extend(
             Case("webgpu", precision) for precision in dict.fromkeys(args.webgpu_precision or ["fp32", "fp16"])
         )
+    if "coreml" in args.backends:
+        cases.extend(Case("coreml", precision) for precision in dict.fromkeys(args.coreml_precision or ["fp32"]))
     if "rtx" in args.backends:
         cases.append(Case("rtx", "fp16"))
     if "vulkan" in args.backends:
@@ -685,14 +728,13 @@ def main() -> int:
             )
 
     metal = sys.platform == "darwin" and device.type == "mps"
-    first_image = args.images / pages[0].name
     exported_precisions = set()
     for case in cases:
         name = case.label(device.type)
         is_reference = case == reference_case
         print(f"Running {name}", flush=True)
         try:
-            if case.backend in ("webgpu", "rtx") and case.precision not in exported_precisions:
+            if case.backend in ("webgpu", "coreml", "rtx") and case.precision not in exported_precisions:
                 export_onnx(args.checkpoint, args.output, case.precision, device)
                 exported_precisions.add(case.precision)
             result = evaluate(
@@ -719,7 +761,10 @@ def main() -> int:
         if (metal or device.type == "cuda") and not args.skip_gpu_memory:
             print(f"Sampling GPU memory for {name}", flush=True)
             result["gpu_memory"] = {
-                f"batch{batch}": measure_memory(args, case, first_image, batch) for batch in (1, BATCH)
+                page.name: {
+                    f"batch{batch}": measure_memory(args, case, args.images / page.name, batch) for batch in (1, BATCH)
+                }
+                for page in pages
             }
         else:
             result["gpu_memory"] = {"unavailable": "GPU memory probe was skipped or is unavailable"}
