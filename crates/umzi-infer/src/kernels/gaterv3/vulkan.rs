@@ -117,13 +117,12 @@ option_accessors!(
 );
 
 impl Options {
-    fn read(options: &SessionOptions) -> Result<(Self, bool)> {
-        // Defaults: everything on except reference, profile and Winograd.
+    fn read(options: &SessionOptions) -> Result<Self> {
+        // Defaults: everything on except reference and profile; each path is later
+        // dropped when the precision or device cannot use it.
         let mut values = [true; OPTION_NAMES.len()];
         values[0] = false;
         values[1] = false;
-        values[13] = false;
-        let mut winograd_requested = false;
         for (name, &value) in &options.kernel_options {
             let Some(index) = OPTION_NAMES.iter().position(|n| n == name) else {
                 return Err(InferError::InvalidArgument(format!(
@@ -131,14 +130,13 @@ impl Options {
                 )));
             };
             values[index] = flag_option("Vulkan GateRV3 option", name, value)?;
-            winograd_requested |= index == 13;
         }
         if values[0] {
             for v in &mut values[2..] {
                 *v = false;
             }
         }
-        Ok((Self { values }, winograd_requested))
+        Ok(Self { values })
     }
 
     fn set(&mut self, index: usize, value: bool) {
@@ -314,7 +312,7 @@ impl Gaterv3VulkanSession {
     pub fn open(package: &ModelPackage, config: &SessionOptions) -> Result<Self> {
         let model = ModelFile::parse(package)?;
         let precision = config.precision;
-        let (mut options, winograd_requested) = Options::read(config)?;
+        let mut options = Options::read(config)?;
         let fp16_math = precision == Precision::Fp16;
         if fp16_math && !options.fast_convolution() {
             return Err(InferError::InvalidArgument(
@@ -367,9 +365,6 @@ impl Gaterv3VulkanSession {
                 .supports_fp16_matrix(selected, MATRIX_TILE as u32)
                 .map_err(vk_err)?;
         options.set(11, matrix);
-        if matrix && device.vendor_id == NVIDIA_VENDOR && !winograd_requested {
-            options.set(13, true);
-        }
         options.set(5, options.subgroup_norm() && selected.subgroup32_arithmetic);
         options.set(6, options.fuse_residual_norm() && options.subgroup_norm());
         options.set(4, options.fuse_silu() && options.fast_convolution());
