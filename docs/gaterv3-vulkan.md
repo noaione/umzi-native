@@ -261,11 +261,10 @@ Tried and dropped:
   occupancy.
 - Coopmat for 32-deep 1×1 layers made no difference; they are memory-bound.
 - Staging local-gate weights in shared memory gave about 0.2 ms, within noise.
-- FP16 accumulation in the cooperative-matrix convolutions (`output/vulkan/compare6/`):
-  raw PSNR fell only from 80.55 to 80.42 dB (SSIMULACRA2 92.23 → 92.36), but batch-16
-  throughput did not improve (3.19 vs 3.32 MPx/s host-tiled, within noise). These kernels are
-  limited by shared-memory staging and barriers, not tensor-core rate, so the faster FP16
-  accumulate rate goes unused.
+- FP16 accumulation alone in the existing cooperative-matrix kernels: the first benchmark
+  (`output/vulkan/compare6/`) showed no gain, because the 3×3 kernels are limited by staging
+  and barriers. Alternating timing later showed it does help the 1×1 and deep layers; see
+  the next section, where it is combined with restructured kernels.
 
 ### Opt-in FP16 accumulation and Span fusion (RTX 3050 Laptop)
 
@@ -286,6 +285,51 @@ route, so Span fusion has no Winograd convolution to fuse. FP16 accumulation rea
 the three 128×128 GEMM convolutions with 8–32 output channels, about 2 ms of a 69 ms batch.
 The speed differences are within run-to-run noise, but PSNR drops 3.5 dB, so keep both
 options off on GPUs with cooperative-matrix support.
+
+### Opt-in FP16 tensor-core accumulation and halo tiles (RTX 3050 Laptop)
+
+Three options are **off by default**. They need cooperative-matrix support, and FP16
+accumulation also needs a device that reports FP16×FP16→FP16 16×16×16 subgroup matrices:
+
+- `coopmat_fp16_accumulation=1` makes the cooperative-matrix convolutions accumulate in
+  FP16 instead of FP32.
+- `coopmat_halo=1` runs 3×3 convolutions whose input depth is a multiple of 32 on
+  `conv_coopmat_halo.comp`. Each workgroup stages an 8 × 16-pixel tile plus a one-pixel
+  halo once per 32-channel chunk, and weights one kernel row at a time; all nine taps then
+  read shifted fragments from the same tile. The image is staged 1.4× instead of 9×, with
+  6 barriers per chunk instead of 18.
+- `coopmat_tall=1` gives each subgroup 4 × 2 accumulators instead of 2 × 2 in the
+  64-channel cooperative-matrix tiles (128 × 64 per workgroup), halving weight staging per
+  output. It is slower with FP32 accumulators.
+
+On their own, FP16 accumulation and halo tiles each save about 3–4 ms per batch-16 pass.
+Taller tiles only help with FP16 accumulators and halo tiles. A 16 × 16 halo tile and
+32-channel tall tiles were slower (shared memory and occupancy).
+
+Benchmark run in one session, with options first and then the defaults (output in
+`output/vulkan/compare7/`):
+
+| Config | Tiler | Batch-16 MPx/s | Batch-1 ms/tile | Raw PSNR (dB) | SSIMULACRA2 | VRAM b16 / b1 (MiB) |
+|---|---|---:|---:|---:|---:|---:|
+| Default | host | 3.551 | 6.69 | 80.55 | 92.23 | — |
+| Default | GPU | 3.556 | 6.80 | 80.55 | 92.23 | — |
+| All three options | host | 4.028 | 6.47 | 80.41 | 92.22 | 217 / 92 |
+| All three options | GPU | 4.052 | 6.33 | 80.41 | 92.22 | 258 / 92 |
+
+| Config | Tiler | Image | Batch-16 ms | Batch-16 MPx/s | Batch-1 ms/tile | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---|---|---:|---:|---:|---:|---:|
+| All three options | host | page-001.jpg | 701.9 | 4.001 | 6.30 | 79.94 | 94.35 |
+| All three options | host | page-005.jpg | 691.7 | 4.059 | 6.56 | 84.11 | 90.88 |
+| All three options | host | page-009.jpg | 698.0 | 4.023 | 6.54 | 78.77 | 91.42 |
+| All three options | GPU | page-001.jpg | 698.4 | 4.021 | 6.32 | 79.94 | 94.35 |
+| All three options | GPU | page-005.jpg | 690.9 | 4.064 | 6.33 | 84.11 | 90.88 |
+| All three options | GPU | page-009.jpg | 689.5 | 4.072 | 6.34 | 78.77 | 91.42 |
+
+Batch-16 throughput is 13–14% higher. The default rows are faster here than in earlier
+sections (laptop clocks vary between sessions), so compare only within this table. On 16
+mixed tiles against Torch FP32, the options lower PSNR from 83.02 to 82.66 dB on Original
+and from 72.56 to 70.86 dB on IDC. Almost all of that comes from FP16 accumulation; halo
+and tall tiles alone change only the summation order (max |diff| 1.5e-4).
 
 ### Intel UHD (iGPU, IDC, first port)
 

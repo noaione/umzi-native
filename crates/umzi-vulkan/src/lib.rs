@@ -236,8 +236,14 @@ impl Context {
         Ok(supported)
     }
 
-    /// Whether the adapter has a subgroup `tile`³ FP16×FP16→FP32 cooperative matrix.
-    pub fn supports_fp16_matrix(&self, adapter: &Adapter, tile: u32) -> Result<bool> {
+    /// Whether the adapter has a subgroup `tile`³ FP16×FP16 cooperative matrix that
+    /// accumulates in FP32, or in FP16 when `half_accumulator` is set.
+    pub fn supports_fp16_matrix(
+        &self,
+        adapter: &Adapter,
+        tile: u32,
+        half_accumulator: bool,
+    ) -> Result<bool> {
         let info = &adapter.info;
         if self.instance_version < vk::API_VERSION_1_3
             || info.api_version < vk::API_VERSION_1_3
@@ -275,7 +281,11 @@ impl Context {
         }
         .check("Read Vulkan cooperative matrix properties")?;
         let f16 = vk::ComponentTypeKHR::FLOAT16;
-        let f32 = vk::ComponentTypeKHR::FLOAT32;
+        let accumulator = if half_accumulator {
+            f16
+        } else {
+            vk::ComponentTypeKHR::FLOAT32
+        };
         Ok(sizes.iter().any(|s| {
             s.scope == vk::ScopeKHR::SUBGROUP
                 && s.saturating_accumulation == 0
@@ -284,8 +294,8 @@ impl Context {
                 && s.k_size == tile
                 && s.a_type == f16
                 && s.b_type == f16
-                && s.c_type == f32
-                && s.result_type == f32
+                && s.c_type == accumulator
+                && s.result_type == accumulator
         }))
     }
 

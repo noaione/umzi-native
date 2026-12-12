@@ -92,8 +92,11 @@ enum Pipe {
     /// `inception_tiled.comp`: band convolutions staged per 16 × 16 tile.
     InceptionTiled,
     WinogradSpan,
+    /// `conv_coopmat_halo.comp`: 3×3 on 8 × 16-pixel tiles staged once per chunk.
+    Halo,
+    HaloSilu,
 }
-const PIPELINE_COUNT: usize = Pipe::WinogradSpan as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::HaloSilu as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -105,8 +108,13 @@ const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm64Silu,
 ];
 
+/// Accumulator rows per subgroup in `conv_coopmat.comp`: BM = 2048 · rows / BN.
+fn coopmat_rows(o: Options) -> u32 {
+    if o.coopmat_tall() { 4 } else { 2 }
+}
+
 /// Kernel options in declaration order; `reference` disables all but `profile`.
-const OPTION_NAMES: [&str; 21] = [
+const OPTION_NAMES: [&str; 24] = [
     "reference",
     "profile",
     "fast_convolution",
@@ -128,6 +136,9 @@ const OPTION_NAMES: [&str; 21] = [
     "tiled_inception",
     "full_fp16_accumulation",
     "fuse_conv_span",
+    "coopmat_fp16_accumulation",
+    "coopmat_tall",
+    "coopmat_halo",
 ];
 
 #[derive(Clone, Copy)]
@@ -165,6 +176,9 @@ option_accessors!(
     tiled_inception = 18,
     full_fp16_accumulation = 19,
     fuse_conv_span = 20,
+    coopmat_fp16_accumulation = 21,
+    coopmat_tall = 22,
+    coopmat_halo = 23,
 );
 
 impl Options {
@@ -175,6 +189,9 @@ impl Options {
         values[1] = false;
         values[19] = false;
         values[20] = false;
+        values[21] = false;
+        values[22] = false;
+        values[23] = false;
         for (name, &value) in &options.kernel_options {
             let Some(index) = OPTION_NAMES.iter().position(|n| n == name) else {
                 return Err(InferError::InvalidArgument(format!(
@@ -464,10 +481,17 @@ impl Gaterv3VulkanSession {
             && fp16_math
             && options.fp16_storage()
             && context
-                .supports_fp16_matrix(selected, MATRIX_TILE as u32)
+                .supports_fp16_matrix(selected, MATRIX_TILE as u32, false)
                 .map_err(vk_err)?;
         options.set(11, matrix);
         options.set(16, options.coopmat_convolution() && matrix);
+        let half_matrix = options.coopmat_fp16_accumulation()
+            && options.coopmat_convolution()
+            && context
+                .supports_fp16_matrix(selected, MATRIX_TILE as u32, true)
+                .map_err(vk_err)?;
+        options.set(21, half_matrix);
+        options.set(23, options.coopmat_halo() && options.coopmat_convolution());
         options.set(
             17,
             options.coopmat_narrow() && options.coopmat_convolution(),
@@ -709,6 +733,8 @@ impl Gaterv3VulkanSession {
                     | Pipe::Coopmat
                     | Pipe::CoopmatSilu
                     | Pipe::CoopmatNarrow
+                    | Pipe::Halo
+                    | Pipe::HaloSilu
                     | Pipe::CoopmatNarrowSilu
             );
             self.pipelines[pipe as usize] = context.create_pipeline(
@@ -762,31 +788,48 @@ impl Gaterv3VulkanSession {
                     )?;
                 }
             }
+            let coopmat = if o.coopmat_fp16_accumulation() {
+                shaders::GATERV3_CONV_COOPMAT_FULL_HALF
+            } else {
+                shaders::GATERV3_CONV_COOPMAT
+            };
+            // Constants 1 (SiLU epilogue), 2 (BN) and 3 (accumulator rows per subgroup).
+            let coopmat_entries = [1, 2, 3].map(|id| {
+                vk::SpecializationMapEntry::default()
+                    .constant_id(id)
+                    .offset(4 * (id - 1))
+                    .size(4)
+            });
+            let mut coopmat_pipes = Vec::new();
             if o.coopmat_convolution() {
-                build(Pipe::Coopmat, shaders::GATERV3_CONV_COOPMAT, None)?;
-                build(
-                    Pipe::CoopmatSilu,
-                    shaders::GATERV3_CONV_COOPMAT,
-                    Some(&epilogue),
-                )?;
+                coopmat_pipes.extend([(Pipe::Coopmat, 0u32, 64u32), (Pipe::CoopmatSilu, 1, 64)]);
             }
             if o.coopmat_narrow() {
-                // Constants 1 (SiLU epilogue) and 2 (BN = 32).
-                let narrow_entries = [
-                    vk::SpecializationMapEntry::default().constant_id(1).size(4),
-                    vk::SpecializationMapEntry::default()
-                        .constant_id(2)
-                        .offset(4)
-                        .size(4),
-                ];
-                for (pipe, silu) in [(Pipe::CoopmatNarrow, 0u32), (Pipe::CoopmatNarrowSilu, 1)] {
-                    let data: Vec<u8> =
-                        [silu, 32u32].iter().flat_map(|v| v.to_ne_bytes()).collect();
-                    let info = vk::SpecializationInfo::default()
-                        .map_entries(&narrow_entries)
-                        .data(&data);
-                    build(pipe, shaders::GATERV3_CONV_COOPMAT, Some(&info))?;
-                }
+                coopmat_pipes.extend([
+                    (Pipe::CoopmatNarrow, 0, 32),
+                    (Pipe::CoopmatNarrowSilu, 1, 32),
+                ]);
+            }
+            if o.coopmat_halo() {
+                let halo = if o.coopmat_fp16_accumulation() {
+                    shaders::GATERV3_CONV_COOPMAT_HALO_FULL_HALF
+                } else {
+                    shaders::GATERV3_CONV_COOPMAT_HALO
+                };
+                build(Pipe::Halo, halo, None)?;
+                build(Pipe::HaloSilu, halo, Some(&epilogue))?;
+            }
+            for (pipe, silu, bn) in coopmat_pipes {
+                // Narrow tiles stay at two rows: four lose occupancy.
+                let rows = if bn == 64 { coopmat_rows(o) } else { 2 };
+                let data: Vec<u8> = [silu, bn, rows]
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                let info = vk::SpecializationInfo::default()
+                    .map_entries(&coopmat_entries)
+                    .data(&data);
+                build(pipe, coopmat, Some(&info))?;
             }
             if o.gemm_convolution() {
                 for (i, &pipe) in GEMM_PIPES.iter().enumerate() {
@@ -1196,6 +1239,31 @@ impl Gaterv3VulkanSession {
             let elements = n * out.elements();
             match op.kind {
                 OpKind::Conv
+                    if o.coopmat_halo()
+                        && op.x == 3
+                        && input.c - op.y >= 32
+                        && (input.c - op.y) % 32 == 0
+                        && out.c % 32 == 0
+                        && input.c % 4 == 0
+                        && (push.offsets[0] + op.y) % 4 == 0
+                        && push.output_offset % 4 == 0 =>
+                {
+                    let mut silu = false;
+                    if o.fuse_silu()
+                        && let Some(next) = next
+                        && next.kind == OpKind::Silu
+                        && uses[op.out as usize] == 1
+                        && offset(next.out) % 4 == 0
+                    {
+                        silu = true;
+                        push.output_offset = offset(next.out);
+                        index += 1;
+                    }
+                    let pipe = if silu { Pipe::HaloSilu } else { Pipe::Halo };
+                    let groups = n * ceil_div(out.h, 8) * ceil_div(out.w, 16) * (out.c / 32);
+                    record(&mut plan, pipe, &push, groups)?;
+                }
+                OpKind::Conv
                     if o.coopmat_narrow()
                         && out.c == 32
                         && input.c - op.y >= 32
@@ -1253,7 +1321,8 @@ impl Gaterv3VulkanSession {
                     } else {
                         Pipe::Coopmat
                     };
-                    let groups = ceil_div(pixels, 64) * ceil_div(out.c, 64);
+                    let tile = 32 * coopmat_rows(o) as i32;
+                    let groups = ceil_div(pixels, tile) * ceil_div(out.c, 64);
                     record(&mut plan, pipe, &push, groups)?;
                 }
                 OpKind::Conv
@@ -1857,6 +1926,9 @@ mod tests {
         let defaults = Options::read(&config).unwrap();
         assert!(!defaults.full_fp16_accumulation());
         assert!(!defaults.fuse_conv_span());
+        assert!(!defaults.coopmat_fp16_accumulation());
+        assert!(!defaults.coopmat_tall());
+        assert!(!defaults.coopmat_halo());
         config
             .kernel_options
             .insert("full_fp16_accumulation".into(), 1);
