@@ -284,7 +284,6 @@ struct Prepared {
     command: vk::CommandBuffer,
     queries: vk::QueryPool,
     dispatch_stages: Vec<usize>,
-    trace: Vec<String>,
     timestamps: Vec<u64>,
     durations: [i64; PROFILE_NAMES.len()],
     durations_valid: bool,
@@ -842,7 +841,6 @@ impl Gaterv3VulkanSession {
             command: vk::CommandBuffer::null(),
             queries: vk::QueryPool::null(),
             dispatch_stages: Vec::new(),
-            trace: Vec::new(),
             timestamps: Vec::new(),
             durations: [0; PROFILE_NAMES.len()],
             durations_valid: false,
@@ -984,16 +982,6 @@ impl Gaterv3VulkanSession {
                     stage = FUSED_NORM_STAGE;
                 }
                 plan.dispatch_stages.push(stage);
-                plan.trace.push(format!(
-                    "{:?} k{} {}x{} cin{} cout{} g{}",
-                    pipe as usize,
-                    push.kernel_size,
-                    push.h,
-                    push.w,
-                    push.channels[0] - push.channel_offset,
-                    push.output_channels,
-                    groups
-                ));
                 unsafe {
                     device.cmd_write_timestamp(
                         command,
@@ -1049,8 +1037,11 @@ impl Gaterv3VulkanSession {
                     if o.gemm_convolution()
                         && self.winograd_weights[index] < 0
                         && (input.c - op.y) % 16 == 0
-                        // Shallow 1×1 reductions stay on the tiled projection, which is faster there.
-                        && (op.x == 3 || input.c - op.y >= GEMM_MIN_PROJECTION_DEPTH)
+                        // 1×1 stays on the cooperative-matrix projection when enabled, and shallow
+                        // 1×1 reductions on the tiled projection; both are faster there.
+                        && (op.x == 3
+                            || (!o.matrix_projection()
+                                && input.c - op.y >= GEMM_MIN_PROJECTION_DEPTH))
                         && input.c % 4 == 0
                         && out.c % 4 == 0
                         && (push.offsets[0] + op.y) % 4 == 0
@@ -1328,9 +1319,6 @@ impl Gaterv3VulkanSession {
                     break;
                 }
                 plan.durations[stage] += ns as i64;
-                if std::env::var_os("UMZI_VULKAN_TRACE").is_some() {
-                    eprintln!("TRACE {stage} {} {ns:.0}", plan.trace[i]);
-                }
             }
         }
         plan.staging.invalidate().map_err(vk_err)?;
