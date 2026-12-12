@@ -211,6 +211,49 @@ timing excludes tiling, the GPU timing includes it, and the remaining difference
 run-to-run noise. The Vulkan GPU tiler adds about 40 MiB of VRAM at batch 16 for its page
 buffers.
 
+### Original checkpoint after the occupancy round (RTX 3050 Laptop)
+
+This uses the same command and reference as the previous table, with output in
+`output/vulkan/compare4/original/`. CUDA and WebGPU are unchanged, and were re-run in the same
+session for comparison. Vulkan changes since the previous table:
+
+- **32-channel convolutions.** These layers now run on cooperative-matrix tiles of
+  128 pixels × 32 channels (`coopmat_narrow`) instead of Winograd.
+- **Coopmat occupancy.** Accumulators start at the bias. They are rounded to FP16 in registers
+  and stored into the image tile, so there is no FP32 result tile. This cuts shared memory
+  from about 27 KB to about 14 KB per workgroup: deep layers go from 27.7 to 19.7 ms per
+  batch-16 pass.
+- **One-quartet Inception bands.** These bands stage 16 × 16 tiles and halos in shared memory
+  (`tiled_inception`, bit-identical).
+
+Per batch-16 pass, summed GPU dispatch time went from 78.0 to 69.1 ms.
+
+| Runner | Tiler | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 | VRAM b16 (MiB) | VRAM b1 (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| ORT WebGPU FP16 | host | 1.069 | 29.83 | 72.43 | 91.96 | 815 | 157 |
+| CUDA FP16 | host | 4.740 | 4.87 | 71.59 | 91.93 | 242 | 150 |
+| CUDA FP16 | GPU | 4.921 | 4.71 | 65.78 | 91.56 | 242 | 150 |
+| Vulkan FP16 | host | 3.374 | 7.55 | 80.55 | 92.23 | 217 | 92 |
+| Vulkan FP16 | GPU | 3.332 | 7.62 | 66.89 | 91.65 | 257 | 92 |
+
+| Runner | Tiler | Image | Batch-16 ms | Batch-16 MPx/s | Batch-1 ms/tile | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---|---|---:|---:|---:|---:|---:|
+| Vulkan FP16 | host | page-001.jpg | 843.5 | 3.329 | 7.69 | 80.14 | 94.36 |
+| Vulkan FP16 | host | page-005.jpg | 826.2 | 3.399 | 7.47 | 84.31 | 90.97 |
+| Vulkan FP16 | host | page-009.jpg | 827.3 | 3.394 | 7.49 | 78.84 | 91.36 |
+| Vulkan FP16 | GPU | page-001.jpg | 830.7 | 3.380 | 7.46 | 63.55 | 93.28 |
+| Vulkan FP16 | GPU | page-005.jpg | 825.1 | 3.403 | 7.45 | 71.02 | 90.60 |
+| Vulkan FP16 | GPU | page-009.jpg | 872.3 | 3.219 | 7.96 | 70.28 | 91.08 |
+
+Tried and dropped:
+
+- A halo-staged 3×3 coopmat kernel was no faster than the narrow tiles. Those convolutions
+  already reach about 8 TFLOPS, near the FP32-accumulate tensor-core rate.
+- Double-buffered coopmat tiles were 20% slower, because the extra shared memory lowers
+  occupancy.
+- Coopmat for 32-deep 1×1 layers made no difference; they are memory-bound.
+- Staging local-gate weights in shared memory gave about 0.2 ms, within noise.
+
 ### Intel UHD (iGPU, IDC, first port)
 
 | Runner | Batch-16 MPx/s | Batch-1 tile latency (ms) | Raw PSNR (dB) | SSIMULACRA2 |
