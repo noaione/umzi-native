@@ -1075,7 +1075,7 @@ impl Gaterv3VulkanSession {
                 OpKind::Conv
                     if o.gemm_convolution()
                         && self.winograd_weights[index] < 0
-                        && (input.c - op.y) % 16 == 0
+                        && (input.c - op.y) % 4 == 0
                         // 1×1 stays on the cooperative-matrix projection when enabled, and shallow
                         // 1×1 reductions on the tiled projection; both are faster there.
                         && (op.x == 3
