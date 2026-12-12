@@ -712,7 +712,11 @@ impl Gaterv3VulkanSession {
         if o.paired_gates() {
             let gates = pick(shaders::GATERV3_GATES_HALF, shaders::GATERV3_GATES);
             build(Pipe::LocalGate, gates, None)?;
-            build(Pipe::InceptionGate, gates, Some(&inception))?;
+            build(
+                Pipe::InceptionGate,
+                pick(shaders::GATERV3_INCEPTION_HALF, shaders::GATERV3_INCEPTION),
+                None,
+            )?;
         }
         if o.subgroup_norm() {
             build(
@@ -1183,12 +1187,20 @@ impl Gaterv3VulkanSession {
                 }
                 OpKind::Local | OpKind::Inception => {
                     if o.paired_gates() {
-                        let pipe = if op.kind == OpKind::Local {
-                            Pipe::LocalGate
+                        if op.kind == OpKind::Local {
+                            record(
+                                &mut plan,
+                                Pipe::LocalGate,
+                                &push,
+                                ceil_div(elements / 2, 64),
+                            )?;
                         } else {
-                            Pipe::InceptionGate
-                        };
-                        record(&mut plan, pipe, &push, ceil_div(elements / 2, 64))?;
+                            // Identity workgroups, then one per band channel and 64 pixels (inception.comp).
+                            let band = out.c / 12;
+                            let groups = ceil_div(pixels * (out.c - 3 * band), 256)
+                                + ceil_div(pixels, 64) * 3 * band;
+                            record(&mut plan, Pipe::InceptionGate, &push, groups)?;
+                        }
                     } else {
                         record(&mut plan, Pipe::Elementwise, &push, ceil_div(elements, 64))?;
                     }
