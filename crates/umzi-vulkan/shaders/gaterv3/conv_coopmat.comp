@@ -31,7 +31,6 @@ const int RESULT_STRIDE = BN / 4 + 2; // quartets per FP16 result row
 // occupancy) small: no FP32 result tile.
 shared f16vec4 imageTile[BM * RESULT_STRIDE]; // row-major pixels × k; RESULT_STRIDE >= STRIDE for BN >= 32
 shared f16vec4 weightTile[BN * STRIDE];                    // column-major k × channels
-shared float biasTile[M * BN];                             // 16 identical rows
 
 void main() {
     int pixels = op.batch * op.h * op.w;
@@ -66,18 +65,23 @@ void main() {
     int subgroup = int(gl_SubgroupID);
     int rowOffset = subgroup / (BN / 32) * 32;
     int columnOffset = subgroup % (BN / 32) * 32;
-    for (int i = lane; i < M * BN; i += 128) {
-        int channel = channelBase + i % BN;
-        biasTile[i] = op.weights.y >= 0 && channel < op.outputChannels
-            ? float(filters[op.weights.y / 8 + channel / 4][channel % 4])
-            : 0.0;
+    // Accumulators start at the FP16 bias, staged as 16 identical rows in the weight tile
+    // (BN * STRIDE >= 16 * BN / 4 quartets) before the reduction uses it.
+    for (int i = lane; i < M * BN / 4; i += 128) {
+        int channel = channelBase + 4 * (i % (BN / 4));
+        weightTile[i] = op.weights.y >= 0 && channel < op.outputChannels
+            ? filters[op.weights.y / 8 + channel / 4]
+            : f16vec4(0);
     }
     barrier();
-    // Accumulators start at the bias.
     coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> sum[2][2];
-    [[unroll]] for (int i = 0; i < 2; ++i)
-        [[unroll]] for (int j = 0; j < 2; ++j)
-            coopMatLoad(sum[i][j], biasTile, uint(columnOffset + M * j), uint(BN), gl_CooperativeMatrixLayoutRowMajor);
+    [[unroll]] for (int j = 0; j < 2; ++j) {
+        coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> bias;
+        coopMatLoad(bias, weightTile, uint((columnOffset + M * j) / 4), uint(BN / 4), gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for (int i = 0; i < 2; ++i)
+            sum[i][j] = coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(bias);
+    }
+    barrier();
 
     for (int tap = 0; tap < taps; ++tap) {
         int dy = tap / op.kernelSize - pad;
