@@ -3,6 +3,7 @@ pub mod kernel;
 pub mod kernels;
 pub mod session;
 pub mod tiler;
+mod tiling;
 
 pub use error::{InferError, Result};
 pub use kernel::KernelSession;
