@@ -64,6 +64,22 @@ void main() {
         value = (x + load4(b)) * (sigmoid4(x) - 0.5);
         break;
     }
+    case 12: { // Depthwise 3×3 on the last outputChannels input channels
+        int x = p % op.w;
+        int y = p / op.w % op.h;
+        int channel = op.channels.x - op.outputChannels + c;
+        value = weight4(op.weights.y, c);
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (x + dx < 0 || x + dx >= op.w || y + dy < 0 || y + dy >= op.h) continue;
+                int src = p + dy * op.w + dx;
+                int tap = (dy + 1) * 3 + dx + 1;
+                value = fma(load4(op.offsets.x + src * op.channels.x + channel),
+                            weight4(op.weights.x, c + tap * op.outputChannels), value);
+            }
+        }
+        break;
+    }
     case 15: // Add
         value = load4(a) + load4(b);
         break;

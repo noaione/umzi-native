@@ -1288,11 +1288,12 @@ impl Gaterv3VulkanSession {
                 | OpKind::Silu
                 | OpKind::Span
                 | OpKind::Add
+                | OpKind::Depthwise
                     if o.fp16_storage()
                         && out.c % 4 == 0
                         && push.output_offset % 4 == 0
                         // Absent inputs and weights are -1.
-                        && (push.weights[0] < 0 || push.weights[0] % 4 == 0)
+                        && push.weights[..2].iter().all(|&w| w < 0 || w % 4 == 0)
                         && (0..4).all(|j| {
                             push.offsets[j] < 0
                                 || (push.offsets[j] % 4 == 0 && push.channels[j] % 4 == 0)
