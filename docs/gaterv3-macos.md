@@ -190,3 +190,82 @@ the baseline for further Apple-specific convolution experiments.
 python3 scripts/profile_vulkan.py --model output/gaterv3-mac/gaterv3.ummodel --device 0 --batch 16 --precision fp16 --runs 5
 python3 scripts/profile_vulkan.py --model output/gaterv3-mac/gaterv3.ummodel --device 0 --batch 16 --precision fp16 --runs 7 --host-only --vulkan-option winograd_convolution=0
 ```
+
+## Portable FP16 accumulation and convolution–Span fusion experiment
+
+Two Vulkan kernel options are **off by default** on every platform:
+
+- `full_fp16_accumulation=1` keeps the full reduction in FP16 in the portable
+  implicit-GEMM convolution, and merges both 16-channel blocks in FP16 in the
+  input-reuse Winograd convolution. Bias, the Winograd transforms, and other
+  kernels retain their prior precision. Cooperative-matrix convolutions and the
+  older Winograd implementation are unchanged. This option requires FP16
+  precision and FP16 storage.
+- `fuse_conv_span=1` fuses an eligible 32-channel input-reuse Winograd
+  convolution and its following Span operation. It preserves the FP16
+  intermediate rounding and only fuses a single-use convolution output with a
+  same-shaped skip tensor. For this checkpoint it reduces 361 dispatches to
+  355. Other convolution routes and models without a matching pair are unchanged.
+
+Both SDK drivers on this M4 report no cooperative-matrix support. The FP16
+experiment therefore uses portable shader arithmetic, not tensor cores. The
+existing shaders and dispatch choices remain the default, including on Windows.
+Windows and non-Apple Vulkan GPUs were not available for testing.
+
+Results below use both options together and the same workload, reference,
+timing boundaries, and memory procedure as above. Each is a single complete
+three-page run; compare cautiously with the earlier runs.
+
+| Driver / tiler | Batch-16 total (s) | MPx/s | Mean batch-1 tile (ms) | Raw PSNR (dB) | Mean SSIMULACRA2 | Peak batch-16 Metal delta (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| MoltenVK / host | 4.985 | 1.690 | 17.83 | 75.52 | 91.99 | 211.3 |
+| MoltenVK / GPU | 4.939 | 1.706 | 18.41 | 75.52 | 91.99 | 285.6 |
+| KosmicKrisp / host | 5.597 | 1.505 | 15.12 | 75.52 | 92.03 | 284.4 |
+| KosmicKrisp / GPU | 5.524 | 1.525 | 15.26 | 75.52 | 92.03 | 296.2 |
+
+| Driver / tiler | Image | Batch-16 time (ms) | Batch-16 MPx/s | Mean batch-1 tile (ms) | Raw PSNR (dB) | SSIMULACRA2 |
+|---|---|---:|---:|---:|---:|---:|
+| MoltenVK / host | page-001.jpg | 1655 | 1.697 | 18.78 | 76.14 | 94.16 |
+| MoltenVK / host | page-005.jpg | 1669 | 1.683 | 17.55 | 78.94 | 90.66 |
+| MoltenVK / host | page-009.jpg | 1661 | 1.690 | 17.16 | 73.28 | 91.15 |
+| MoltenVK / GPU | page-001.jpg | 1649 | 1.702 | 19.28 | 76.14 | 94.16 |
+| MoltenVK / GPU | page-005.jpg | 1646 | 1.706 | 18.34 | 78.94 | 90.66 |
+| MoltenVK / GPU | page-009.jpg | 1643 | 1.709 | 17.62 | 73.28 | 91.15 |
+| KosmicKrisp / host | page-001.jpg | 1865 | 1.505 | 15.11 | 76.14 | 94.16 |
+| KosmicKrisp / host | page-005.jpg | 1864 | 1.507 | 15.07 | 78.94 | 90.84 |
+| KosmicKrisp / host | page-009.jpg | 1868 | 1.504 | 15.17 | 73.28 | 91.08 |
+| KosmicKrisp / GPU | page-001.jpg | 1842 | 1.524 | 15.15 | 76.14 | 94.16 |
+| KosmicKrisp / GPU | page-005.jpg | 1842 | 1.524 | 15.35 | 78.94 | 90.84 |
+| KosmicKrisp / GPU | page-009.jpg | 1839 | 1.527 | 15.28 | 73.28 | 91.08 |
+
+All individual sample-page PSNRs exceed 71.59 dB. This is not a universal
+quality guarantee: on a synthetic 128×128 checkerboard, FP16 accumulation
+scored 59.87 dB on both drivers, compared with 62.82 dB for the existing
+FP16 path. Full-accumulation black, white and seeded random stress tiles
+scored 97.04, 92.18 and about 68.92 dB respectively. All were finite. The
+fused and unfused paths were bit-identical for these four batch-1 tiles and
+for seeded random batch-1 and batch-16 tiles with either accumulation option,
+on both drivers. Rendered outputs were identical for all three sample pages
+between the unfused prototype and the combined options. With both options
+omitted, all default sample-page PNGs matched the earlier native baseline on
+both drivers.
+
+For a short single-batch probe with 12 timed calls per configuration, enabling
+Span fusion with full FP16 accumulation reduced the MoltenVK batch-16 median
+from 152.74 to 150.58 ms, and KosmicKrisp from 170.92 to 168.70 ms. These
+small differences need repeated alternating-order measurement on more devices.
+
+```sh
+python3 scripts/benchmark_vulkan.py --torch-device mps --backends vulkan \
+  --model output/gaterv3-mac/gaterv3.ummodel --vulkan-device 0 --vulkan-device 1 \
+  --vulkan-precision fp16 --tiler both \
+  --vulkan-option full_fp16_accumulation=1 --vulkan-option fuse_conv_span=1 \
+  --reference output/gaterv3-mac/ort/torch_mps_fp32 \
+  --output output/gaterv3-mac/optimized --warmup 1
+```
+
+`output/gaterv3-mac/optimized/report.json` includes all per-image timing,
+raw-float quality, individual batch-1 tile samples and per-image memory data.
+Each memory measurement includes its pre-setup process Metal baseline and the
+sampled peak; it is not device-wide unified memory. Device index assignments
+should be checked with `--devices` on each machine.

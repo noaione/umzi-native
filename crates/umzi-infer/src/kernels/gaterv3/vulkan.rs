@@ -91,8 +91,9 @@ enum Pipe {
     CoopmatNarrowSilu,
     /// `inception_tiled.comp`: band convolutions staged per 16 × 16 tile.
     InceptionTiled,
+    WinogradSpan,
 }
-const PIPELINE_COUNT: usize = Pipe::InceptionTiled as usize + 1;
+const PIPELINE_COUNT: usize = Pipe::WinogradSpan as usize + 1;
 const GEMM_PIPES: [Pipe; 8] = [
     Pipe::Gemm8,
     Pipe::Gemm16,
@@ -105,7 +106,7 @@ const GEMM_PIPES: [Pipe; 8] = [
 ];
 
 /// Kernel options in declaration order; `reference` disables all but `profile`.
-const OPTION_NAMES: [&str; 19] = [
+const OPTION_NAMES: [&str; 21] = [
     "reference",
     "profile",
     "fast_convolution",
@@ -125,6 +126,8 @@ const OPTION_NAMES: [&str; 19] = [
     "coopmat_convolution",
     "coopmat_narrow",
     "tiled_inception",
+    "full_fp16_accumulation",
+    "fuse_conv_span",
 ];
 
 #[derive(Clone, Copy)]
@@ -160,15 +163,18 @@ option_accessors!(
     coopmat_convolution = 16,
     coopmat_narrow = 17,
     tiled_inception = 18,
+    full_fp16_accumulation = 19,
+    fuse_conv_span = 20,
 );
 
 impl Options {
     fn read(options: &SessionOptions) -> Result<Self> {
-        // Defaults: everything on except reference and profile; each path is later
-        // dropped when the precision or device cannot use it.
+        // Experimental options are opt-in; unsupported paths are disabled later.
         let mut values = [true; OPTION_NAMES.len()];
         values[0] = false;
         values[1] = false;
+        values[19] = false;
+        values[20] = false;
         for (name, &value) in &options.kernel_options {
             let Some(index) = OPTION_NAMES.iter().position(|n| n == name) else {
                 return Err(InferError::InvalidArgument(format!(
@@ -396,6 +402,11 @@ impl Gaterv3VulkanSession {
         let precision = config.precision;
         let mut options = Options::read(config)?;
         let fp16_math = precision == Precision::Fp16;
+        if options.full_fp16_accumulation() && !fp16_math {
+            return Err(InferError::InvalidArgument(
+                "full_fp16_accumulation requires Vulkan FP16 precision".into(),
+            ));
+        }
         if fp16_math && !options.fast_convolution() {
             return Err(InferError::InvalidArgument(
                 "Vulkan FP16 arithmetic requires the fast_convolution option".into(),
@@ -432,6 +443,11 @@ impl Gaterv3VulkanSession {
                 && device.shader_float16
                 && device.storage_buffer16,
         );
+        if options.full_fp16_accumulation() && !options.fp16_storage() {
+            return Err(InferError::InvalidArgument(
+                "full_fp16_accumulation requires Vulkan FP16 storage".into(),
+            ));
+        }
         options.set(
             9,
             options.half2_convolution() && fp16_math && options.fp16_storage(),
@@ -782,11 +798,18 @@ impl Gaterv3VulkanSession {
                     let info = vk::SpecializationInfo::default()
                         .map_entries(&entries)
                         .data(&data);
-                    build(pipe, shaders::GATERV3_CONV_GEMM, Some(&info))?;
+                    let code = if o.full_fp16_accumulation() {
+                        shaders::GATERV3_CONV_GEMM_FULL_HALF
+                    } else {
+                        shaders::GATERV3_CONV_GEMM
+                    };
+                    build(pipe, code, Some(&info))?;
                 }
             }
             if o.winograd_convolution() {
-                let code = if o.winograd_input_reuse() {
+                let code = if o.winograd_input_reuse() && o.full_fp16_accumulation() {
+                    shaders::GATERV3_CONV_WINOGRAD_REUSE_FULL_HALF
+                } else if o.winograd_input_reuse() {
                     shaders::GATERV3_CONV_WINOGRAD_REUSE
                 } else {
                     shaders::GATERV3_CONV_WINOGRAD
@@ -794,6 +817,14 @@ impl Gaterv3VulkanSession {
                 build(Pipe::Winograd, code, None)?;
                 if o.fuse_silu() {
                     build(Pipe::WinogradSilu, code, Some(&epilogue))?;
+                }
+                if o.fuse_conv_span() && o.winograd_input_reuse() {
+                    let code = if o.full_fp16_accumulation() {
+                        shaders::GATERV3_CONV_WINOGRAD_REUSE_SPAN_FULL_HALF
+                    } else {
+                        shaders::GATERV3_CONV_WINOGRAD_REUSE_SPAN
+                    };
+                    build(Pipe::WinogradSpan, code, None)?;
                 }
             }
         }
@@ -1306,6 +1337,24 @@ impl Gaterv3VulkanSession {
                         }
                         let silu = pipe == Pipe::ConvolutionSilu;
                         if transformed >= 0 {
+                            let span = o.fuse_conv_span()
+                                && o.winograd_input_reuse()
+                                && !silu
+                                && next.is_some_and(|next| {
+                                    next.kind == OpKind::Span
+                                        && next.input[1] >= 0
+                                        && uses[op.out as usize] == 1
+                                        && {
+                                            let skip = resolved.tensors[next.input[1] as usize];
+                                            skip.h == out.h && skip.w == out.w && skip.c == out.c
+                                        }
+                                });
+                            if span {
+                                let next = next.expect("checked by the guard");
+                                push.offsets[1] = offset(next.input[1]);
+                                push.output_offset = offset(next.out);
+                                index += 1;
+                            }
                             push.weights[0] = transformed;
                             let tiles = n * ceil_div(out.h, 2) * ceil_div(out.w, 2);
                             let groups = if o.winograd_input_reuse() {
@@ -1315,7 +1364,9 @@ impl Gaterv3VulkanSession {
                             };
                             record(
                                 &mut plan,
-                                if silu {
+                                if span {
+                                    Pipe::WinogradSpan
+                                } else if silu {
                                     Pipe::WinogradSilu
                                 } else {
                                     Pipe::Winograd
@@ -1799,6 +1850,25 @@ impl KernelSession for Gaterv3VulkanSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experimental_options_are_opt_in() {
+        let mut config = SessionOptions::default();
+        let defaults = Options::read(&config).unwrap();
+        assert!(!defaults.full_fp16_accumulation());
+        assert!(!defaults.fuse_conv_span());
+        config
+            .kernel_options
+            .insert("full_fp16_accumulation".into(), 1);
+        config.kernel_options.insert("fuse_conv_span".into(), 1);
+        let enabled = Options::read(&config).unwrap();
+        assert!(enabled.full_fp16_accumulation());
+        assert!(enabled.fuse_conv_span());
+        config.kernel_options.insert("reference".into(), 1);
+        let reference = Options::read(&config).unwrap();
+        assert!(!reference.full_fp16_accumulation());
+        assert!(!reference.fuse_conv_span());
+    }
 
     #[test]
     fn gemm_tile_divides_channels() {

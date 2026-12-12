@@ -50,6 +50,14 @@ list them). The quartet kernels keep the scalar kernels' arithmetic order, so th
 bit-identical. The exception is `norm_quartet.comp`, whose sum of squares is reduced in a
 different order (max |diff| ≤ 1.5e-3 at FP16).
 
+Two experimental options are off by default: `full_fp16_accumulation=1`
+retains FP16 accumulation across the full portable GEMM reduction and both
+halves of the input-reuse Winograd reduction, while `fuse_conv_span=1` fuses
+eligible input-reuse Winograd convolutions with their following Span operation.
+The accumulation option requires FP16 precision and storage; it does not
+change cooperative-matrix kernels. See [the macOS experiment](gaterv3-macos.md)
+for speed, fidelity and a checkerboard stress case below the sample-page target.
+
 ## Profiling
 
 `scripts/profile_vulkan.py --model <package> --batch 16 --precision fp16` prints the host

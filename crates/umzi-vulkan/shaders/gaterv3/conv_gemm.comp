@@ -6,8 +6,8 @@
 // Portable FP16 implicit-GEMM convolution (1×1 or 3×3, stride 1) on NHWC activations.
 // 256 invocations each own 4 pixels × 4 output channels, so a workgroup covers
 // BM × BN outputs with BM = 1024 / BN. The reduction runs per tap in 16-channel
-// chunks staged in shared memory; each chunk accumulates in FP16 and merges in FP32,
-// the same rounding as the other FP16 convolution shaders.
+// chunks staged in shared memory; the default merges FP16 partials in FP32.
+// FULL_HALF_ACCUMULATION retains the reduction in FP16 across chunks and taps.
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const int BN = 64;
 layout(constant_id = 1) const bool applySilu = false;
@@ -55,7 +55,11 @@ void main() {
     bool weightLoader = lane < BN * 4 && weightChannel < op.outputChannels;
     int weightRow = op.weights.x / 8 + weightChannel * taps * (cin / 4);
 
+#ifdef FULL_HALF_ACCUMULATION
+    f16vec4 sum[4] = f16vec4[4](f16vec4(0), f16vec4(0), f16vec4(0), f16vec4(0));
+#else
     vec4 sum[4] = vec4[4](vec4(0), vec4(0), vec4(0), vec4(0));
+#endif
     for (int tap = 0; tap < taps; ++tap) {
         int dy = tap / op.kernelSize - pad;
         int dx = tap % op.kernelSize - pad;
@@ -86,16 +90,26 @@ void main() {
             }
             barrier();
 
+#ifndef FULL_HALF_ACCUMULATION
             f16vec4 partial[4] = f16vec4[4](f16vec4(0), f16vec4(0), f16vec4(0), f16vec4(0));
+#endif
             [[unroll]]
             for (int kk = 0; kk < BK; ++kk) {
                 f16vec4 a = imageTile[kk][ty];
                 f16vec4 b = weightTile[kk][tx];
                 [[unroll]]
-                for (int i = 0; i < 4; ++i) partial[i] = fma(f16vec4(a[i]), b, partial[i]);
+                for (int i = 0; i < 4; ++i) {
+#ifdef FULL_HALF_ACCUMULATION
+                    sum[i] = fma(f16vec4(a[i]), b, sum[i]);
+#else
+                    partial[i] = fma(f16vec4(a[i]), b, partial[i]);
+#endif
+                }
             }
+#ifndef FULL_HALF_ACCUMULATION
             [[unroll]]
             for (int i = 0; i < 4; ++i) sum[i] += vec4(partial[i]);
+#endif
             barrier();
         }
     }
@@ -107,7 +121,7 @@ void main() {
     for (int i = 0; i < 4; ++i) {
         int p = pixelBase + 4 * ty + i;
         if (p >= pixels) break;
-        vec4 value = sum[i] + bias;
+        vec4 value = vec4(sum[i]) + bias;
         if (applySilu) {
             value = vec4(f16vec4(value));
             value *= vec4(sigmoid(value.x), sigmoid(value.y), sigmoid(value.z), sigmoid(value.w));

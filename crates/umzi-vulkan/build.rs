@@ -156,10 +156,34 @@ const VARIANTS: &[(&str, &str, &str, &[&str])] = &[
         &["HALF_STORAGE", "HALF_MATH"],
     ),
     (
+        "GATERV3_CONV_GEMM_FULL_HALF",
+        "gaterv3/conv_gemm",
+        V12,
+        &["HALF_STORAGE", "HALF_MATH", "FULL_HALF_ACCUMULATION"],
+    ),
+    (
         "GATERV3_CONV_WINOGRAD_REUSE",
         "gaterv3/conv_winograd_reuse",
         V12,
         &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_CONV_WINOGRAD_REUSE_FULL_HALF",
+        "gaterv3/conv_winograd_reuse",
+        V12,
+        &["HALF_STORAGE", "FULL_HALF_ACCUMULATION"],
+    ),
+    (
+        "GATERV3_CONV_WINOGRAD_REUSE_SPAN",
+        "gaterv3/conv_winograd_reuse",
+        V12,
+        &["HALF_STORAGE", "FUSE_SPAN"],
+    ),
+    (
+        "GATERV3_CONV_WINOGRAD_REUSE_SPAN_FULL_HALF",
+        "gaterv3/conv_winograd_reuse",
+        V12,
+        &["HALF_STORAGE", "FUSE_SPAN", "FULL_HALF_ACCUMULATION"],
     ),
 ];
 

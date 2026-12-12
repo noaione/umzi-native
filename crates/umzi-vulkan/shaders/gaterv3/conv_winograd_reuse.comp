@@ -64,22 +64,32 @@ float finishValue(float value) {
     return value;
 }
 
+#ifdef FUSE_SPAN
+float finishSpan(float value, int index) {
+    float x = rounded(value);
+    return (x + loadActivation(op.offsets.y + index)) * (sigmoid(x) - 0.5);
+}
+#define FINISH(value, index) finishSpan(value, index)
+#else
+#define FINISH(value, index) finishValue(value)
+#endif
+
 void writeOut(int image, int py, int px, int ch, vec4 first, vec4 second, float bias) {
     if (image >= op.batch) return;
     if (py + 1 < op.h && px + 1 < op.w) {
         int base0 = op.outputOffset + ((image * op.h + py) * op.w + px) * channels + ch;
         int base1 = base0 + op.w * channels;
-        storeActivation(base0, finishValue((first.x + first.y + first.z) + bias));
-        storeActivation(base0 + channels, finishValue((first.y - first.z - first.w) + bias));
-        storeActivation(base1, finishValue((second.x + second.y + second.z) + bias));
-        storeActivation(base1 + channels, finishValue((second.y - second.z - second.w) + bias));
+        storeActivation(base0, FINISH((first.x + first.y + first.z) + bias, base0 - op.outputOffset));
+        storeActivation(base0 + channels, FINISH((first.y - first.z - first.w) + bias, base0 - op.outputOffset + channels));
+        storeActivation(base1, FINISH((second.x + second.y + second.z) + bias, base1 - op.outputOffset));
+        storeActivation(base1 + channels, FINISH((second.y - second.z - second.w) + bias, base1 - op.outputOffset + channels));
     } else {
         for (int dy = 0; dy < 2 && py + dy < op.h; ++dy) {
             vec4 row = dy == 0 ? first : second;
             int base = op.outputOffset + ((image * op.h + py + dy) * op.w + px) * channels + ch;
             for (int dx = 0; dx < 2 && px + dx < op.w; ++dx) {
                 float value = (dx == 0 ? row.x + row.y + row.z : row.y - row.z - row.w) + bias;
-                storeActivation(base + dx * channels, finishValue(value));
+                storeActivation(base + dx * channels, FINISH(value, base - op.outputOffset + dx * channels));
             }
         }
     }
@@ -110,7 +120,7 @@ void main() {
     }
     barrier();
 
-    // Process one Winograd row at a time, preserving 16-term FP16 partials merged in FP32.
+    // The default merges 16-term FP16 partials in FP32; the opt-in path keeps 32 terms in FP16.
     vec4 sum0[4], sum1[4], sum2[4], sum3[4];
     for (int row = 0; row < 4; ++row) {
         int rowBase = wBase + row * channels * channels + ch;
@@ -122,7 +132,11 @@ void main() {
             pa2 = fma(imageTile[2][row][c], w, pa2);
             pa3 = fma(imageTile[3][row][c], w, pa3);
         }
+#ifdef FULL_HALF_ACCUMULATION
+        f16vec4 pb0 = pa0, pb1 = pa1, pb2 = pa2, pb3 = pa3;
+#else
         f16vec4 pb0 = f16vec4(0), pb1 = f16vec4(0), pb2 = f16vec4(0), pb3 = f16vec4(0);
+#endif
         for (int c = 16; c < 32; ++c) {
             f16vec4 w = filters[rowBase + c * channels];
             pb0 = fma(imageTile[0][row][c], w, pb0);
@@ -130,10 +144,17 @@ void main() {
             pb2 = fma(imageTile[2][row][c], w, pb2);
             pb3 = fma(imageTile[3][row][c], w, pb3);
         }
+#ifdef FULL_HALF_ACCUMULATION
+        sum0[row] = vec4(pb0);
+        sum1[row] = vec4(pb1);
+        sum2[row] = vec4(pb2);
+        sum3[row] = vec4(pb3);
+#else
         sum0[row] = vec4(pa0) + vec4(pb0);
         sum1[row] = vec4(pa1) + vec4(pb1);
         sum2[row] = vec4(pa2) + vec4(pb2);
         sum3[row] = vec4(pa3) + vec4(pb3);
+#endif
     }
 
     // A^T m A row reconstruction, matching the prior Winograd FP32 expression order.
