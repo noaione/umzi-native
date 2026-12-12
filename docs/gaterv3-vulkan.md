@@ -261,6 +261,11 @@ Tried and dropped:
   occupancy.
 - Coopmat for 32-deep 1×1 layers made no difference; they are memory-bound.
 - Staging local-gate weights in shared memory gave about 0.2 ms, within noise.
+- FP16 accumulation in the cooperative-matrix convolutions (`output/vulkan/compare6/`):
+  raw PSNR fell only from 80.55 to 80.42 dB (SSIMULACRA2 92.23 → 92.36), but batch-16
+  throughput did not improve (3.19 vs 3.32 MPx/s host-tiled, within noise). These kernels are
+  limited by shared-memory staging and barriers, not tensor-core rate, so the faster FP16
+  accumulate rate goes unused.
 
 ### Opt-in FP16 accumulation and Span fusion (RTX 3050 Laptop)
 
