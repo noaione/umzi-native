@@ -42,8 +42,17 @@ pub struct MemoryInfo {
     pub device_total: u64,
 }
 
+/// Which GPU API runs the kernels. Vulkan supports GateRV3 with host input only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    #[default]
+    Cuda,
+    Vulkan,
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
+    pub backend: Backend,
     pub device_id: i32,
     pub precision: Precision,
     pub enable_cuda_graph: bool,
@@ -55,6 +64,7 @@ pub struct SessionOptions {
 impl Default for SessionOptions {
     fn default() -> Self {
         Self {
+            backend: Backend::Cuda,
             device_id: 0,
             precision: Precision::Mixed,
             enable_cuda_graph: true,
@@ -79,13 +89,13 @@ impl InferenceSession {
     pub fn open(model_path: impl AsRef<Path>, options: SessionOptions) -> Result<Self> {
         if options.device_id < 0 {
             return Err(InferError::InvalidArgument(
-                "device_id must be a non-negative CUDA device index".into(),
+                "device_id must be a non-negative device index".into(),
             ));
         }
         let model_path = std::path::absolute(model_path)?;
         let start = Instant::now();
         let package = ModelPackage::open(&model_path)?;
-        if !options.dll_dirs.is_empty() {
+        if options.backend == Backend::Cuda && !options.dll_dirs.is_empty() {
             let dirs: Vec<&Path> = options.dll_dirs.iter().map(PathBuf::as_path).collect();
             load_cuda_libraries(&dirs, package.family.requires_cufft())?;
         }
@@ -147,6 +157,11 @@ impl InferenceSession {
         output: &mut [u8],
         variable: bool,
     ) -> Result<()> {
+        if self.options.backend == Backend::Vulkan {
+            return Err(InferError::Unimplemented(
+                "page tiling on the Vulkan backend; run tiles with run()",
+            ));
+        }
         let needs_edge = variable || options.layout != TileLayout::Default;
         if needs_edge {
             let kernel = &mut *self.kernel;

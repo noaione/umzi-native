@@ -21,7 +21,7 @@ use umzi_common::tiling::{
     OverlapMethod, PageFormat, PlanTilesInput, SHAPE_BUCKET, TileLayout, TilingOptions, plan_tiles,
 };
 use umzi_infer::{
-    CacheStatus, InferError, InferenceSession as RustSession, Precision,
+    Backend, CacheStatus, InferError, InferenceSession as RustSession, Precision,
     SessionOptions as RustOptions, Shape,
 };
 
@@ -154,6 +154,8 @@ pub struct SessionOptions {
     pub dll_dirs: Vec<PathBuf>,
     #[pyo3(get, set)]
     pub kernel_options: BTreeMap<String, i64>,
+    #[pyo3(get, set)]
+    pub backend: String,
 }
 
 #[pymethods]
@@ -165,7 +167,8 @@ impl SessionOptions {
         cache_dir = None,
         enable_cuda_graph = true,
         dll_dirs = Vec::new(),
-        kernel_options = BTreeMap::new()
+        kernel_options = BTreeMap::new(),
+        backend = "cuda".to_string()
     ))]
     fn new(
         precision: String,
@@ -174,6 +177,7 @@ impl SessionOptions {
         enable_cuda_graph: bool,
         dll_dirs: Vec<PathBuf>,
         kernel_options: BTreeMap<String, i64>,
+        backend: String,
     ) -> Self {
         Self {
             precision,
@@ -182,6 +186,7 @@ impl SessionOptions {
             enable_cuda_graph,
             dll_dirs,
             kernel_options,
+            backend,
         }
     }
 }
@@ -261,8 +266,14 @@ impl InferenceSession {
                 true,
                 Vec::new(),
                 BTreeMap::new(),
+                "cuda".to_string(),
             )
         });
+        let backend = match opts.backend.as_str() {
+            "cuda" => Backend::Cuda,
+            "vulkan" => Backend::Vulkan,
+            _ => return Err(PyValueError::new_err("backend must be 'cuda' or 'vulkan'")),
+        };
         let precision = match opts.precision.as_str() {
             "mixed" => Precision::Mixed,
             "fp16" => Precision::Fp16,
@@ -274,6 +285,7 @@ impl InferenceSession {
             }
         };
         let rust_opts = RustOptions {
+            backend,
             device_id: opts.device_id,
             precision,
             enable_cuda_graph: opts.enable_cuda_graph,
@@ -948,6 +960,32 @@ fn load_cuda_libraries<'py>(
     Ok(loaded)
 }
 
+/// Lists Vulkan GPUs in `device_id` order for `backend="vulkan"` sessions.
+#[pyfunction]
+fn vulkan_devices(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
+    let adapters =
+        umzi_infer::vulkan_adapters().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    adapters
+        .into_iter()
+        .map(|a| {
+            let d = PyDict::new(py);
+            d.set_item("index", a.index)?;
+            d.set_item("device_name", a.device_name)?;
+            d.set_item("driver_name", a.driver_name)?;
+            d.set_item("driver_info", a.driver_info)?;
+            d.set_item("api_version", a.api_version)?;
+            d.set_item("vendor_id", a.vendor_id)?;
+            d.set_item("device_id", a.device_id)?;
+            d.set_item("device_type", a.device_type)?;
+            d.set_item("subgroup_size", a.subgroup_size)?;
+            d.set_item("shader_float16", a.shader_float16)?;
+            d.set_item("storage_buffer16", a.storage_buffer16)?;
+            d.set_item("cooperative_matrix", a.cooperative_matrix)?;
+            Ok(d)
+        })
+        .collect()
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -966,5 +1004,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_cuda_libraries, m)?)?;
     m.add_function(wrap_pyfunction!(peek_model, m)?)?;
     m.add_function(wrap_pyfunction!(whole_page_tile, m)?)?;
+    m.add_function(wrap_pyfunction!(vulkan_devices, m)?)?;
     Ok(())
 }

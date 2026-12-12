@@ -500,6 +500,21 @@ impl ModelFile {
     }
 
     pub(super) fn resolve(&self, shape: GateShape) -> Result<ResolvedModel> {
+        self.resolve_with(shape, 2, true)
+    }
+
+    pub(super) fn channels(&self, tensor: i32) -> i32 {
+        self.specs[tensor as usize].channels
+    }
+
+    /// Lays out the activation arena with `element_bytes` per value. `fuse` enables the
+    /// CUDA concat→1×1 and in-place Inception aliasing; other backends pass `false`.
+    pub(super) fn resolve_with(
+        &self,
+        shape: GateShape,
+        element_bytes: usize,
+        fuse: bool,
+    ) -> Result<ResolvedModel> {
         let mut tensors = self.tensor_shapes(shape)?;
         let num_tensors = tensors.len();
         let tensor_count: i32 = narrow(num_tensors, "GateRV3 tensor count")?;
@@ -522,7 +537,8 @@ impl ModelFile {
             .map(|op| tensors[op.input[0] as usize].c)
             .collect();
 
-        for i in 0..self.ops.len().saturating_sub(1) {
+        let fusion_ops = if fuse { self.ops.len() } else { 0 };
+        for i in 0..fusion_ops.saturating_sub(1) {
             let cat = self.ops[i];
             let next = self.ops[i + 1];
             if cat.kind != OpKind::Concat
@@ -553,7 +569,7 @@ impl ModelFile {
             }
         }
 
-        for i in 0..self.ops.len() {
+        for i in 0..fusion_ops {
             let op = self.ops[i];
             if op.kind != OpKind::Inception
                 || op.input[1] >= 0
@@ -617,7 +633,7 @@ impl ModelFile {
             if self.ops[first].kind == OpKind::Rms && self.ops[first].input[1] >= 0 {
                 first -= 1;
             }
-            let bytes = ((tensors[i].elements() as usize) * 2 + 255) & !255;
+            let bytes = ((tensors[i].elements() as usize) * element_bytes + 255) & !255;
             lifetimes.push(Lifetime {
                 id: i,
                 first,

@@ -13,12 +13,22 @@ use umzi_cuda::{DeviceBuffer, PrimaryContext, drain_failure, require_device_memo
 
 use crate::error::{InferError, Result};
 use crate::kernel::KernelSession;
-use crate::session::SessionOptions;
+use crate::session::{Backend, SessionOptions};
 
 pub fn open_kernel(
     package: &ModelPackage,
     options: &SessionOptions,
 ) -> Result<Box<dyn KernelSession>> {
+    if options.backend == Backend::Vulkan {
+        return match package.family {
+            ModelFamily::GateRV3 => Ok(Box::new(gaterv3::Gaterv3VulkanSession::open(
+                package, options,
+            )?)),
+            _ => Err(InferError::InvalidArgument(
+                "The Vulkan backend supports GateRV3 models only".into(),
+            )),
+        };
+    }
     match package.family {
         ModelFamily::SMoSR => Ok(Box::new(smosr::SmosrSession::open(package, options)?)),
         ModelFamily::FiGSR => Ok(Box::new(figsr::FigsrSession::open(package, options)?)),

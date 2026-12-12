@@ -28,6 +28,9 @@ mod network;
 mod options;
 mod plan;
 mod runner;
+mod vulkan;
+
+pub use self::vulkan::Gaterv3VulkanSession;
 
 const TILE: i32 = 128;
 const THREADS: i32 = 256;

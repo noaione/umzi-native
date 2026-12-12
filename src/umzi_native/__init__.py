@@ -18,6 +18,7 @@ from ._native import (
     __version__,
     load_cuda_libraries,
     peek_model,
+    vulkan_devices,
     whole_page_tile,
 )
 
@@ -37,5 +38,6 @@ __all__ = [
     "__version__",
     "load_cuda_libraries",
     "peek_model",
+    "vulkan_devices",
     "whole_page_tile",
 ]

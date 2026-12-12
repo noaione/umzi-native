@@ -1,0 +1,182 @@
+//! Compiles the GLSL compute shaders to SPIR-V with the Vulkan SDK's `glslc`,
+//! validates each module with `spirv-val`, and writes `shaders.rs` for `include_bytes!`.
+
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const V12: &str = "vulkan1.2";
+const V13: &str = "vulkan1.3";
+
+/// (embedded name, source under shaders/, target env, defines)
+const VARIANTS: &[(&str, &str, &str, &[&str])] = &[
+    ("GATERV3_CONV", "gaterv3/conv", V12, &[]),
+    ("GATERV3_ELEMENT", "gaterv3/element", V12, &[]),
+    ("GATERV3_REDUCE", "gaterv3/reduce", V12, &[]),
+    ("GATERV3_ATTENTION", "gaterv3/attention", V12, &[]),
+    ("GATERV3_CONV_FAST", "gaterv3/conv_fast", V12, &[]),
+    ("GATERV3_MEAN_FAST", "gaterv3/mean_fast", V12, &[]),
+    ("GATERV3_NORM_FAST", "gaterv3/norm_fast", V12, &[]),
+    ("GATERV3_GATES", "gaterv3/gates", V12, &[]),
+    ("GATERV3_CONV_HALF", "gaterv3/conv", V12, &["HALF_STORAGE"]),
+    (
+        "GATERV3_ELEMENT_HALF",
+        "gaterv3/element",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_REDUCE_HALF",
+        "gaterv3/reduce",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_ATTENTION_HALF",
+        "gaterv3/attention",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_CONV_FAST_HALF",
+        "gaterv3/conv_fast",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_MEAN_FAST_HALF",
+        "gaterv3/mean_fast",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_NORM_FAST_HALF",
+        "gaterv3/norm_fast",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_GATES_HALF",
+        "gaterv3/gates",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_CONV_NATIVE_HALF",
+        "gaterv3/conv_fast",
+        V12,
+        &["HALF_STORAGE", "HALF_MATH"],
+    ),
+    (
+        "GATERV3_CONV_NATIVE_HALF_FP32_STORAGE",
+        "gaterv3/conv_fast",
+        V12,
+        &["HALF_MATH"],
+    ),
+    (
+        "GATERV3_CONV_HALF2",
+        "gaterv3/conv_fast",
+        V12,
+        &["HALF_STORAGE", "HALF_MATH", "HALF2_LOADS"],
+    ),
+    (
+        "GATERV3_PROJECTION",
+        "gaterv3/projection",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_PROJECTION_MATRIX",
+        "gaterv3/projection_matrix",
+        V13,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_CONV_MATRIX",
+        "gaterv3/conv_matrix",
+        V13,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_CONV_WINOGRAD",
+        "gaterv3/conv_winograd",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+    (
+        "GATERV3_CONV_WINOGRAD_REUSE",
+        "gaterv3/conv_winograd_reuse",
+        V12,
+        &["HALF_STORAGE"],
+    ),
+];
+
+fn sdk_tool(name: &str) -> PathBuf {
+    let exe = format!("{name}{}", env::consts::EXE_SUFFIX);
+    if let Some(sdk) = env::var_os("VULKAN_SDK") {
+        for bin in ["Bin", "bin"] {
+            let path = Path::new(&sdk).join(bin).join(&exe);
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
+    PathBuf::from(exe)
+}
+
+fn run(command: &mut Command, what: &str) {
+    let output = command.output().unwrap_or_else(|e| {
+        panic!(
+            "{what}: cannot run {:?} ({e}); install the Vulkan SDK and set VULKAN_SDK",
+            command.get_program()
+        )
+    });
+    if !output.status.success() {
+        panic!(
+            "{what} failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+fn main() {
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("shaders");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let glslc = sdk_tool("glslc");
+    let spirv_val = sdk_tool("spirv-val");
+    println!("cargo:rerun-if-env-changed=VULKAN_SDK");
+    println!("cargo:rerun-if-changed=shaders");
+
+    let mut index = String::new();
+    for &(name, source, target, defines) in VARIANTS {
+        let input = root.join(format!("{source}.comp"));
+        let spv = out.join(format!("{}.spv", name.to_ascii_lowercase()));
+        let mut compile = Command::new(&glslc);
+        compile
+            .arg(format!("--target-env={target}"))
+            .arg("-O")
+            .arg("-I")
+            .arg(&root)
+            .args(defines.iter().map(|d| format!("-D{d}")))
+            .arg(&input)
+            .arg("-o")
+            .arg(&spv);
+        run(&mut compile, &format!("glslc {name}"));
+        run(
+            Command::new(&spirv_val)
+                .args(["--target-env", target])
+                .arg(&spv),
+            &format!("spirv-val {name}"),
+        );
+        writeln!(
+            index,
+            "pub const {name}: &[u8] = include_bytes!({:?});",
+            spv.display().to_string()
+        )
+        .unwrap();
+    }
+    fs::write(out.join("shaders.rs"), index).unwrap();
+}

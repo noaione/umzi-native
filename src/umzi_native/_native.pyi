@@ -25,6 +25,7 @@ class SessionOptions:
     enable_cuda_graph: bool
     dll_dirs: Sequence[PathArg]
     kernel_options: Mapping[str, int]
+    backend: Literal["cuda", "vulkan"]
 
     def __init__(
         self,
@@ -34,6 +35,7 @@ class SessionOptions:
         enable_cuda_graph: bool = True,
         dll_dirs: Sequence[PathArg] = (),
         kernel_options: Mapping[str, int] = {},
+        backend: Literal["cuda", "vulkan"] = "cuda",
     ) -> None: ...
 
 class InferenceSession:
@@ -317,6 +319,7 @@ class ModelInfo:
 
 def load_cuda_libraries(*directories: PathArg, include_cufft: bool = False) -> dict[str, Path]: ...
 def peek_model(path: PathArg) -> ModelInfo: ...
+def vulkan_devices() -> list[dict[str, Any]]: ...
 def whole_page_tile(
     side: int,
     *,
