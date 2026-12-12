@@ -44,19 +44,29 @@ Cooperative-matrix pipelines need 32-wide subgroups. Where the default differs (
 64), they request size 32 through Vulkan 1.3 subgroup size control. Without that, the device
 uses the non-cooperative path. This request path has not run on AMD hardware yet.
 
-Each variant can be switched with `kernel_options` (`gemm_convolution`, `winograd_convolution`,
-`cooperative_matrix`, `coopmat_convolution`, `paired_gates`, `fuse_residual_norm` and others; the session diagnostics
-list them). The quartet kernels keep the scalar kernels' arithmetic order, so their output is
-bit-identical. The exception is `norm_quartet.comp`, whose sum of squares is reduced in a
-different order (max |diff| ≤ 1.5e-3 at FP16).
+The session picks each kernel path from the device's capabilities; the session diagnostics
+list which paths are active. The quartet kernels keep the scalar kernels' arithmetic order, so
+their output is bit-identical. The exception is `norm_quartet.comp`, whose sum of squares is
+reduced in a different order (max |diff| ≤ 1.5e-3 at FP16).
 
-Two experimental options are off by default: `full_fp16_accumulation=1`
-retains FP16 accumulation across the full portable GEMM reduction and both
-halves of the input-reuse Winograd reduction, while `fuse_conv_span=1` fuses
-eligible input-reuse Winograd convolutions with their following Span operation.
-The accumulation option requires FP16 precision and storage; it does not
-change cooperative-matrix kernels. See [the macOS experiment](gaterv3-macos.md)
-for speed, fidelity and a checkerboard stress case below the sample-page target.
+Four `kernel_options` can be set. An unknown name or a value other than 0 or 1 is an error;
+an option that cannot apply to the device or precision is ignored, and the diagnostics show it
+as 0:
+
+| Option | Default | Effect |
+|---|---|---|
+| `reference` | 0 | Scalar reference kernels only; ignored at FP16 precision |
+| `profile` | 0 | GPU timestamps per op group (see Profiling); ignored without timestamp support |
+| `cooperative_matrix` | 1 | Set to 0 to run the path of GPUs without cooperative matrices |
+| `fp16_accumulation` | 0 | Faster, slightly less precise: FP16 accumulation in the convolutions. With cooperative matrices it also enables halo 3×3 tiles and taller 64-channel tiles; without them it applies to the portable GEMM and input-reuse Winograd kernels. Ignored without FP16 precision and storage |
+
+Fusion of input-reuse Winograd convolutions with the following Span op is always on (it is
+bit-identical). Sections below that record older experiments use the option names of their
+time: `full_fp16_accumulation`, `coopmat_fp16_accumulation`, `coopmat_halo` and `coopmat_tall`
+are now `fp16_accumulation=1`, `fuse_conv_span` is always on, and the other per-kernel
+switches were removed. See [the macOS experiment](gaterv3-macos.md) for speed and fidelity of
+the portable FP16 accumulation, including a checkerboard stress case below the sample-page
+target.
 
 ## Profiling
 

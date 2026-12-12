@@ -26,12 +26,6 @@ const VARIANTS: &[(&str, &str, &str, &[&str])] = &[
         &["HALF_STORAGE", "HALF_MATH"],
     ),
     (
-        "GATERV3_CONV_COOPMAT_HALO",
-        "gaterv3/conv_coopmat_halo",
-        V13,
-        &["HALF_STORAGE", "HALF_MATH"],
-    ),
-    (
         "GATERV3_CONV_COOPMAT_HALO_FULL_HALF",
         "gaterv3/conv_coopmat_halo",
         V13,

@@ -626,8 +626,8 @@ def parse_args() -> argparse.Namespace:
             parser.error("--vulkan-reference conflicts with reference=0")
         options["reference"] = 1
     args.vulkan_options = options
-    if "fp16" in (args.vulkan_precision or ()) and (options.get("reference") or not options.get("fast_convolution", 1)):
-        parser.error("Vulkan FP16 arithmetic requires fast_convolution and the optimized schedule")
+    if "fp16" in (args.vulkan_precision or ()) and options.get("reference"):
+        parser.error("Vulkan FP16 arithmetic is not available with the reference option")
     if not args.devices and {"vulkan", "native-cuda"}.intersection(args.backends) and args.model is None:
         parser.error("--model is required for native Vulkan or CUDA")
     if not args.devices and {"native-cuda", "rtx"}.intersection(args.backends) and args.torch_device != "cuda":
@@ -715,11 +715,7 @@ def main() -> int:
                 raise ValueError(f"Unavailable Vulkan device index {index}")
             precisions = ["mixed", "fp32"]
             info = devices[index]
-            if (
-                info["shader_float16"]
-                and not args.vulkan_options.get("reference")
-                and args.vulkan_options.get("fast_convolution", 1)
-            ):
+            if info["shader_float16"] and not args.vulkan_options.get("reference"):
                 precisions.append("fp16")
             cases.extend(
                 Case("vulkan", precision, index, tiler)

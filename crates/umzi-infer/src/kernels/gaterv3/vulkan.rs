@@ -110,11 +110,12 @@ const GEMM_PIPES: [Pipe; 8] = [
 
 /// Accumulator rows per subgroup in `conv_coopmat.comp`: BM = 2048 · rows / BN.
 fn coopmat_rows(o: Options) -> u32 {
-    if o.coopmat_tall() { 4 } else { 2 }
+    if o.coopmat_fp16_accumulation() { 4 } else { 2 }
 }
 
-/// Kernel options in declaration order; `reference` disables all but `profile`.
-const OPTION_NAMES: [&str; 24] = [
+/// Kernel paths in declaration order, reported in the session diagnostics. Only
+/// `PUBLIC_OPTIONS` can be set; the rest are chosen from the device's capabilities.
+const OPTION_NAMES: [&str; 21] = [
     "reference",
     "profile",
     "fast_convolution",
@@ -134,11 +135,17 @@ const OPTION_NAMES: [&str; 24] = [
     "coopmat_convolution",
     "coopmat_narrow",
     "tiled_inception",
-    "full_fp16_accumulation",
-    "fuse_conv_span",
+    "fp16_accumulation",
     "coopmat_fp16_accumulation",
-    "coopmat_tall",
-    "coopmat_halo",
+];
+/// `reference` keeps only the scalar kernels; `cooperative_matrix=0` forces the path of GPUs
+/// without cooperative matrices; `fp16_accumulation=1` trades precision for speed (FP16
+/// accumulation, plus halo 3×3 and taller tiles in the cooperative-matrix kernels).
+const PUBLIC_OPTIONS: [&str; 4] = [
+    "reference",
+    "profile",
+    "cooperative_matrix",
+    "fp16_accumulation",
 ];
 
 #[derive(Clone, Copy)]
@@ -174,36 +181,29 @@ option_accessors!(
     coopmat_convolution = 16,
     coopmat_narrow = 17,
     tiled_inception = 18,
-    full_fp16_accumulation = 19,
-    fuse_conv_span = 20,
-    coopmat_fp16_accumulation = 21,
-    coopmat_tall = 22,
-    coopmat_halo = 23,
+    fp16_accumulation = 19,
+    coopmat_fp16_accumulation = 20,
 );
 
 impl Options {
     fn read(options: &SessionOptions) -> Result<Self> {
-        // Experimental options are opt-in; unsupported paths are disabled later.
+        // Every path starts on except the public opt-ins; unsupported paths are disabled later.
         let mut values = [true; OPTION_NAMES.len()];
         values[0] = false;
         values[1] = false;
         values[19] = false;
-        values[20] = false;
-        values[21] = false;
-        values[22] = false;
-        values[23] = false;
         for (name, &value) in &options.kernel_options {
-            let Some(index) = OPTION_NAMES.iter().position(|n| n == name) else {
+            let Some(index) = OPTION_NAMES
+                .iter()
+                .position(|n| n == name)
+                .filter(|_| PUBLIC_OPTIONS.contains(&name.as_str()))
+            else {
                 return Err(InferError::InvalidArgument(format!(
-                    "Unknown Vulkan GateRV3 option: {name}"
+                    "Unknown Vulkan GateRV3 option: {name} (expected one of {})",
+                    PUBLIC_OPTIONS.join(", ")
                 )));
             };
             values[index] = flag_option("Vulkan GateRV3 option", name, value)?;
-        }
-        if values[0] {
-            for v in &mut values[2..] {
-                *v = false;
-            }
         }
         Ok(Self { values })
     }
@@ -419,16 +419,13 @@ impl Gaterv3VulkanSession {
         let precision = config.precision;
         let mut options = Options::read(config)?;
         let fp16_math = precision == Precision::Fp16;
-        if options.full_fp16_accumulation() && !fp16_math {
-            return Err(InferError::InvalidArgument(
-                "full_fp16_accumulation requires Vulkan FP16 precision".into(),
-            ));
+        // Options that cannot apply are ignored: the scalar reference kernels have no FP16
+        // arithmetic, and FP16 accumulation needs FP16 precision.
+        if options.values[0] && !fp16_math {
+            options.values[2..].fill(false);
         }
-        if fp16_math && !options.fast_convolution() {
-            return Err(InferError::InvalidArgument(
-                "Vulkan FP16 arithmetic requires the fast_convolution option".into(),
-            ));
-        }
+        options.set(0, options.values[0] && !fp16_math);
+        options.set(19, options.fp16_accumulation() && fp16_math);
 
         let mut context = Context::open_instance().map_err(vk_err)?;
         let adapters = context.adapters().map_err(vk_err)?;
@@ -442,11 +439,7 @@ impl Gaterv3VulkanSession {
                 )
             })?;
         let timestamp_bits = selected.timestamp_bits;
-        if options.profile() && timestamp_bits == 0 {
-            return Err(InferError::InvalidArgument(
-                "Selected Vulkan queue does not support timestamps".into(),
-            ));
-        }
+        options.set(1, options.profile() && timestamp_bits != 0);
         let device = &selected.info;
         if fp16_math && !device.shader_float16 {
             return Err(InferError::InvalidArgument(
@@ -460,11 +453,7 @@ impl Gaterv3VulkanSession {
                 && device.shader_float16
                 && device.storage_buffer16,
         );
-        if options.full_fp16_accumulation() && !options.fp16_storage() {
-            return Err(InferError::InvalidArgument(
-                "full_fp16_accumulation requires Vulkan FP16 storage".into(),
-            ));
-        }
+        options.set(19, options.fp16_accumulation() && options.fp16_storage());
         options.set(
             9,
             options.half2_convolution() && fp16_math && options.fp16_storage(),
@@ -485,13 +474,12 @@ impl Gaterv3VulkanSession {
                 .map_err(vk_err)?;
         options.set(11, matrix);
         options.set(16, options.coopmat_convolution() && matrix);
-        let half_matrix = options.coopmat_fp16_accumulation()
+        let half_matrix = options.fp16_accumulation()
             && options.coopmat_convolution()
             && context
                 .supports_fp16_matrix(selected, MATRIX_TILE as u32, true)
                 .map_err(vk_err)?;
-        options.set(21, half_matrix);
-        options.set(23, options.coopmat_halo() && options.coopmat_convolution());
+        options.set(20, half_matrix);
         options.set(
             17,
             options.coopmat_narrow() && options.coopmat_convolution(),
@@ -810,12 +798,11 @@ impl Gaterv3VulkanSession {
                     (Pipe::CoopmatNarrowSilu, 1, 32),
                 ]);
             }
-            if o.coopmat_halo() {
-                let halo = if o.coopmat_fp16_accumulation() {
-                    shaders::GATERV3_CONV_COOPMAT_HALO_FULL_HALF
-                } else {
-                    shaders::GATERV3_CONV_COOPMAT_HALO
-                };
+            // With cooperative matrices, FP16 accumulation stays in their kernels: in the
+            // small portable GEMM layers it costs 3.5 dB for no measurable speed (RTX 3050).
+            let portable_half = o.fp16_accumulation() && !o.cooperative_matrix();
+            if o.coopmat_fp16_accumulation() {
+                let halo = shaders::GATERV3_CONV_COOPMAT_HALO_FULL_HALF;
                 build(Pipe::Halo, halo, None)?;
                 build(Pipe::HaloSilu, halo, Some(&epilogue))?;
             }
@@ -841,7 +828,7 @@ impl Gaterv3VulkanSession {
                     let info = vk::SpecializationInfo::default()
                         .map_entries(&entries)
                         .data(&data);
-                    let code = if o.full_fp16_accumulation() {
+                    let code = if portable_half {
                         shaders::GATERV3_CONV_GEMM_FULL_HALF
                     } else {
                         shaders::GATERV3_CONV_GEMM
@@ -850,7 +837,7 @@ impl Gaterv3VulkanSession {
                 }
             }
             if o.winograd_convolution() {
-                let code = if o.winograd_input_reuse() && o.full_fp16_accumulation() {
+                let code = if o.winograd_input_reuse() && portable_half {
                     shaders::GATERV3_CONV_WINOGRAD_REUSE_FULL_HALF
                 } else if o.winograd_input_reuse() {
                     shaders::GATERV3_CONV_WINOGRAD_REUSE
@@ -861,8 +848,8 @@ impl Gaterv3VulkanSession {
                 if o.fuse_silu() {
                     build(Pipe::WinogradSilu, code, Some(&epilogue))?;
                 }
-                if o.fuse_conv_span() && o.winograd_input_reuse() {
-                    let code = if o.full_fp16_accumulation() {
+                if o.winograd_input_reuse() {
+                    let code = if portable_half {
                         shaders::GATERV3_CONV_WINOGRAD_REUSE_SPAN_FULL_HALF
                     } else {
                         shaders::GATERV3_CONV_WINOGRAD_REUSE_SPAN
@@ -1239,7 +1226,7 @@ impl Gaterv3VulkanSession {
             let elements = n * out.elements();
             match op.kind {
                 OpKind::Conv
-                    if o.coopmat_halo()
+                    if o.coopmat_fp16_accumulation()
                         && op.x == 3
                         && input.c - op.y >= 32
                         && (input.c - op.y) % 32 == 0
@@ -1406,8 +1393,7 @@ impl Gaterv3VulkanSession {
                         }
                         let silu = pipe == Pipe::ConvolutionSilu;
                         if transformed >= 0 {
-                            let span = o.fuse_conv_span()
-                                && o.winograd_input_reuse()
+                            let span = o.winograd_input_reuse()
                                 && !silu
                                 && next.is_some_and(|next| {
                                     next.kind == OpKind::Span
@@ -1921,25 +1907,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn experimental_options_are_opt_in() {
+    fn options_are_public_and_opt_in() {
         let mut config = SessionOptions::default();
         let defaults = Options::read(&config).unwrap();
-        assert!(!defaults.full_fp16_accumulation());
-        assert!(!defaults.fuse_conv_span());
-        assert!(!defaults.coopmat_fp16_accumulation());
-        assert!(!defaults.coopmat_tall());
-        assert!(!defaults.coopmat_halo());
+        assert!(!defaults.fp16_accumulation());
+        assert!(defaults.cooperative_matrix());
+        config.kernel_options.insert("fp16_accumulation".into(), 1);
+        assert!(Options::read(&config).unwrap().fp16_accumulation());
+        config.kernel_options.clear();
         config
             .kernel_options
-            .insert("full_fp16_accumulation".into(), 1);
-        config.kernel_options.insert("fuse_conv_span".into(), 1);
-        let enabled = Options::read(&config).unwrap();
-        assert!(enabled.full_fp16_accumulation());
-        assert!(enabled.fuse_conv_span());
-        config.kernel_options.insert("reference".into(), 1);
-        let reference = Options::read(&config).unwrap();
-        assert!(!reference.full_fp16_accumulation());
-        assert!(!reference.fuse_conv_span());
+            .insert("winograd_convolution".into(), 0);
+        assert!(Options::read(&config).is_err());
     }
 
     #[test]

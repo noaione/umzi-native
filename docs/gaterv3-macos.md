@@ -193,6 +193,10 @@ python3 scripts/profile_vulkan.py --model output/gaterv3-mac/gaterv3.ummodel --d
 
 ## Portable FP16 accumulation and convolution–Span fusion experiment
 
+These options have since been consolidated: `full_fp16_accumulation=1` is now
+`fp16_accumulation=1`, Span fusion is always on, and `winograd_convolution` can no
+longer be switched (see [the Vulkan notes](gaterv3-vulkan.md)).
+
 Two Vulkan kernel options are **off by default** on every platform:
 
 - `full_fp16_accumulation=1` keeps the full reduction in FP16 in the portable
@@ -259,7 +263,7 @@ small differences need repeated alternating-order measurement on more devices.
 python3 scripts/benchmark_vulkan.py --torch-device mps --backends vulkan \
   --model output/gaterv3-mac/gaterv3.ummodel --vulkan-device 0 --vulkan-device 1 \
   --vulkan-precision fp16 --tiler both \
-  --vulkan-option full_fp16_accumulation=1 --vulkan-option fuse_conv_span=1 \
+  --vulkan-option fp16_accumulation=1 \
   --reference output/gaterv3-mac/ort/torch_mps_fp32 \
   --output output/gaterv3-mac/optimized --warmup 1
 ```
